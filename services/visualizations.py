@@ -42,11 +42,20 @@ _BASE_LAYOUT = dict(
 COLOR_SEQ = [PALETTE["sky"], PALETTE["mint"], PALETTE["peach"], "#a8d8ea", "#b8e4bc", "#ffc6a5"]
 
 
-def generate_smart_charts(df: pd.DataFrame, anomaly_data: dict = None) -> list[dict]:
+def generate_smart_charts(df, anomaly_data: dict = None) -> list[dict]:
     """
     Generate a list of Plotly chart JSON dicts based on data characteristics.
+    Accepts both Polars and Pandas DataFrames.
     Each dict: {"title": str, "type": str, "figure": plotly_json_dict}
     """
+    # Polars → Pandas shim (Plotly requires Pandas)
+    try:
+        import polars as pl
+        if isinstance(df, pl.DataFrame):
+            df = df.to_pandas()
+    except ImportError:
+        pass
+
     # Prevent Plotly from generating 1MB+ JSON payloads which crashes Firestore
     if len(df) > 1000:
         df = df.sample(1000, random_state=42)

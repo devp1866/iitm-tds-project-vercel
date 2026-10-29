@@ -281,6 +281,14 @@
   </div>
 
   <div class="chat-input-area">
+    <!-- Agent mode toggle -->
+    <div style="display:flex;align-items:center;gap:6px;padding:4px 2px;font-size:11px;color:var(--clr-text-muted);flex-shrink:0;">
+      <label class="toggle-switch" style="transform:scale(0.8);" title="Agent Mode: LangChain executes Python code to compute exact answers">
+        <input type="checkbox" id="agent-mode-toggle" onchange="ChatModule.setAgentMode(this.checked)">
+        <span class="toggle-slider"></span>
+      </label>
+      <span id="agent-mode-label" style="white-space:nowrap;">⚡ Fast</span>
+    </div>
     <textarea
       id="chat-input"
       class="chat-input"
@@ -292,6 +300,11 @@
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
     </button>
   </div>
+  <script>
+    document.getElementById('agent-mode-toggle').addEventListener('change', function() {
+      document.getElementById('agent-mode-label').textContent = this.checked ? '🤖 Agent' : '⚡ Fast';
+    });
+  </script>
 </aside>
 
 <!-- Chat FAB -->

@@ -476,65 +476,36 @@ function _applyPdfStyles(wrapper) {
 
 async function downloadPDF() {
   if (_pdfBusy) return;
-  if (!currentResults || !currentResults.readme) {
+  if (!currentJobId) {
     return toast('warning', 'No report yet', 'Run analysis first.');
   }
 
   const btn = document.getElementById('download-pdf-btn');
   _pdfBusy = true;
-  if (btn) { btn.disabled = true; btn.textContent = 'Generating...'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Generating PDF…'; }
 
-  let wrapper = null;
   try {
-    // Parse the markdown fresh — don't clone the dark-themed DOM element
-    const htmlContent = (typeof marked !== 'undefined')
-      ? marked.parse(currentResults.readme)
-      : currentResults.readme;
-
-    // Build a completely clean, isolated container with explicit white background
-    wrapper = document.createElement('div');
-    wrapper.id = '_pdf_tmp';
-    Object.assign(wrapper.style, {
-      position: 'absolute',
-      left: '-9999px',
-      top: '0',
-      width: '780px',
-      background: '#ffffff',
-      color: '#1a1a1a',
-      fontFamily: 'Arial, Helvetica, sans-serif',
-      fontSize: '13px',
-      lineHeight: '1.7',
-      padding: '48px 56px',
-    });
-    wrapper.innerHTML = htmlContent;
-
-    // Apply inline styles to every element — makes html2canvas render correctly
-    _applyPdfStyles(wrapper);
-
-    document.body.appendChild(wrapper);
-
-    const filename = (currentResults.filename || 'report').replace(/\.[^/.]+$/, '');
-    const opt = {
-      margin: [12, 12, 12, 12],
-      filename: `autolysis_${filename}.pdf`,
-      image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-        removeContainer: true,
-      },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-      pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
-    };
-
-    await html2pdf().set(opt).from(wrapper).save();
-    toast('success', 'PDF downloaded!', 'Check your downloads folder.');
+    // Server-side PDF generation — professional multi-page branded report
+    const res = await fetch(`/export/pdf/${currentJobId}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: 'PDF generation failed' }));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    const filename = (currentResults?.filename || 'report').replace(/\.[^/.]+$/, '');
+    a.href         = url;
+    a.download     = `autolysis_${filename}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('success', 'PDF downloaded!', 'Professional report saved.');
   } catch (err) {
+    console.error('PDF download error:', err);
     toast('error', 'PDF generation failed', err.message);
   } finally {
-    wrapper?.remove();
     _pdfBusy = false;
     if (btn) {
       btn.disabled = false;

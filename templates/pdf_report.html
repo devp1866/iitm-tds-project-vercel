@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Autolysis Report — {{ filename }}</title>
+  <style>
+    /* ── Base ────────────────────────────────────────────────────────── */
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap');
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif;
+      font-size: 11pt;
+      color: #1a1f2e;
+      background: #ffffff;
+      line-height: 1.6;
+    }
+
+    /* ── Page breaks ─────────────────────────────────────────────────── */
+    .page-break { page-break-after: always; }
+    .no-break   { page-break-inside: avoid; }
+
+    /* ── Cover page ──────────────────────────────────────────────────── */
+    .cover {
+      background: linear-gradient(135deg, #0f1624 0%, #1a2540 60%, #0e2040 100%);
+      color: white;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 80px 60px;
+    }
+    .cover-logo {
+      font-size: 13pt;
+      font-weight: 600;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: #7dd3fc;
+      margin-bottom: 60px;
+    }
+    .cover-tag {
+      display: inline-block;
+      background: rgba(125,211,252,0.15);
+      border: 1px solid rgba(125,211,252,0.3);
+      color: #7dd3fc;
+      font-size: 9pt;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      padding: 4px 12px;
+      border-radius: 20px;
+      margin-bottom: 20px;
+    }
+    .cover-title {
+      font-size: 32pt;
+      font-weight: 700;
+      line-height: 1.2;
+      margin-bottom: 16px;
+    }
+    .cover-filename {
+      font-size: 14pt;
+      color: #94a3b8;
+      margin-bottom: 48px;
+      font-family: 'Courier New', monospace;
+    }
+    .cover-meta {
+      display: flex;
+      gap: 32px;
+      flex-wrap: wrap;
+    }
+    .cover-stat {
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 8px;
+      padding: 16px 24px;
+      min-width: 120px;
+    }
+    .cover-stat-val {
+      font-size: 20pt;
+      font-weight: 700;
+      color: #7dd3fc;
+    }
+    .cover-stat-label {
+      font-size: 9pt;
+      color: #94a3b8;
+      margin-top: 4px;
+    }
+    .cover-footer {
+      margin-top: auto;
+      padding-top: 60px;
+      color: #64748b;
+      font-size: 9pt;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* ── Content pages ───────────────────────────────────────────────── */
+    .content {
+      padding: 48px 52px;
+      max-width: 800px;
+      margin: 0 auto;
+    }
+    .section-header {
+      border-left: 4px solid #7dd3fc;
+      padding-left: 16px;
+      margin: 32px 0 20px;
+    }
+    .section-header h2 {
+      font-size: 16pt;
+      font-weight: 700;
+      color: #0f1624;
+    }
+    .section-header p {
+      font-size: 10pt;
+      color: #64748b;
+      margin-top: 4px;
+    }
+
+    /* ── Narrative (rendered markdown) ──────────────────────────────── */
+    .narrative h1 { font-size: 18pt; font-weight: 700; margin: 20px 0 12px; color: #0f1624; }
+    .narrative h2 { font-size: 13pt; font-weight: 700; margin: 24px 0 10px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+    .narrative h3 { font-size: 11pt; font-weight: 600; margin: 16px 0 8px; color: #334155; }
+    .narrative p  { margin-bottom: 10px; color: #334155; }
+    .narrative ul, .narrative ol { margin: 8px 0 8px 20px; color: #334155; }
+    .narrative li { margin-bottom: 4px; }
+    .narrative strong { color: #0f1624; }
+    .narrative code {
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-family: 'Courier New', monospace;
+      font-size: 9.5pt;
+    }
+    .narrative table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0;
+      font-size: 9.5pt;
+    }
+    .narrative th {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      padding: 8px 10px;
+      text-align: left;
+      font-weight: 600;
+      color: #475569;
+    }
+    .narrative td {
+      border: 1px solid #e2e8f0;
+      padding: 7px 10px;
+      color: #334155;
+    }
+    .narrative tr:nth-child(even) td { background: #f8fafc; }
+
+    /* ── Data tables ─────────────────────────────────────────────────── */
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 9pt;
+      margin-top: 8px;
+    }
+    .data-table thead th {
+      background: #0f1624;
+      color: white;
+      padding: 9px 10px;
+      text-align: left;
+      font-weight: 600;
+      font-size: 8.5pt;
+      letter-spacing: 0.05em;
+    }
+    .data-table tbody td {
+      padding: 7px 10px;
+      border-bottom: 1px solid #f1f5f9;
+      color: #334155;
+    }
+    .data-table tbody tr:nth-child(even) { background: #f8fafc; }
+    .data-table tbody tr:hover { background: #eff6ff; }
+
+    /* ── Badges ──────────────────────────────────────────────────────── */
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 8pt;
+      font-weight: 600;
+    }
+    .badge-red   { background: #fee2e2; color: #dc2626; }
+    .badge-blue  { background: #dbeafe; color: #2563eb; }
+    .badge-green { background: #dcfce7; color: #16a34a; }
+    .badge-gray  { background: #f1f5f9; color: #64748b; }
+
+    /* ── Cleaning banner ─────────────────────────────────────────────── */
+    .cleaning-banner {
+      background: linear-gradient(135deg, #fff7ed, #fef3c7);
+      border: 1px solid #fed7aa;
+      border-radius: 8px;
+      padding: 14px 18px;
+      margin: 16px 0;
+    }
+    .cleaning-banner strong { color: #92400e; }
+    .cleaning-banner ul { margin: 8px 0 0 16px; color: #78350f; font-size: 9.5pt; }
+
+    /* ── Correlation badge ───────────────────────────────────────────── */
+    .corr-pos { color: #2563eb; font-weight: 700; }
+    .corr-neg { color: #dc2626; font-weight: 700; }
+
+    /* ── Footer ──────────────────────────────────────────────────────── */
+    .page-footer {
+      font-size: 8pt;
+      color: #94a3b8;
+      text-align: center;
+      margin-top: 40px;
+      padding-top: 12px;
+      border-top: 1px solid #e2e8f0;
+    }
+  </style>
+</head>
+<body>
+
+<!-- ═══════════════════════ COVER PAGE ═══════════════════════════════════ -->
+<div class="cover">
+  <div class="cover-logo">⚡ Autolysis AI</div>
+  <div class="cover-tag">Data Analysis Report</div>
+  <h1 class="cover-title">Dataset Intelligence<br>Report</h1>
+  <p class="cover-filename">📄 {{ filename }}</p>
+
+  <div class="cover-meta">
+    <div class="cover-stat">
+      <div class="cover-stat-val">{{ rows }}</div>
+      <div class="cover-stat-label">Total Rows</div>
+    </div>
+    <div class="cover-stat">
+      <div class="cover-stat-val">{{ cols }}</div>
+      <div class="cover-stat-label">Columns</div>
+    </div>
+    <div class="cover-stat">
+      <div class="cover-stat-val">{{ stats_rows | length }}</div>
+      <div class="cover-stat-label">Numeric Cols</div>
+    </div>
+    {% if anomaly_count %}
+    <div class="cover-stat">
+      <div class="cover-stat-val">{{ anomaly_count }}</div>
+      <div class="cover-stat-label">Anomalies</div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="cover-footer">
+    <span>Generated by Autolysis v2</span>
+    <span>{{ generated_at }}</span>
+  </div>
+</div>
+
+<!-- ═══════════════════════ SECTION 1 — AI NARRATIVE ═════════════════════ -->
+<div class="content page-break">
+
+  {% if cleaning_report and cleaning_report.actions %}
+  <div class="cleaning-banner">
+    <strong>✨ Auto-Cleaning Applied ({{ cleaning_report.actions | length }} operations)</strong>
+    <ul>
+      {% for action in cleaning_report.actions %}
+      <li>{{ action }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  <div class="section-header">
+    <h2>AI-Generated Analysis Narrative</h2>
+    <p>Powered by Google Gemini 2.0 Flash — data-driven, no hallucinations</p>
+  </div>
+
+  <div class="narrative">
+    {{ readme_html | safe }}
+  </div>
+
+  <div class="page-footer">Autolysis v2 — {{ filename }} — {{ generated_at }}</div>
+</div>
+
+<!-- ═══════════════════════ SECTION 2 — STATISTICS TABLE ═════════════════ -->
+<div class="content page-break">
+
+  <div class="section-header">
+    <h2>Summary Statistics</h2>
+    <p>Computed across all {{ rows }} rows — exact aggregated values</p>
+  </div>
+
+  {% if stats_rows %}
+  <div class="no-break">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Column</th>
+          <th>Count</th>
+          <th>Mean</th>
+          <th>Median</th>
+          <th>Std Dev</th>
+          <th>Min</th>
+          <th>Max</th>
+          <th>Nulls</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in stats_rows %}
+        <tr>
+          <td><strong>{{ row.column }}</strong></td>
+          <td>{{ row.count }}</td>
+          <td>{{ row.mean }}</td>
+          <td>{{ row.median }}</td>
+          <td>{{ row.std }}</td>
+          <td>{{ row.min }}</td>
+          <td>{{ row.max }}</td>
+          <td>{% if row.nulls > 0 %}<span class="badge badge-red">{{ row.nulls }}</span>{% else %}<span class="badge badge-green">0</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No numeric columns found in this dataset.</p>
+  {% endif %}
+
+  <!-- Top Correlations -->
+  {% if top_corr %}
+  <div class="section-header" style="margin-top: 36px;">
+    <h2>Top Correlations</h2>
+    <p>Pearson correlation coefficients — closer to ±1.0 means stronger relationship</p>
+  </div>
+  <div class="no-break">
+    <table class="data-table">
+      <thead>
+        <tr><th>Column A</th><th>Column B</th><th>Correlation (r)</th><th>Strength</th></tr>
+      </thead>
+      <tbody>
+        {% for c in top_corr %}
+        <tr>
+          <td>{{ c.col1 }}</td>
+          <td>{{ c.col2 }}</td>
+          <td>
+            {% if c.correlation >= 0 %}
+            <span class="corr-pos">+{{ "%.4f"|format(c.correlation) }}</span>
+            {% else %}
+            <span class="corr-neg">{{ "%.4f"|format(c.correlation) }}</span>
+            {% endif %}
+          </td>
+          <td>
+            {% set abs_r = c.correlation | abs %}
+            {% if abs_r >= 0.8 %}<span class="badge badge-blue">Very Strong</span>
+            {% elif abs_r >= 0.6 %}<span class="badge badge-green">Strong</span>
+            {% elif abs_r >= 0.4 %}<span class="badge badge-gray">Moderate</span>
+            {% else %}<span class="badge badge-gray">Weak</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  <div class="page-footer">Autolysis v2 — {{ filename }} — {{ generated_at }}</div>
+</div>
+
+<!-- ═══════════════════════ SECTION 3 — ANOMALIES ════════════════════════ -->
+<div class="content">
+
+  <div class="section-header">
+    <h2>Anomaly Detection Results</h2>
+    <p>Isolation Forest ML algorithm — flags statistically unusual rows</p>
+  </div>
+
+  <div style="display:flex; gap:20px; margin-bottom:24px; flex-wrap:wrap;">
+    <div class="cover-stat" style="background:#fff1f2; border-color:#fecaca;">
+      <div class="cover-stat-val" style="color:#dc2626;">{{ anomaly_count }}</div>
+      <div class="cover-stat-label" style="color:#64748b;">Anomalies Found</div>
+    </div>
+    <div class="cover-stat" style="background:#f0fdf4; border-color:#bbf7d0;">
+      <div class="cover-stat-val" style="color:#16a34a;">{{ anomaly_pct }}%</div>
+      <div class="cover-stat-label" style="color:#64748b;">Of Total Rows</div>
+    </div>
+  </div>
+
+  {% if top_anomalies %}
+  <h3 style="margin-bottom: 10px; color: #1e293b; font-size: 11pt;">Top 5 Most Extreme Anomalies</h3>
+  <div class="no-break">
+    <table class="data-table">
+      <thead>
+        <tr>
+          {% for key in top_anomalies[0].keys() %}
+          <th>{{ key }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in top_anomalies %}
+        <tr>
+          {% for val in row.values() %}
+          <td>{% if val is none %}—{% else %}{{ val }}{% endif %}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No anomaly row data available for preview.</p>
+  {% endif %}
+
+  <div class="page-footer">Autolysis v2 — {{ filename }} — {{ generated_at }}</div>
+</div>
+
+</body>
+</html>

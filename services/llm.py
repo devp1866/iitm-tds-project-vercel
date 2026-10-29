@@ -1,13 +1,14 @@
 """
 services/llm.py — Autolysis v2
 All LLM interactions powered by Google Gemini 2.0 Flash via the official google-genai SDK v2.x.
-- Analysis story generation
+- Analysis story generation (with Upstash Redis cache — avoid repeat calls)
 - Streaming conversational chat (Server-Sent Events)
 - Column deep-dive analysis
 """
 
 import os
 import json
+import hashlib
 import structlog
 from google import genai
 from google.genai import types
@@ -16,6 +17,64 @@ logger = structlog.get_logger()
 
 # Using gemini-2.0-flash: fast, free-tier, 1M context, best for data analysis
 MODEL = "gemini-2.0-flash"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UPSTASH REDIS CACHE  (story cache — avoid re-generating for same dataset)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_redis = None
+
+
+def _get_redis():
+    """Lazy-init Upstash Redis. Returns None if not configured."""
+    global _redis
+    if _redis is not None:
+        return _redis
+    url   = os.getenv("UPSTASH_REDIS_URL")
+    token = os.getenv("UPSTASH_REDIS_TOKEN")
+    if not url or not token:
+        return None
+    try:
+        from upstash_redis import Redis
+        _redis = Redis(url=url, token=token)
+        logger.info("upstash_redis_connected")
+        return _redis
+    except Exception as e:
+        logger.warning("upstash_redis_init_failed", error=str(e))
+        return None
+
+
+def _story_cache_key(context: dict) -> str:
+    """Deterministic key: SHA256 of filename + shape + column names."""
+    sig = json.dumps({
+        "filename": context.get("filename"),
+        "shape":    context.get("shape"),
+        "columns":  context.get("columns"),
+    }, sort_keys=True)
+    return "story:" + hashlib.sha256(sig.encode()).hexdigest()[:24]
+
+
+def _cache_get(key: str) -> str | None:
+    r = _get_redis()
+    if not r:
+        return None
+    try:
+        val = r.get(key)
+        if val:
+            logger.info("story_cache_hit", key=key)
+        return val
+    except Exception:
+        return None
+
+
+def _cache_set(key: str, value: str, ex: int = 3600):
+    r = _get_redis()
+    if not r:
+        return
+    try:
+        r.set(key, value, ex=ex)
+    except Exception as e:
+        logger.warning("story_cache_set_failed", error=str(e))
 
 
 def _get_client() -> genai.Client:
@@ -162,8 +221,14 @@ def _build_chat_contents(system_prompt: str, messages: list) -> list:
 def generate_story(context: dict) -> str:
     """
     Generate a comprehensive, structured analysis narrative from the context dict.
-    Returns a Markdown string.
+    Returns a Markdown string. Results cached in Upstash Redis for 1 hour.
     """
+    # ── Check cache first ─────────────────────────────────────────────────
+    cache_key = _story_cache_key(context)
+    cached = _cache_get(cache_key)
+    if cached:
+        return cached
+
     client = _get_client()
     filename = context.get("filename", "dataset")
     cols = context.get("columns", [])
@@ -236,7 +301,11 @@ def generate_story(context: dict) -> str:
             max_output_tokens=3000,
         ),
     )
-    return response.text or ""
+    story = response.text or ""
+    # ── Cache the result ──────────────────────────────────────────────────
+    if story:
+        _cache_set(cache_key, story, ex=3600)
+    return story
 
 
 def chat_with_data(context: dict, messages: list) -> str:

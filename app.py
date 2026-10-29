@@ -16,12 +16,14 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from flask import send_file
 from jobs.job_queue import submit_job
 from models.db import get_job, get_report_by_job, get_report_by_token
 from services.llm import chat_with_data, chat_with_data_stream, analyze_column
 from services.email_service import send_contact_email
 from services.visualizations import generate_column_charts
 from services.analysis import read_dataset, get_column_info, json_serializer
+from services.agent import agent_chat
 
 logger = structlog.get_logger()
 
@@ -392,6 +394,98 @@ def api_report(share_token: str):
         "anomaly_data": anomaly_data,
         "created_at": report.get("created_at", ""),
     })
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AGENT CHAT API (LangChain DataFrame Agent)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.route("/chat/agent", methods=["POST"])
+@limiter.limit("20 per hour")
+def chat_agent():
+    """
+    LangChain Pandas DataFrame Agent — executes Python code to answer questions.
+    Falls back to stats-based chat if no DataFrame is available.
+    Body: { "job_id": str, "question": str }
+    Returns: { "answer": str (markdown), "mode": "agent"|"stats_fallback" }
+    """
+    data = request.get_json(silent=True)
+    if not data:
+        return jsonify({"error": "Invalid JSON body."}), 400
+
+    job_id = data.get("job_id")
+    question = data.get("question", "").strip()
+
+    if not job_id or not question:
+        return jsonify({"error": "job_id and question are required."}), 400
+
+    report = get_report_by_job(job_id)
+    if not report:
+        return jsonify({"error": "Analysis report not found. Run analysis first."}), 404
+
+    try:
+        context = json.loads(report.get("summary_context", "{}"))
+    except Exception:
+        context = {}
+
+    # Try to load the stored Parquet blob for full agent access
+    df_parquet_bytes = report.get("df_parquet")   # bytes field stored in Firestore
+    if isinstance(df_parquet_bytes, str):
+        import base64
+        try:
+            df_parquet_bytes = base64.b64decode(df_parquet_bytes)
+        except Exception:
+            df_parquet_bytes = None
+
+    try:
+        result = agent_chat(context, question, df_parquet_bytes)
+        return jsonify(result)
+    except Exception as e:
+        logger.error("agent_chat_failed", error=str(e))
+        return jsonify({"error": "Agent chat failed. Please try again."}), 500
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PDF EXPORT
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.route("/export/pdf/<job_id>", methods=["GET"])
+@limiter.limit("10 per hour")
+def export_pdf(job_id: str):
+    """
+    Generate and return a production-grade PDF analysis report.
+    GET /export/pdf/<job_id>
+    Returns: application/pdf download
+    """
+    import io
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "Job not found."}), 404
+    if job.get("status") != "done":
+        return jsonify({"error": "Analysis not yet complete."}), 202
+
+    report = get_report_by_job(job_id)
+    if not report:
+        return jsonify({"error": "Report not found."}), 404
+
+    try:
+        context = json.loads(report.get("summary_context", "{}"))
+    except Exception:
+        context = {}
+
+    try:
+        from services.pdf_export import generate_pdf
+        pdf_bytes = generate_pdf(report, context)
+        filename = report.get("filename", "report").rsplit(".", 1)[0]
+        return send_file(
+            io.BytesIO(pdf_bytes),
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=f"{filename}_analysis.pdf",
+        )
+    except Exception as e:
+        logger.error("pdf_export_failed", error=str(e))
+        return jsonify({"error": f"PDF generation failed: {e}"}), 500
 
 
 # ─────────────────────────────────────────────────────────────────────────────

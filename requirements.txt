@@ -1,31 +1,45 @@
+
 # Web Framework
 Flask==3.0.3
 gunicorn==22.0.0
 
-# Data Processing
-pandas==2.2.2
-numpy==1.26.4
-charset-normalizer==3.3.2
+# Data Processing  (Phase 2: Polars replaces Pandas for I/O + aggregation)
+polars>=2.0.0           # Ultra-fast DataFrame engine (5-50x vs Pandas for CSV)
+pandas>=2.2.0           # Still required by Plotly + LangChain agent
+numpy>=1.26.0
+charset-normalizer>=3.3.0
+pyarrow>=16.0.0         # Parquet serialization for LangChain agent DataFrame
 
 # Visualization
-plotly==5.22.0
+plotly>=5.22.0
 
 # ML / Analysis
-scikit-learn==1.5.0
+scikit-learn>=1.5.0
 
 # LLM — Google Gemini (official SDK)
 google-genai>=2.25.0
 
-# Firebase
-firebase-admin==6.5.0
+# LangChain Pandas DataFrame Agent  (Phase 2)
+langchain>=1.4.0
+langchain-google-genai>=4.4.0
+langchain-experimental>=0.4.0   # create_pandas_dataframe_agent
 
-# Redis (for Flask-Limiter persistent rate limiting — uses Upstash REST URL via memory fallback)
+# PDF Export  (Phase 2: xhtml2pdf — pure Python, no GTK system deps)
+xhtml2pdf>=0.2.28
+markdown>=3.4.0
+
+# Firebase
+firebase-admin>=6.5.0
+
+# Redis / Rate Limiting  (Phase 2: Upstash for persistent limits + LLM cache)
 redis>=4.0.0
+upstash-redis>=1.0.0            # Upstash serverless Redis REST client
+flask-limiter[redis]>=3.7.0
 
 # Utilities
-python-dotenv==1.0.1
-structlog==24.1.0
-flask-limiter[redis]==3.7.0
+python-dotenv>=1.0.0
+structlog>=24.1.0
+Jinja2>=3.1.0
 
 # Testing
 pytest>=8.0.0

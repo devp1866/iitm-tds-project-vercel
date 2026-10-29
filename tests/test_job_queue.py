@@ -1,6 +1,11 @@
+"""
+tests/test_job_queue.py
+Unit tests for the async analysis job pipeline (Polars-aware).
+"""
+
 import os
 import pytest
-import pandas as pd
+import polars as pl
 from unittest.mock import patch, MagicMock
 from jobs.job_queue import submit_job, _run_analysis_job
 
@@ -13,9 +18,9 @@ def test_submit_job(mock_create_job, mock_thread):
     mock_thread.return_value = mock_thread_instance
 
     job_id = submit_job("fake_path.csv", "fake_path.csv", "csv")
-    
+
     assert job_id is not None
-    assert type(job_id) == str
+    assert isinstance(job_id, str)
     mock_create_job.assert_called_once_with(job_id, "fake_path.csv", "csv")
     mock_thread.assert_called_once()
     mock_thread_instance.start.assert_called_once()
@@ -29,30 +34,68 @@ def test_submit_job(mock_create_job, mock_thread):
 @patch("os.remove")
 @patch("os.path.exists")
 def test_run_analysis_job_success(
-    mock_exists, mock_remove, mock_read, mock_charts, mock_story, mock_save, mock_update
+    mock_exists, mock_remove, mock_read, mock_charts,
+    mock_story, mock_save, mock_update
 ):
     """Test the full background analysis pipeline runs sequentially."""
     mock_exists.return_value = True
-    
-    # Mock dataset
-    df = pd.DataFrame({"A": [1, 2, 3], "B": ["x", "y", "z"]})
+
+    # Mock Polars DataFrame (minimal — analysis functions will run on it)
+    df = pl.DataFrame({"A": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0],
+                       "B": ["x", "y", "z", "a", "b", "c", "d", "e", "f", "g", "h"]})
     mock_read.return_value = df
-    
-    # Mock LLM and Charts
+
+    # Mock downstream services
     mock_charts.return_value = [{"data": [], "layout": {}}]
     mock_story.return_value = "This is a great dataset."
     mock_save.return_value = "fake_share_token"
 
     _run_analysis_job("job_123", "fake.csv", "fake.csv", "csv", False)
 
-
-    # Assertions
     mock_read.assert_called_once_with("fake.csv", "csv")
     mock_story.assert_called_once()
     mock_save.assert_called_once()
-    
+
     # Final status should be 'done'
-    mock_update.assert_called_with("job_123", "done", progress=100, progress_label="Analysis complete!")
-    
-    # Temp file should be deleted
+    mock_update.assert_called_with(
+        "job_123", "done", progress=100, progress_label="Analysis complete!"
+    )
+
+    # Temp file should be cleaned up
     mock_remove.assert_called_once_with("fake.csv")
+
+
+@patch("jobs.job_queue.update_job_status")
+@patch("jobs.job_queue.save_report")
+@patch("jobs.job_queue.generate_story")
+@patch("jobs.job_queue.generate_smart_charts")
+@patch("jobs.job_queue.auto_clean")
+@patch("jobs.job_queue.read_dataset")
+@patch("os.remove")
+@patch("os.path.exists")
+def test_run_analysis_job_with_cleaning(
+    mock_exists, mock_remove, mock_read, mock_clean,
+    mock_charts, mock_story, mock_save, mock_update
+):
+    """Test the pipeline with auto-cleaning enabled."""
+    mock_exists.return_value = True
+
+    df = pl.DataFrame({
+        "A": [1.0] * 11,
+        "B": ["x"] * 11,
+    })
+    clean_df = df  # cleaning returns same df in this mock
+    mock_read.return_value = df
+    mock_clean.return_value = (clean_df, {"actions": ["Removed 0 duplicates"], "rows_before": 11,
+                                          "rows_after": 11, "cols_before": 2, "cols_after": 2,
+                                          "dropped_columns": [], "imputed_columns": [], "duplicates_removed": 0})
+    mock_charts.return_value = []
+    mock_story.return_value = "Clean dataset."
+    mock_save.return_value = "token_123"
+
+    _run_analysis_job("job_456", "fake.csv", "fake.csv", "csv", enable_cleaning=True)
+
+    mock_clean.assert_called_once()
+    mock_update.assert_called_with(
+        "job_456", "done", progress=100, progress_label="Analysis complete!"
+    )

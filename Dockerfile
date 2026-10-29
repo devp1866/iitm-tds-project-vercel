@@ -1,25 +1,33 @@
 FROM python:3.11-slim
 
-# Set working directory
 WORKDIR /app
 
-# System dependencies (required by some wheels)
+# ─── System deps ────────────────────────────────────────────────────────────
+# gcc         — required to compile some Python wheels
+# libpango-1.0, libgdk-pixbuf2.0, libffi, shared-mime-info — for WeasyPrint
+# fonts-liberation — provides Liberation Sans/Serif for PDF rendering
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
+    libpango-1.0-0 \
+    libpangoft2-1.0-0 \
+    libgdk-pixbuf2.0-0 \
+    libffi-dev \
+    shared-mime-info \
+    fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies
+# ─── Python deps ────────────────────────────────────────────────────────────
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application source
+# ─── App source ─────────────────────────────────────────────────────────────
 COPY . .
 
-# Create temp directory for uploads
+# Upload temp directory
 RUN mkdir -p /tmp
 
-# Expose port
+# ─── Server ─────────────────────────────────────────────────────────────────
 EXPOSE 8000
 
-# Production server: gunicorn with 2 workers and 300s timeout for ML tasks
+# 2 workers, 300s timeout for ML + LLM tasks, preload reduces per-request cold start
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "300", "--preload", "app:app"]

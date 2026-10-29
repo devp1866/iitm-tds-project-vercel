@@ -1,7 +1,9 @@
 /**
  * static/js/chat.js
  * AI chat panel: drawer, message history, starter chips.
- * Only activates after analysis results are loaded.
+ * Supports two modes:
+ *   - Stream Mode  (/chat/stream)   — fast, context-based SSE streaming
+ *   - Agent Mode   (/chat/agent)    — LangChain agent executes Python code for exact answers
  */
 
 (function () {
@@ -10,6 +12,7 @@
   let _jobId = null;
   let _messages = [];  // [{role, content}]
   let _isLoading = false;
+  let _agentMode = false;   // false = stream mode, true = agent/code-exec mode
 
   const STARTER_CHIPS = [
     'What are the main patterns in this dataset?',
@@ -85,51 +88,73 @@
     const assistantBubble = _createStreamingBubble();
 
     try {
-      const res = await fetch('/chat/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ job_id: _jobId, messages: _messages }),
-      });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || `Server error ${res.status}`);
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
       let fullReply = '';
-      let buffer = '';
 
-      // Stream tokens via SSE
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+      if (_agentMode) {
+        // ── Agent Mode: LangChain DataFrame agent executes real Python code ──
+        const res = await fetch('/chat/agent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: _jobId, question: text }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || `Server error ${res.status}`);
+        fullReply = data.answer || '';
+        const modeTag = data.mode === 'agent'
+          ? '<span style="font-size:9px;opacity:0.5;display:block;margin-top:4px">🤖 Agent mode — code executed</span>'
+          : '<span style="font-size:9px;opacity:0.5;display:block;margin-top:4px">📊 Stats mode</span>';
+        try {
+          assistantBubble.innerHTML = marked.parse(fullReply) + modeTag;
+        } catch {
+          assistantBubble.textContent = fullReply;
+        }
+        _scrollToBottom(document.getElementById('chat-messages'));
 
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop(); // keep incomplete line in buffer
+      } else {
+        // ── Stream Mode: fast SSE streaming from Gemini ──────────────────────
+        const res = await fetch('/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: _jobId, messages: _messages }),
+        });
 
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const payload = line.slice(6).trim();
-          if (payload === '[DONE]') break;
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `Server error ${res.status}`);
+        }
 
-          try {
-            const parsed = JSON.parse(payload);
-            if (parsed.error) throw new Error(parsed.error);
-            if (parsed.token) {
-              fullReply += parsed.token;
-              // Update bubble with markdown-rendered content as tokens arrive
-              try {
-                assistantBubble.innerHTML = marked.parse(fullReply);
-              } catch {
-                assistantBubble.textContent = fullReply;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const payload = line.slice(6).trim();
+            if (payload === '[DONE]') break;
+
+            try {
+              const parsed = JSON.parse(payload);
+              if (parsed.error) throw new Error(parsed.error);
+              if (parsed.token) {
+                fullReply += parsed.token;
+                try {
+                  assistantBubble.innerHTML = marked.parse(fullReply);
+                } catch {
+                  assistantBubble.textContent = fullReply;
+                }
+                _scrollToBottom(document.getElementById('chat-messages'));
               }
-              _scrollToBottom(document.getElementById('chat-messages'));
+            } catch (parseErr) {
+              if (parseErr.message && !parseErr.message.includes('JSON')) throw parseErr;
             }
-          } catch (parseErr) {
-            if (parseErr.message && !parseErr.message.includes('JSON')) throw parseErr;
           }
         }
       }
@@ -268,6 +293,10 @@
     }
   });
 
+  function setAgentMode(enabled) {
+    _agentMode = !!enabled;
+  }
+
   // Public API
-  window.ChatModule = { init, reset, toggleDrawer, closeDrawer, sendMessage };
+  window.ChatModule = { init, reset, toggleDrawer, closeDrawer, sendMessage, setAgentMode };
 })();
