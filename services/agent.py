@@ -95,7 +95,10 @@ def agent_chat(
     # Try full DataFrame agent first
     if df_parquet_bytes:
         try:
-            df_pandas = pd.read_parquet(io.BytesIO(df_parquet_bytes))
+            try:
+                df_pandas = pl.read_parquet(io.BytesIO(df_parquet_bytes)).to_pandas()
+            except Exception:
+                df_pandas = pd.read_parquet(io.BytesIO(df_parquet_bytes))
             agent = _make_agent(df_pandas)
             result = agent.invoke({"input": question})
             answer = result.get("output", str(result)) if isinstance(result, dict) else str(result)

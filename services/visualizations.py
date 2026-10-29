@@ -42,19 +42,30 @@ _BASE_LAYOUT = dict(
 COLOR_SEQ = [PALETTE["sky"], PALETTE["mint"], PALETTE["peach"], "#a8d8ea", "#b8e4bc", "#ffc6a5"]
 
 
+def _ensure_pandas(df) -> pd.DataFrame:
+    """Ensure df is a pandas DataFrame, converting from Polars or dict if necessary."""
+    if isinstance(df, pd.DataFrame):
+        return df
+    if hasattr(df, "to_pandas"):
+        try:
+            return df.to_pandas()
+        except Exception:
+            pass
+    if hasattr(df, "to_dict"):
+        try:
+            return pd.DataFrame(df.to_dict(as_series=False))
+        except Exception:
+            pass
+    return pd.DataFrame(df)
+
+
 def generate_smart_charts(df, anomaly_data: dict = None) -> list[dict]:
     """
     Generate a list of Plotly chart JSON dicts based on data characteristics.
     Accepts both Polars and Pandas DataFrames.
     Each dict: {"title": str, "type": str, "figure": plotly_json_dict}
     """
-    # Polars → Pandas shim (Plotly requires Pandas)
-    try:
-        import polars as pl
-        if isinstance(df, pl.DataFrame):
-            df = df.to_pandas()
-    except ImportError:
-        pass
+    df = _ensure_pandas(df)
 
     # Prevent Plotly from generating 1MB+ JSON payloads which crashes Firestore
     if len(df) > 1000:
@@ -335,10 +346,12 @@ def _cluster_scatter(df: pd.DataFrame, cols: list) -> dict:
 # COLUMN DEEP DIVE
 # ─────────────────────────────────────────────────────────────────────────────
 
-def generate_column_charts(df: pd.DataFrame, col: str) -> list[dict]:
+def generate_column_charts(df, col: str) -> list[dict]:
     """
     Generate 2–3 charts focused on a single column for the drill-down modal.
+    Accepts both Polars and Pandas DataFrames.
     """
+    df = _ensure_pandas(df)
     charts = []
     numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
 
