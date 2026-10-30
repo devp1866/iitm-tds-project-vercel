@@ -253,7 +253,7 @@ async function fetchAndShowResult(jobId) {
 
 function _applyResults(data) {
   // Init chat
-  if (window.ChatModule) window.ChatModule.init(data.job_id || currentJobId);
+  if (window.ChatModule) window.ChatModule.init(data.job_id || currentJobId, data.filename || '');
   // Init charts with job_id
   if (window.ChartsModule) window.ChartsModule.setJobId(data.job_id || currentJobId);
   showResults(data);

@@ -206,11 +206,13 @@ def detect_anomalies_ml(df: pl.DataFrame) -> dict:
         # Top 5 most extreme anomalies (lowest score = most anomalous)
         top_anomalies = []
         if anomaly_count > 0:
-            anomaly_idx = np.argsort(scores[anomaly_mask])[:5]
-            anomaly_rows = num_df.filter(
-                pl.Series(anomaly_mask)
-            )[list(anomaly_idx)]
-            top_anomalies = anomaly_rows.to_dicts()
+            # Get only rows marked as anomalies
+            anomaly_filtered = num_df.filter(pl.Series("_anom", anomaly_mask))
+            # Sort by anomaly score ascending (most anomalous first)
+            anom_scores_subset = scores[anomaly_mask]
+            sort_idx = np.argsort(anom_scores_subset)[:5]
+            # Use Polars row selection by integer index
+            top_anomalies = anomaly_filtered[sort_idx.tolist()].to_dicts()
 
         return {
             "anomaly_indices": anomaly_indices,

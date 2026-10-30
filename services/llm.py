@@ -1,12 +1,20 @@
 """
 services/llm.py — Autolysis v2
-All LLM interactions powered by Google Gemini 2.0 Flash via the official google-genai SDK v2.x.
-- Analysis story generation (with Upstash Redis cache — avoid repeat calls)
-- Streaming conversational chat (Server-Sent Events)
-- Column deep-dive analysis
+All LLM interactions via Google Gemini — with retry/fallback, Redis cache, streaming.
+
+Model strategy:
+  Primary:  gemini-2.0-flash (fast, free tier)
+  Fallback: gemini-1.5-flash (when primary hits 503/429 quota)
+
+Features:
+  - Exponential backoff retry (3 attempts, 1s/2s/4s waits)
+  - Automatic model fallback on 503 UNAVAILABLE
+  - Upstash Redis story cache (1-hour TTL) — avoids repeat Gemini calls
+  - Streaming chat (SSE) for real-time token delivery
 """
 
 import os
+import time
 import json
 import hashlib
 import structlog
@@ -15,24 +23,69 @@ from google.genai import types
 
 logger = structlog.get_logger()
 
-# Using gemini-2.0-flash: fast, free-tier, 1M context, best for data analysis
-MODEL = "gemini-2.0-flash"
+PRIMARY_MODEL  = "gemini-2.0-flash"
+FALLBACK_MODEL = "gemini-1.5-flash"
+MODEL = PRIMARY_MODEL   # runtime may change per-call
+
 
 # ─────────────────────────────────────────────────────────────────────────────
-# UPSTASH REDIS CACHE  (story cache — avoid re-generating for same dataset)
+# RETRY + FALLBACK HELPERS
+# ─────────────────────────────────────────────────────────────────────────────
+
+_RETRYABLE_CODES = {429, 503, 500}
+
+def _call_with_retry(client: genai.Client, model: str, contents, config, stream=False):
+    """
+    Call Gemini with up to 3 attempts + exponential backoff.
+    On 503/429, automatically retries with fallback model.
+    """
+    models_to_try = [model, FALLBACK_MODEL] if model != FALLBACK_MODEL else [model]
+    last_exc = None
+
+    for attempt_model in models_to_try:
+        for attempt in range(3):
+            try:
+                if stream:
+                    return client.models.generate_content_stream(
+                        model=attempt_model, contents=contents, config=config
+                    )
+                else:
+                    return client.models.generate_content(
+                        model=attempt_model, contents=contents, config=config
+                    )
+            except Exception as e:
+                last_exc = e
+                err_str = str(e)
+                is_retryable = any(str(c) in err_str for c in _RETRYABLE_CODES) or \
+                               "UNAVAILABLE" in err_str or "RESOURCE_EXHAUSTED" in err_str
+                if not is_retryable:
+                    raise   # non-retryable — propagate immediately
+                wait = 2 ** attempt   # 1s, 2s, 4s
+                logger.warning("llm_retry", model=attempt_model, attempt=attempt+1,
+                               wait=wait, error=err_str[:120])
+                time.sleep(wait)
+        # all retries exhausted on this model — try fallback
+        logger.warning("llm_model_fallback", from_model=attempt_model)
+
+    raise last_exc or RuntimeError("All LLM attempts failed")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UPSTASH REDIS CACHE  (story & column cache)
 # ─────────────────────────────────────────────────────────────────────────────
 
 _redis = None
 
-
 def _get_redis():
-    """Lazy-init Upstash Redis. Returns None if not configured."""
+    """Lazy-init Upstash Redis REST client. Returns None if not configured."""
     global _redis
     if _redis is not None:
         return _redis
-    url   = os.getenv("UPSTASH_REDIS_URL")
-    token = os.getenv("UPSTASH_REDIS_TOKEN")
-    if not url or not token:
+    # Use UPSTASH_REDIS_REST_URL for the REST HTTP client (not the TCP rediss:// URL)
+    url   = os.getenv("UPSTASH_REDIS_REST_URL") or os.getenv("UPSTASH_REDIS_URL", "")
+    token = os.getenv("UPSTASH_REDIS_TOKEN", "")
+    # Only use if it looks like an HTTPS REST endpoint, not a TCP redis:// URL
+    if not url or not token or url.startswith("redis"):
         return None
     try:
         from upstash_redis import Redis
@@ -44,14 +97,16 @@ def _get_redis():
         return None
 
 
-def _story_cache_key(context: dict) -> str:
-    """Deterministic key: SHA256 of filename + shape + column names."""
-    sig = json.dumps({
-        "filename": context.get("filename"),
-        "shape":    context.get("shape"),
-        "columns":  context.get("columns"),
-    }, sort_keys=True)
-    return "story:" + hashlib.sha256(sig.encode()).hexdigest()[:24]
+def _cache_key(prefix: str, context_or_str) -> str:
+    if isinstance(context_or_str, dict):
+        sig = json.dumps({
+            "filename": context_or_str.get("filename"),
+            "shape":    context_or_str.get("shape"),
+            "columns":  context_or_str.get("columns"),
+        }, sort_keys=True)
+    else:
+        sig = str(context_or_str)
+    return f"{prefix}:" + hashlib.sha256(sig.encode()).hexdigest()[:24]
 
 
 def _cache_get(key: str) -> str | None:
@@ -61,7 +116,7 @@ def _cache_get(key: str) -> str | None:
     try:
         val = r.get(key)
         if val:
-            logger.info("story_cache_hit", key=key)
+            logger.info("cache_hit", key=key)
         return val
     except Exception:
         return None
@@ -74,11 +129,14 @@ def _cache_set(key: str, value: str, ex: int = 3600):
     try:
         r.set(key, value, ex=ex)
     except Exception as e:
-        logger.warning("story_cache_set_failed", error=str(e))
+        logger.warning("cache_set_failed", key=key, error=str(e))
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CLIENT
+# ─────────────────────────────────────────────────────────────────────────────
 
 def _get_client() -> genai.Client:
-    """Lazy-initialize Gemini client using GOOGLE_API_KEY."""
     api_key = os.getenv("GOOGLE_API_KEY")
     if not api_key:
         raise EnvironmentError("GOOGLE_API_KEY environment variable is not set.")
@@ -86,7 +144,6 @@ def _get_client() -> genai.Client:
 
 
 def _fmt_num(v):
-    """Format a number nicely for the system prompt."""
     if v is None:
         return "N/A"
     if isinstance(v, float):
@@ -98,71 +155,68 @@ def _fmt_num(v):
     return str(v)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# SYSTEM CONTEXT BUILDER
+# ─────────────────────────────────────────────────────────────────────────────
+
 def _build_system_context(context: dict) -> str:
     """
-    Convert analysis context into a rich system prompt containing
-    ACTUAL computed values so the AI can answer specific questions directly.
+    Convert analysis context into a rich system prompt with ACTUAL computed values.
+    The AI can answer specific questions directly using these values.
     """
-    filename = context.get("filename", "dataset")
-    shape = context.get("shape", {})
-    cols = context.get("columns", [])
-    sample = context.get("sample_rows", [])
+    filename     = context.get("filename", "dataset")
+    shape        = context.get("shape", {})
+    cols         = context.get("columns", [])
+    sample       = context.get("sample_rows", [])
     outlier_cols = list(context.get("outliers", {}).keys())
-    anomaly = context.get("anomaly_summary", {})
-    clustering = context.get("clustering", {})
-    numeric_agg = context.get("numeric_aggregates", {})
-    cat_agg = context.get("cat_aggregates", {})
-    top_corr = context.get("top_correlations", [])
-    cleaning_report = context.get("cleaning_report", {})
+    anomaly      = context.get("anomaly_summary", {})
+    clustering   = context.get("clustering", {})
+    numeric_agg  = context.get("numeric_aggregates", {})
+    cat_agg      = context.get("cat_aggregates", {})
+    top_corr     = context.get("top_correlations", [])
+    cleaning     = context.get("cleaning_report", {})
 
     lines = [
-        f"You are an expert data analyst. The user uploaded a dataset called '{filename}'.",
-        f"Shape: {shape.get('rows', '?')} rows × {shape.get('cols', '?')} columns.",
+        f"You are an expert data analyst. The user uploaded '{filename}'.",
+        f"Shape: {shape.get('rows','?')} rows × {shape.get('cols','?')} columns.",
         f"Columns: {', '.join(cols)}",
         "",
-        "=== IMPORTANT: You have FULL access to pre-computed statistics below. ===",
-        "Always answer specific questions using these exact values. NEVER say you cannot access the data.",
+        "=== You have FULL access to pre-computed statistics below. ===",
+        "Always answer specific questions using these exact values.",
+        "NEVER say you cannot access the data.",
         "",
     ]
 
-    if cleaning_report and cleaning_report.get("actions"):
+    if cleaning.get("actions"):
         lines.append("--- DATA CLEANING APPLIED ---")
-        for action in cleaning_report["actions"]:
-            lines.append(f"  • {action}")
+        for a in cleaning["actions"]:
+            lines.append(f"  • {a}")
         lines.append("")
 
     if numeric_agg:
-        lines.append("--- NUMERIC COLUMN STATISTICS ---")
-        for col, stats in numeric_agg.items():
-            parts = [
-                f"sum={_fmt_num(stats.get('sum'))}",
-                f"mean={_fmt_num(stats.get('mean'))}",
-                f"median={_fmt_num(stats.get('median'))}",
-                f"min={_fmt_num(stats.get('min'))}",
-                f"max={_fmt_num(stats.get('max'))}",
-                f"std={_fmt_num(stats.get('std'))}",
-                f"nulls={stats.get('null_count', 0)}",
-            ]
-            lines.append(f"  [{col}]: {', '.join(parts)}")
+        lines.append("--- NUMERIC STATISTICS ---")
+        for col, s in numeric_agg.items():
+            lines.append(
+                f"  [{col}]: sum={_fmt_num(s.get('sum'))}, mean={_fmt_num(s.get('mean'))}, "
+                f"median={_fmt_num(s.get('median'))}, min={_fmt_num(s.get('min'))}, "
+                f"max={_fmt_num(s.get('max'))}, std={_fmt_num(s.get('std'))}, nulls={s.get('null_count',0)}"
+            )
         lines.append("")
 
     if cat_agg:
-        lines.append("--- CATEGORICAL COLUMN STATISTICS ---")
-        for col, stats in cat_agg.items():
-            top = stats.get("top_values", {})
+        lines.append("--- CATEGORICAL STATISTICS ---")
+        for col, s in cat_agg.items():
+            top = s.get("top_values", {})
             top_str = ", ".join(f"'{k}':{v}" for k, v in list(top.items())[:5])
             lines.append(
-                f"  [{col}]: {stats.get('unique_count')} unique, "
-                f"mode='{stats.get('mode')}', top: {top_str}, nulls={stats.get('null_count', 0)}"
+                f"  [{col}]: {s.get('unique_count')} unique, mode='{s.get('mode')}', top: {top_str}"
             )
         lines.append("")
 
     if top_corr:
         lines.append("--- TOP CORRELATIONS ---")
-        for pair in top_corr[:8]:
-            lines.append(
-                f"  {pair['col1']} ↔ {pair['col2']}: r={_fmt_num(pair['correlation'])}"
-            )
+        for p in top_corr[:8]:
+            lines.append(f"  {p['col1']} ↔ {p['col2']}: r={_fmt_num(p['correlation'])}")
         lines.append("")
 
     if sample:
@@ -171,46 +225,36 @@ def _build_system_context(context: dict) -> str:
         lines.append("")
 
     if outlier_cols:
-        lines.append(f"IQR outliers detected in: {', '.join(outlier_cols)}")
+        lines.append(f"IQR outliers in: {', '.join(outlier_cols)}")
     if anomaly.get("anomaly_count"):
         lines.append(
-            f"Isolation Forest found {anomaly['anomaly_count']} anomalies "
-            f"({anomaly.get('anomaly_pct', 0)}% of rows)."
+            f"Isolation Forest: {anomaly['anomaly_count']} anomalies "
+            f"({anomaly.get('anomaly_pct',0)}% of rows)."
         )
     if isinstance(clustering, dict) and "k" in clustering:
         lines.append(
-            f"KMeans clustering: {clustering['k']} clusters, "
-            f"sizes: {clustering.get('cluster_sizes', {})}"
+            f"KMeans: {clustering['k']} clusters, sizes: {clustering.get('cluster_sizes',{})}"
         )
 
     lines.extend([
         "",
-        "Rules: Answer ONLY from the statistics above. Give exact numbers when asked. "
-        "Be concise and direct. Format in markdown. Never say the data is inaccessible.",
+        "Rules: Be concise and data-driven. Give exact numbers. Format in markdown.",
     ])
-
     return "\n".join(lines)
 
 
 def _build_chat_contents(system_prompt: str, messages: list) -> list:
-    """Build contents list for multi-turn chat (google-genai v2.x format)."""
-    contents = []
-    # Inject system context as first user + model turn so it's part of history
-    contents.append(types.Content(
-        role="user",
-        parts=[types.Part(text=f"[SYSTEM CONTEXT]\n{system_prompt}\n[/SYSTEM CONTEXT]\n\nAcknowledge you have the context.")]
-    ))
-    contents.append(types.Content(
-        role="model",
-        parts=[types.Part(text="Understood. I have full access to the dataset statistics and will answer based on those exact values.")]
-    ))
-    # Add conversation history (last 10 turns)
+    contents = [
+        types.Content(role="user", parts=[types.Part(
+            text=f"[SYSTEM CONTEXT]\n{system_prompt}\n[/SYSTEM CONTEXT]\n\nAcknowledge you have the context."
+        )]),
+        types.Content(role="model", parts=[types.Part(
+            text="Understood. I have full access to the dataset statistics and will answer based on those exact values."
+        )]),
+    ]
     for msg in messages[-10:]:
         role = "user" if msg["role"] == "user" else "model"
-        contents.append(types.Content(
-            role=role,
-            parts=[types.Part(text=msg["content"])]
-        ))
+        contents.append(types.Content(role=role, parts=[types.Part(text=msg["content"])]))
     return contents
 
 
@@ -220,192 +264,187 @@ def _build_chat_contents(system_prompt: str, messages: list) -> list:
 
 def generate_story(context: dict) -> str:
     """
-    Generate a comprehensive, structured analysis narrative from the context dict.
-    Returns a Markdown string. Results cached in Upstash Redis for 1 hour.
+    Generate a focused analysis narrative.
+    Cached in Upstash Redis (1 hour). Uses retry+fallback on 503/429.
+    Optimised prompt — targets ~1200 tokens output for speed without sacrificing quality.
     """
-    # ── Check cache first ─────────────────────────────────────────────────
-    cache_key = _story_cache_key(context)
+    cache_key = _cache_key("story", context)
     cached = _cache_get(cache_key)
     if cached:
+        logger.info("story_cache_hit")
         return cached
 
     client = _get_client()
-    filename = context.get("filename", "dataset")
-    cols = context.get("columns", [])
-    sample = context.get("sample_rows", [])
+    filename    = context.get("filename", "dataset")
+    cols        = context.get("columns", [])
+    sample      = context.get("sample_rows", [])
     numeric_agg = context.get("numeric_aggregates", {})
-    cat_agg = context.get("cat_aggregates", {})
-    outliers = context.get("outliers", {})
-    anomaly_summary = context.get("anomaly_summary", {})
-    clustering = context.get("clustering", {})
-    top_corr = context.get("top_correlations", [])
-    shape = context.get("shape", {})
-    cleaning_report = context.get("cleaning_report", {})
+    cat_agg     = context.get("cat_aggregates", {})
+    outliers    = context.get("outliers", {})
+    anomaly     = context.get("anomaly_summary", {})
+    clustering  = context.get("clustering", {})
+    top_corr    = context.get("top_correlations", [])
+    shape       = context.get("shape", {})
+    cleaning    = context.get("cleaning_report", {})
 
-    stats_block = ""
-    if numeric_agg:
-        rows = []
-        for col, s in numeric_agg.items():
-            rows.append(
-                f"| {col} | {_fmt_num(s.get('sum'))} | {_fmt_num(s.get('mean'))} | "
-                f"{_fmt_num(s.get('median'))} | {_fmt_num(s.get('min'))} | {_fmt_num(s.get('max'))} |"
-            )
-        stats_block = (
-            "| Column | Sum | Mean | Median | Min | Max |\n"
-            "|--------|-----|------|--------|-----|-----|\n"
-            + "\n".join(rows)
+    # Compact stats block — only top metrics to reduce prompt size → faster response
+    stat_lines = []
+    for col, s in list(numeric_agg.items())[:12]:   # cap at 12 cols
+        stat_lines.append(
+            f"  {col}: mean={_fmt_num(s.get('mean'))}, median={_fmt_num(s.get('median'))}, "
+            f"min={_fmt_num(s.get('min'))}, max={_fmt_num(s.get('max'))}, nulls={s.get('null_count',0)}"
         )
+    stats_block = "\n".join(stat_lines) or "No numeric columns."
+
+    cat_summary = "; ".join(
+        f"{col}: {list(s['top_values'].items())[:3]}"
+        for col, s in list(cat_agg.items())[:5]
+    ) or "None."
+
+    corr_summary = "; ".join(
+        f"{p['col1']}↔{p['col2']}:{_fmt_num(p['correlation'])}"
+        for p in top_corr[:5]
+    ) or "None."
 
     cleaning_note = ""
-    if cleaning_report.get("actions"):
-        cleaning_note = (
-            f"\n**Auto-cleaning applied:** {len(cleaning_report['actions'])} operations "
-            f"({', '.join(cleaning_report['actions'][:3])})\n"
-        )
+    if cleaning.get("actions"):
+        cleaning_note = f"\nData cleaned: {'; '.join(cleaning['actions'][:3])}\n"
 
-    prompt = (
-        f"You are a senior data analyst writing a professional executive report.\n\n"
-        f"**Dataset:** `{filename}` — {shape.get('rows','?')} rows × {shape.get('cols','?')} columns\n"
-        f"**Columns:** {cols}\n"
-        f"**Sample rows:** {json.dumps(sample[:3], default=str)}\n"
-        f"{cleaning_note}\n"
-        f"**Computed Statistics:**\n{stats_block}\n\n"
-        f"**Categorical columns:** {json.dumps({k: v['top_values'] for k, v in cat_agg.items()}, default=str)}\n"
-        f"**Top correlations:** {json.dumps(top_corr[:8], default=str)}\n"
-        f"**IQR Outliers:** {json.dumps(outliers, default=str)}\n"
-        f"**ML Anomaly Detection:** {json.dumps(anomaly_summary, default=str)}\n"
-        f"**Clustering:** {json.dumps(clustering, default=str)}\n\n"
-        "Write a comprehensive professional analysis report with EXACTLY this structure:\n"
-        "# Dataset Analysis Report\n"
-        "## 1. Executive Summary\n"
-        "## 2. Dataset Overview\n"
-        "## 3. Key Metrics & Statistics\n"
-        "## 4. Distributions & Patterns\n"
-        "## 5. Correlations & Relationships\n"
-        "## 6. Anomalies & Outliers\n"
-        "## 7. Cluster Analysis\n"
-        "## 8. Recommendations\n\n"
-        "Rules:\n"
-        "- Use EXACT numbers from the statistics above.\n"
-        "- Use markdown tables where helpful.\n"
-        "- Be specific and data-driven, no vague statements.\n"
-        "- Do not invent data or guess column semantics beyond what's visible.\n"
-    )
+    prompt = f"""You are a senior data analyst. Write a sharp, data-driven executive report.
 
-    logger.info("generating_story", filename=filename, model=MODEL)
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            temperature=0.5,
-            max_output_tokens=3000,
-        ),
+Dataset: `{filename}` — {shape.get('rows','?')} rows × {shape.get('cols','?')} columns
+Columns: {', '.join(cols[:20])}
+Sample: {json.dumps(sample[:2], default=str)}{cleaning_note}
+
+NUMERIC STATS (use these exact numbers):
+{stats_block}
+
+TOP CORRELATIONS: {corr_summary}
+CATEGORICAL: {cat_summary}
+IQR OUTLIERS: {', '.join(list(outliers.keys())[:6]) or 'None'}
+ML ANOMALIES: {anomaly.get('anomaly_count',0)} rows ({anomaly.get('anomaly_pct',0)}%)
+CLUSTERING: {clustering.get('k','N/A')} clusters, sizes: {clustering.get('cluster_sizes',{})}
+
+Write a concise professional report with this EXACT structure (no extra sections):
+## Executive Summary
+## Dataset Overview  
+## Key Statistics & Patterns
+## Correlations & Anomalies
+## Recommendations
+
+Rules:
+- Use EXACT numbers from stats above — never say "cannot access"
+- 3-5 bullet points per section, not long paragraphs
+- Include one markdown table in Key Statistics
+- Total length: ~600-800 words
+"""
+
+    logger.info("generating_story", filename=filename, model=PRIMARY_MODEL)
+    response = _call_with_retry(
+        client, PRIMARY_MODEL, prompt,
+        types.GenerateContentConfig(temperature=0.4, max_output_tokens=1500),
     )
     story = response.text or ""
-    # ── Cache the result ──────────────────────────────────────────────────
     if story:
         _cache_set(cache_key, story, ex=3600)
     return story
 
 
 def chat_with_data(context: dict, messages: list) -> str:
-    """
-    Conversational AI chat grounded in the full analysis context.
-    Non-streaming version (for /chat endpoint).
-    """
+    """Non-streaming conversational chat (fallback, used when SSE not supported)."""
     client = _get_client()
     system_prompt = _build_system_context(context)
     contents = _build_chat_contents(system_prompt, messages)
-
     logger.info("chat_request", message_count=len(messages))
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            temperature=0.5,
-            max_output_tokens=1200,
-        ),
+    response = _call_with_retry(
+        client, PRIMARY_MODEL, contents,
+        types.GenerateContentConfig(temperature=0.5, max_output_tokens=1000),
     )
     return response.text or ""
 
 
 def chat_with_data_stream(context: dict, messages: list):
     """
-    Streaming chat. Yields text tokens as they arrive (for SSE /chat/stream endpoint).
-    Usage: for token in chat_with_data_stream(context, messages): yield token
+    Streaming chat — yields text tokens for SSE.
+    Falls back to non-streaming if streaming fails.
     """
     client = _get_client()
     system_prompt = _build_system_context(context)
     contents = _build_chat_contents(system_prompt, messages)
-
     logger.info("chat_stream_request", message_count=len(messages))
-    for chunk in client.models.generate_content_stream(
-        model=MODEL,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            temperature=0.5,
-            max_output_tokens=1200,
-        ),
-    ):
-        if chunk.text:
-            yield chunk.text
+
+    models_to_try = [PRIMARY_MODEL, FALLBACK_MODEL]
+    for attempt_model in models_to_try:
+        try:
+            for chunk in client.models.generate_content_stream(
+                model=attempt_model,
+                contents=contents,
+                config=types.GenerateContentConfig(temperature=0.5, max_output_tokens=1000),
+            ):
+                if chunk.text:
+                    yield chunk.text
+            return  # success
+        except Exception as e:
+            err_str = str(e)
+            is_retryable = any(c in err_str for c in ["503", "429", "UNAVAILABLE", "EXHAUSTED"])
+            if not is_retryable:
+                raise
+            logger.warning("chat_stream_model_fallback", from_model=attempt_model, error=err_str[:120])
+            if attempt_model == models_to_try[-1]:
+                raise
 
 
 def analyze_column(context: dict, column_name: str) -> str:
-    """
-    Generate a deep-dive analysis for a single column using actual computed stats.
-    Returns a Markdown string.
-    """
-    client = _get_client()
-    col_info = context.get("column_info", {}).get(column_name, {})
-    outlier_info = context.get("outliers", {}).get(column_name)
-    num_stats = context.get("numeric_aggregates", {}).get(column_name)
-    cat_stats = context.get("cat_aggregates", {}).get(column_name)
-    filename = context.get("filename", "dataset")
+    """Deep-dive analysis for a single column. With retry+fallback."""
+    # Check cache first
+    ck = _cache_key("col", f"{context.get('filename')}:{column_name}")
+    cached = _cache_get(ck)
+    if cached:
+        return cached
 
-    stats_section = ""
+    client      = _get_client()
+    col_info    = context.get("column_info", {}).get(column_name, {})
+    outlier_info = context.get("outliers", {}).get(column_name)
+    num_stats   = context.get("numeric_aggregates", {}).get(column_name)
+    cat_stats   = context.get("cat_aggregates", {}).get(column_name)
+    filename    = context.get("filename", "dataset")
+
     if num_stats:
         stats_section = (
-            f"Computed stats: sum={_fmt_num(num_stats.get('sum'))}, "
-            f"mean={_fmt_num(num_stats.get('mean'))}, "
-            f"median={_fmt_num(num_stats.get('median'))}, "
-            f"std={_fmt_num(num_stats.get('std'))}, "
-            f"min={_fmt_num(num_stats.get('min'))}, "
-            f"max={_fmt_num(num_stats.get('max'))}, "
-            f"skewness={_fmt_num(num_stats.get('skewness'))}, "
-            f"nulls={num_stats.get('null_count', 0)}"
+            f"mean={_fmt_num(num_stats.get('mean'))}, median={_fmt_num(num_stats.get('median'))}, "
+            f"std={_fmt_num(num_stats.get('std'))}, min={_fmt_num(num_stats.get('min'))}, "
+            f"max={_fmt_num(num_stats.get('max'))}, skew={_fmt_num(num_stats.get('skewness'))}, "
+            f"nulls={num_stats.get('null_count',0)}"
         )
     elif cat_stats:
         top = cat_stats.get("top_values", {})
-        top_str = ", ".join(f"'{k}': {v}" for k, v in list(top.items())[:8])
         stats_section = (
-            f"Unique values: {cat_stats.get('unique_count')}, "
-            f"mode: '{cat_stats.get('mode')}', "
-            f"nulls: {cat_stats.get('null_count', 0)}, "
-            f"top values: {top_str}"
+            f"{cat_stats.get('unique_count')} unique values, mode='{cat_stats.get('mode')}', "
+            f"nulls={cat_stats.get('null_count',0)}, "
+            f"top: {', '.join(f'{k}:{v}' for k, v in list(top.items())[:6])}"
         )
+    else:
+        stats_section = "No stats available."
 
     prompt = (
-        f"You are a data analyst. Give a focused deep-dive on one column from '{filename}'.\n\n"
-        f"**Column:** `{column_name}`\n"
-        f"**Type info:** {json.dumps(col_info, default=str)}\n"
-        f"**{stats_section}**\n"
-        f"**Outlier info:** {json.dumps(outlier_info, default=str)}\n\n"
-        "Cover:\n"
-        "1. **Distribution** — shape, skewness, spread, what the numbers reveal\n"
-        "2. **Data Quality** — missing values, outliers, anomalies\n"
-        "3. **Business Insight** — what this column tells us practically\n"
-        "4. **Action Items** — specific recommendations\n\n"
-        "Use EXACT numbers. Be direct and analytical. 150–250 words. Markdown format."
+        f"Data analyst deep-dive on column `{column_name}` from `{filename}`.\n\n"
+        f"Stats: {stats_section}\n"
+        f"Outliers: {json.dumps(outlier_info, default=str)}\n"
+        f"Type info: {json.dumps(col_info, default=str)}\n\n"
+        "Write 150-200 words covering:\n"
+        "1. **Distribution** — shape, skew, range\n"
+        "2. **Data Quality** — missing values, outliers\n"
+        "3. **Business Insight** — practical meaning\n"
+        "4. **Action** — one specific recommendation\n\n"
+        "Use exact numbers. Markdown format."
     )
 
     logger.info("column_analysis", column=column_name)
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            temperature=0.4,
-            max_output_tokens=700,
-        ),
+    response = _call_with_retry(
+        client, PRIMARY_MODEL, prompt,
+        types.GenerateContentConfig(temperature=0.4, max_output_tokens=600),
     )
-    return response.text or ""
+    result = response.text or ""
+    if result:
+        _cache_set(ck, result, ex=1800)
+    return result

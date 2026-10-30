@@ -37,7 +37,7 @@ def _make_agent(df_pandas: pd.DataFrame):
         raise EnvironmentError("GOOGLE_API_KEY is not set.")
 
     llm = ChatGoogleGenerativeAI(
-        model="gemini-2.0-flash",
+        model="gemini-3.8-flash",
         google_api_key=api_key,
         temperature=0.0,          # Deterministic code generation
         max_output_tokens=2048,

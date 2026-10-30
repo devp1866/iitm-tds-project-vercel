@@ -1,31 +1,48 @@
 /**
- * static/js/chat.js
- * AI chat panel: drawer, message history, starter chips.
- * Supports two modes:
- *   - Stream Mode  (/chat/stream)   — fast, context-based SSE streaming
- *   - Agent Mode   (/chat/agent)    — LangChain agent executes Python code for exact answers
+ * static/js/chat.js  — Autolysis v2
+ * Industry-standard AI chat panel.
+ *
+ * Features:
+ *   - ChatGPT/Claude-style message layout (rows with avatars)
+ *   - Streaming SSE (Fast mode) + LangChain agent (Agent mode)
+ *   - Copy-to-clipboard on AI messages
+ *   - Timestamps on each message
+ *   - Clear history button
+ *   - Welcome state + 2-column starter card grid
+ *   - Model badge in header reflects current mode
+ *   - Animated typing indicator, smooth scroll
+ *   - Toast errors instead of inline error bubbles
  */
 
 (function () {
   'use strict';
 
   let _jobId = null;
-  let _messages = [];  // [{role, content}]
+  let _filename = '';
+  let _messages = [];  // [{role, content, ts}]
   let _isLoading = false;
-  let _agentMode = false;   // false = stream mode, true = agent/code-exec mode
+  let _agentMode = false;
 
   const STARTER_CHIPS = [
-    'What are the main patterns in this dataset?',
-    'Which columns have the most outliers?',
-    'What does the clustering reveal about the data?',
-    'Give me 3 actionable recommendations.',
-    'Which features are most correlated?',
+    '🔍 What are the main patterns?',
+    '📊 Which columns have outliers?',
+    '🤖 What does clustering reveal?',
+    '💡 3 actionable recommendations',
+    '🔗 Strongest correlations?',
+    '⚠️ Any data quality issues?',
   ];
 
-  function init(jobId) {
-    _jobId = jobId;
+  // ─── Public API ────────────────────────────────────────────────────────────
 
-    // Restore history from sessionStorage
+  function init(jobId, filename) {
+    _jobId = jobId;
+    _filename = filename || 'your dataset';
+
+    // Update subtitle
+    const sub = document.getElementById('chat-dataset-name');
+    if (sub) sub.textContent = _filename;
+
+    // Restore from session
     const saved = sessionStorage.getItem(`chat_${jobId}`);
     if (saved) {
       try { _messages = JSON.parse(saved); } catch { _messages = []; }
@@ -33,7 +50,7 @@
       _messages = [];
     }
 
-    _renderMessages();
+    _renderAll();
     _updateFabBadge();
   }
 
@@ -41,25 +58,23 @@
     _jobId = null;
     _messages = [];
     const msgList = document.getElementById('chat-messages');
-    if (msgList) msgList.innerHTML = '';
+    if (msgList) {
+      msgList.innerHTML = '';
+      _appendWelcome();
+    }
     _showStarters(true);
   }
 
-  // ─── Drawer Toggle ──────────────────────────────────────────────────────────
   function toggleDrawer() {
     const drawer = document.getElementById('chat-drawer');
     if (!drawer) return;
     const isOpen = drawer.classList.contains('open');
     drawer.classList.toggle('open', !isOpen);
-
-    // Clear badge when opening
     if (!isOpen) {
       const badge = document.getElementById('chat-fab-badge');
       if (badge) badge.textContent = '';
+      _showStarters(_messages.length === 0);
     }
-
-    // Show/hide starters if no messages
-    _showStarters(_messages.length === 0);
   }
 
   function closeDrawer() {
@@ -67,7 +82,35 @@
     if (drawer) drawer.classList.remove('open');
   }
 
-  // ─── Sending Messages ────────────────────────────────────────────────────────
+  function clearHistory() {
+    if (!_jobId) return;
+    _messages = [];
+    try { sessionStorage.removeItem(`chat_${_jobId}`); } catch {}
+    const container = document.getElementById('chat-messages');
+    if (container) { container.innerHTML = ''; _appendWelcome(); }
+    _showStarters(true);
+    _updateFabBadge();
+    _showToast('Conversation cleared', 'info');
+  }
+
+  function setAgentMode(enabled) {
+    _agentMode = !!enabled;
+    _updateModeBadge();
+  }
+
+  function toggleAgentMode() {
+    const toggle = document.getElementById('agent-mode-toggle');
+    if (toggle) {
+      toggle.checked = !toggle.checked;
+      setAgentMode(toggle.checked);
+      // Sync footer label
+      const label = document.getElementById('agent-mode-label');
+      if (label) label.textContent = toggle.checked ? '🤖 Agent mode' : '⚡ Fast mode';
+    }
+  }
+
+  // ─── Sending ───────────────────────────────────────────────────────────────
+
   async function sendMessage(content = null) {
     if (_isLoading || !_jobId) return;
 
@@ -75,43 +118,42 @@
     const text = content || (inputEl ? inputEl.value.trim() : '');
     if (!text) return;
 
-    if (inputEl) inputEl.value = '';
+    if (inputEl) { inputEl.value = ''; inputEl.style.height = 'auto'; }
 
-    // Hide starter chips
     _showStarters(false);
+    _hideWelcome();
 
-    _messages.push({ role: 'user', content: text });
-    _appendUserBubble(text);
+    const ts = _timestamp();
+    _messages.push({ role: 'user', content: text, ts });
+    _appendUserRow(text, ts);
     _isLoading = true;
+    _setSendDisabled(true);
 
-    // Create the assistant bubble immediately for streaming into
-    const assistantBubble = _createStreamingBubble();
+    // Show typing indicator
+    const typingEl = _showTyping();
 
     try {
       let fullReply = '';
 
       if (_agentMode) {
-        // ── Agent Mode: LangChain DataFrame agent executes real Python code ──
+        // ── Agent Mode ──────────────────────────────────────────────────────
         const res = await fetch('/chat/agent', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ job_id: _jobId, question: text }),
         });
         const data = await res.json();
+        typingEl.remove();
         if (!res.ok || data.error) throw new Error(data.error || `Server error ${res.status}`);
         fullReply = data.answer || '';
-        const modeTag = data.mode === 'agent'
-          ? '<span style="font-size:9px;opacity:0.5;display:block;margin-top:4px">🤖 Agent mode — code executed</span>'
-          : '<span style="font-size:9px;opacity:0.5;display:block;margin-top:4px">📊 Stats mode</span>';
-        try {
-          assistantBubble.innerHTML = marked.parse(fullReply) + modeTag;
-        } catch {
-          assistantBubble.textContent = fullReply;
-        }
-        _scrollToBottom(document.getElementById('chat-messages'));
+        const modeNote = data.mode === 'agent'
+          ? '\n\n<span class="msg-mode-tag">🤖 Computed by agent</span>'
+          : '\n\n<span class="msg-mode-tag">📊 Stats mode</span>';
+        const replyTs = _timestamp();
+        _appendAssistantRow(fullReply, replyTs, modeNote);
 
       } else {
-        // ── Stream Mode: fast SSE streaming from Gemini ──────────────────────
+        // ── Stream Mode (SSE) ───────────────────────────────────────────────
         const res = await fetch('/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -120,8 +162,16 @@
 
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
+          typingEl.remove();
           throw new Error(errData.error || `Server error ${res.status}`);
         }
+
+        typingEl.remove();
+
+        // Create assistant row for streaming
+        const replyTs = _timestamp();
+        const { rowEl, bubbleEl } = _createStreamingRow(replyTs);
+        const container = document.getElementById('chat-messages');
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -139,91 +189,163 @@
             if (!line.startsWith('data: ')) continue;
             const payload = line.slice(6).trim();
             if (payload === '[DONE]') break;
-
             try {
               const parsed = JSON.parse(payload);
               if (parsed.error) throw new Error(parsed.error);
               if (parsed.token) {
                 fullReply += parsed.token;
                 try {
-                  assistantBubble.innerHTML = marked.parse(fullReply);
+                  bubbleEl.innerHTML = marked.parse(fullReply);
                 } catch {
-                  assistantBubble.textContent = fullReply;
+                  bubbleEl.textContent = fullReply;
                 }
-                _scrollToBottom(document.getElementById('chat-messages'));
+                _scrollToBottom(container);
               }
             } catch (parseErr) {
               if (parseErr.message && !parseErr.message.includes('JSON')) throw parseErr;
             }
           }
         }
+
+        // Add copy button + timestamp after streaming completes
+        _finalizeStreamingRow(rowEl, fullReply, replyTs);
       }
 
-      // Save completed message to history
       if (fullReply) {
-        _messages.push({ role: 'assistant', content: fullReply });
-        try { sessionStorage.setItem(`chat_${_jobId}`, JSON.stringify(_messages)); } catch {}
+        _messages.push({ role: 'assistant', content: fullReply, ts: _timestamp() });
+        _saveHistory();
       }
 
-      // Update badge if drawer is closed
       const drawer = document.getElementById('chat-drawer');
       if (drawer && !drawer.classList.contains('open')) _updateFabBadge();
 
     } catch (err) {
-      assistantBubble.remove();
-      _appendErrorBubble(err.message);
+      if (typingEl.parentNode) typingEl.remove();
+      _showToast(err.message || 'Something went wrong. Please try again.', 'error');
     } finally {
       _isLoading = false;
+      _setSendDisabled(false);
     }
   }
 
-  function _createStreamingBubble() {
-    const container = document.getElementById('chat-messages');
-    if (!container) return document.createElement('div');
-    const el = document.createElement('div');
-    el.className = 'msg-bubble msg-assistant markdown-body streaming';
-    // Blinking cursor while streaming
-    el.innerHTML = '<span class="stream-cursor"></span>';
-    container.appendChild(el);
-    _scrollToBottom(container);
-    return el;
-  }
+  // ─── Rendering helpers ─────────────────────────────────────────────────────
 
-  function _appendUserBubble(text) {
+  function _appendWelcome() {
     const container = document.getElementById('chat-messages');
     if (!container) return;
-    const el = document.createElement('div');
-    el.className = 'msg-bubble msg-user';
-    el.textContent = text;
-    container.appendChild(el);
-    _scrollToBottom(container);
-  }
-
-  function _appendAssistantBubble(text) {
-    const container = document.getElementById('chat-messages');
-    if (!container) return;
-    const el = document.createElement('div');
-    el.className = 'msg-bubble msg-assistant markdown-body';
-    try { el.innerHTML = marked.parse(text); } catch { el.textContent = text; }
-    container.appendChild(el);
-    _scrollToBottom(container);
-
-    // Update badge if drawer is closed
-    const drawer = document.getElementById('chat-drawer');
-    if (drawer && !drawer.classList.contains('open')) {
-      _updateFabBadge();
+    let w = document.getElementById('chat-welcome');
+    if (!w) {
+      w = document.createElement('div');
+      w.id = 'chat-welcome';
+      w.className = 'chat-welcome';
+      w.innerHTML = `
+        <div class="chat-welcome-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="rgba(186,223,255,0.7)" stroke-width="2">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <p class="chat-welcome-title">Ask AI about your data</p>
+        <p class="chat-welcome-sub">I can find patterns, explain anomalies, suggest insights, and run exact calculations on your dataset.</p>`;
+      container.appendChild(w);
     }
+    w.style.display = 'flex';
   }
 
-  function _appendErrorBubble(msg) {
+  function _hideWelcome() {
+    const w = document.getElementById('chat-welcome');
+    if (w) w.style.display = 'none';
+  }
+
+  function _appendUserRow(text, ts) {
     const container = document.getElementById('chat-messages');
     if (!container) return;
-    const el = document.createElement('div');
-    el.className = 'msg-bubble msg-assistant';
-    el.style.cssText = 'border-color:rgba(255,123,123,0.25); color:var(--clr-error)';
-    el.textContent = `Error: ${msg}`;
-    container.appendChild(el);
+
+    const row = document.createElement('div');
+    row.className = 'msg-row user';
+    row.innerHTML = `
+      <div class="msg-col">
+        <div class="msg-bubble msg-user">${_escapeHtml(text)}</div>
+        <div class="msg-meta">
+          <span class="msg-time">${ts}</span>
+        </div>
+      </div>`;
+    container.appendChild(row);
     _scrollToBottom(container);
+  }
+
+  function _appendAssistantRow(text, ts, extraHtml = '') {
+    const container = document.getElementById('chat-messages');
+    if (!container) return;
+
+    const row = document.createElement('div');
+    row.className = 'msg-row assistant';
+
+    let parsedHtml = '';
+    try { parsedHtml = marked.parse(text); } catch { parsedHtml = _escapeHtml(text); }
+
+    row.innerHTML = `
+      <div class="msg-avatar" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#0a1520" stroke-width="2.5">
+          <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+        </svg>
+      </div>
+      <div class="msg-col">
+        <div class="msg-bubble msg-assistant markdown-body">${parsedHtml}${extraHtml}</div>
+        <div class="msg-meta">
+          <span class="msg-time">${ts}</span>
+          <button class="msg-copy-btn" title="Copy response" onclick="ChatModule._copyText(this, ${JSON.stringify(text)})">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+          </button>
+        </div>
+      </div>`;
+    container.appendChild(row);
+    _scrollToBottom(container);
+  }
+
+  function _createStreamingRow(ts) {
+    const container = document.getElementById('chat-messages');
+    if (!container) return { rowEl: document.createElement('div'), bubbleEl: document.createElement('div') };
+
+    const row = document.createElement('div');
+    row.className = 'msg-row assistant';
+    row.innerHTML = `
+      <div class="msg-avatar" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#0a1520" stroke-width="2.5">
+          <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+        </svg>
+      </div>
+      <div class="msg-col">
+        <div class="msg-bubble msg-assistant markdown-body streaming">
+          <span class="stream-cursor"></span>
+        </div>
+        <div class="msg-meta" style="opacity:0;">
+          <span class="msg-time">${ts}</span>
+        </div>
+      </div>`;
+    container.appendChild(row);
+    _scrollToBottom(container);
+
+    const bubbleEl = row.querySelector('.msg-bubble');
+    return { rowEl: row, bubbleEl };
+  }
+
+  function _finalizeStreamingRow(rowEl, fullText, ts) {
+    if (!rowEl) return;
+    const bubble = rowEl.querySelector('.msg-bubble');
+    if (bubble) bubble.classList.remove('streaming');
+    const meta = rowEl.querySelector('.msg-meta');
+    if (meta) {
+      meta.innerHTML = `
+        <span class="msg-time">${ts}</span>
+        <button class="msg-copy-btn" title="Copy response" onclick="ChatModule._copyText(this, ${JSON.stringify(fullText)})">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+        </button>`;
+      meta.style.opacity = '';
+    }
   }
 
   function _showTyping() {
@@ -237,16 +359,22 @@
     return el;
   }
 
-  function _renderMessages() {
+  function _renderAll() {
     const container = document.getElementById('chat-messages');
     if (!container) return;
     container.innerHTML = '';
-    _messages.forEach(msg => {
-      if (msg.role === 'user') _appendUserBubble(msg.content);
-      else _appendAssistantBubble(msg.content);
-    });
+    if (_messages.length === 0) {
+      _appendWelcome();
+    } else {
+      _messages.forEach(msg => {
+        if (msg.role === 'user') _appendUserRow(msg.content, msg.ts || '');
+        else _appendAssistantRow(msg.content, msg.ts || '');
+      });
+    }
     _showStarters(_messages.length === 0);
   }
+
+  // ─── Misc helpers ──────────────────────────────────────────────────────────
 
   function _showStarters(show) {
     const el = document.getElementById('chat-starters');
@@ -254,16 +382,90 @@
   }
 
   function _scrollToBottom(el) {
-    setTimeout(() => { el.scrollTop = el.scrollHeight; }, 50);
+    if (!el) return;
+    setTimeout(() => { el.scrollTop = el.scrollHeight; }, 40);
   }
 
   function _updateFabBadge() {
-    const assistantCount = _messages.filter(m => m.role === 'assistant').length;
+    const count = _messages.filter(m => m.role === 'assistant').length;
     const badge = document.getElementById('chat-fab-badge');
-    if (badge) badge.textContent = assistantCount > 0 ? assistantCount : '';
+    if (badge) badge.textContent = count > 0 ? count : '';
   }
 
-  // ─── Input Handling ──────────────────────────────────────────────────────────
+  function _updateModeBadge() {
+    const dot = document.getElementById('chat-model-dot');
+    const label = document.getElementById('chat-mode-label');
+    if (dot) dot.className = 'chat-model-dot' + (_agentMode ? ' agent' : '');
+    if (label) label.textContent = _agentMode ? '🤖 Agent' : '⚡ Fast';
+  }
+
+  function _setSendDisabled(disabled) {
+    const btn = document.getElementById('chat-send-btn');
+    if (btn) btn.disabled = disabled;
+  }
+
+  function _saveHistory() {
+    try { sessionStorage.setItem(`chat_${_jobId}`, JSON.stringify(_messages)); } catch {}
+  }
+
+  function _timestamp() {
+    const now = new Date();
+    return now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function _escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function _showToast(msg, type = 'error') {
+    // Remove old toast
+    const old = document.getElementById('chat-toast');
+    if (old) old.remove();
+
+    const toast = document.createElement('div');
+    toast.id = 'chat-toast';
+    const colors = {
+      error: 'rgba(255,100,100,0.12)',
+      info:  'rgba(186,223,255,0.08)',
+    };
+    const borders = {
+      error: 'rgba(255,100,100,0.3)',
+      info:  'rgba(186,223,255,0.2)',
+    };
+    const textColors = {
+      error: '#ff9b9b',
+      info:  'rgba(186,223,255,0.75)',
+    };
+    toast.style.cssText = `
+      position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
+      padding:10px 18px; border-radius:10px;
+      background:${colors[type] || colors.error};
+      border:1px solid ${borders[type] || borders.error};
+      color:${textColors[type] || textColors.error};
+      font-size:0.8rem; z-index:999; max-width:320px; text-align:center;
+      box-shadow:0 4px 24px rgba(0,0,0,0.4);
+      animation:msg-in 0.25s ease;
+    `;
+    toast.textContent = msg;
+    document.body.appendChild(toast);
+    setTimeout(() => toast.remove(), 4500);
+  }
+
+  // Copy to clipboard
+  function _copyText(btn, text) {
+    navigator.clipboard.writeText(text).then(() => {
+      const original = btn.innerHTML;
+      btn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>`;
+      setTimeout(() => { btn.innerHTML = original; }, 2000);
+    }).catch(() => _showToast('Copy failed', 'error'));
+  }
+
+  // ─── Input event wiring ────────────────────────────────────────────────────
+
   document.addEventListener('DOMContentLoaded', () => {
     const inputEl = document.getElementById('chat-input');
     if (inputEl) {
@@ -273,14 +475,13 @@
           sendMessage();
         }
       });
-      // Auto-resize
       inputEl.addEventListener('input', () => {
         inputEl.style.height = 'auto';
-        inputEl.style.height = Math.min(inputEl.scrollHeight, 100) + 'px';
+        inputEl.style.height = Math.min(inputEl.scrollHeight, 110) + 'px';
       });
     }
 
-    // Render starter chips
+    // Build starter grid
     const chipsContainer = document.getElementById('starter-chips');
     if (chipsContainer) {
       STARTER_CHIPS.forEach(q => {
@@ -291,12 +492,28 @@
         chipsContainer.appendChild(chip);
       });
     }
+
+    // Sync agent mode toggle label
+    const agentToggle = document.getElementById('agent-mode-toggle');
+    if (agentToggle) {
+      agentToggle.addEventListener('change', function () {
+        const label = document.getElementById('agent-mode-label');
+        if (label) label.textContent = this.checked ? '🤖 Agent mode' : '⚡ Fast mode';
+        _updateModeBadge();
+      });
+    }
   });
 
-  function setAgentMode(enabled) {
-    _agentMode = !!enabled;
-  }
-
-  // Public API
-  window.ChatModule = { init, reset, toggleDrawer, closeDrawer, sendMessage, setAgentMode };
+  // ─── Public exports ────────────────────────────────────────────────────────
+  window.ChatModule = {
+    init,
+    reset,
+    toggleDrawer,
+    closeDrawer,
+    clearHistory,
+    sendMessage,
+    setAgentMode,
+    toggleAgentMode,
+    _copyText,   // exposed for inline onclick handlers
+  };
 })();
