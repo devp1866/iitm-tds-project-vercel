@@ -80,7 +80,7 @@
 
 <script>
 document.addEventListener('DOMContentLoaded', async () => {
-  const token = '{{ share_token }}';
+  const token = {{ share_token|tojson }};
 
   // Init tabs
   document.querySelectorAll('[data-tab]').forEach(btn => {
@@ -108,7 +108,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Markdown
     if (data.readme) {
-      document.getElementById('r-report-content').innerHTML = marked.parse(data.readme);
+      document.getElementById('r-report-content').innerHTML = safeMarkdown(data.readme);
     }
 
     // Charts
@@ -120,8 +120,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         card.className = 'chart-card';
         card.innerHTML = `
           <div class="chart-card-header">
-            <span class="chart-card-title">${chart.title || 'Chart'}</span>
-            <span class="chart-card-type">${chart.type || ''}</span>
+            <span class="chart-card-title">${escapeHtml(chart.title || 'Chart')}</span>
+            <span class="chart-card-type">${escapeHtml(chart.type || '')}</span>
           </div>
           <div id="${id}" style="height:280px;"></div>
         `;
@@ -147,7 +147,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const ad = data.anomaly_data;
       const el = document.getElementById('r-anomaly-summary');
       if (ad.error) {
-        el.innerHTML = `<p class="text-muted">${ad.error}</p>`;
+        el.innerHTML = `<p class="text-muted">${escapeHtml(ad.error)}</p>`;
       } else {
         el.innerHTML = `
           <div style="display:flex;gap:16px;flex-wrap:wrap;">

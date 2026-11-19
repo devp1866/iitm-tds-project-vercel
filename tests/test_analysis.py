@@ -100,6 +100,18 @@ def test_anomaly_insufficient_data():
     assert 'error' in result
 
 
+def test_anomaly_indices_keep_original_rows_after_null_filtering():
+    """Anomaly chart indexes must refer to the uploaded frame, not a filtered frame."""
+    df = pl.DataFrame({
+        'a': [None] + list(range(1, 31)),
+        'b': [None] + list(range(1, 31)),
+    })
+    result = detect_anomalies_ml(df)
+    assert 'anomaly_indices' in result
+    assert all(0 <= index < df.height for index in result['anomaly_indices'])
+    assert 0 not in result['anomaly_indices']
+
+
 def test_build_analysis_context(sample_df_simple):
     col_info  = get_column_info(sample_df_simple)
     outliers  = detect_outliers_iqr(sample_df_simple)

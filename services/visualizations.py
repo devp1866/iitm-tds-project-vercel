@@ -160,14 +160,17 @@ def _distribution_chart(df: pd.DataFrame, col: str) -> dict:
         try:
             from scipy import stats as scipy_stats
             vals = df[col].dropna()
-            kde_x = np.linspace(vals.min(), vals.max(), 200)
-            kde_y = scipy_stats.gaussian_kde(vals)(kde_x) * len(vals) * (vals.max() - vals.min()) / 40
-            fig.add_trace(go.Scatter(
-                x=kde_x, y=kde_y,
-                mode="lines",
-                line=dict(color=PALETTE["mint"], width=2),
-                name="KDE",
-            ))
+            # KDE needs at least two distinct values. A constant or empty
+            # column should still get a useful histogram instead of no chart.
+            if len(vals) > 1 and vals.nunique() > 1:
+                kde_x = np.linspace(vals.min(), vals.max(), 200)
+                kde_y = scipy_stats.gaussian_kde(vals)(kde_x) * len(vals) * (vals.max() - vals.min()) / 40
+                fig.add_trace(go.Scatter(
+                    x=kde_x, y=kde_y,
+                    mode="lines",
+                    line=dict(color=PALETTE["mint"], width=2),
+                    name="KDE",
+                ))
         except ImportError:
             pass
         fig.update_layout(**_BASE_LAYOUT, title=dict(text=f"Distribution — {col}", font=dict(size=14)),
@@ -417,7 +420,9 @@ def _detect_datetime_cols(df: pd.DataFrame) -> list:
         if df[col].dtype == object:
             try:
                 sample = df[col].dropna().head(20)
-                pd.to_datetime(sample, infer_datetime_format=True)
+                if sample.empty:
+                    continue
+                pd.to_datetime(sample, errors="raise")
                 result.append(col)
             except Exception:
                 pass

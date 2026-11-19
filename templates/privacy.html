@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Privacy & Terms — Autolysis{% endblock %}
+{% block canonical_path %}/privacy{% endblock %}
+
+{% block content %}
+<main class="container" style="max-width:720px; padding:60px 24px 100px;">
+  <h1 style="font-size:1.6rem; font-weight:700; margin-bottom:8px;">Privacy & Terms</h1>
+  <p style="color:var(--clr-text-muted); font-size:0.85rem; margin-bottom:48px;">Last updated: November 2026</p>
+
+  <section style="margin-bottom:40px;">
+    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">What we store about you</h2>
+    <ul style="color:var(--clr-text-muted); font-size:0.9rem; line-height:1.8; padding-left:20px;">
+      <li>Your email address is stored in <strong>Firebase Authentication</strong> for sign-in only. We never share or sell it.</li>
+      <li>Uploaded CSV files are held in server memory <strong>only for the duration of analysis</strong> and deleted immediately afterward — they are never written to a database or object storage.</li>
+      <li>Analysis results (charts, AI narrative, statistics) are stored in <strong>transient state with a 2-hour TTL</strong>. They are automatically deleted after the TTL expires, or immediately when you cancel or delete the job.</li>
+      <li>No cookies beyond a session cookie for CSRF protection are set.</li>
+    </ul>
+  </section>
+
+  <section style="margin-bottom:40px;">
+    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">What is sent to Gemini (Google AI)</h2>
+    <p style="color:var(--clr-text-muted); font-size:0.9rem; line-height:1.8;">
+      Autolysis sends <strong>statistical summaries</strong> of your data (column names, aggregate values, correlations) to the Google Gemini API to generate the AI narrative and chat responses.
+      <strong>Raw row-level data from your CSV is never sent</strong> unless you explicitly paste it into the chat. Gemini's data handling is governed by
+      <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" style="color:var(--clr-sky);">Google's privacy policy</a>.
+    </p>
+  </section>
+
+  <section style="margin-bottom:40px;">
+    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">Your data rights</h2>
+    <ul style="color:var(--clr-text-muted); font-size:0.9rem; line-height:1.8; padding-left:20px;">
+      <li><strong>Delete analysis:</strong> Click the cancel/delete button on any job to remove it immediately from our systems.</li>
+      <li><strong>Delete account:</strong> Email <a href="mailto:dev@autolysis.app" style="color:var(--clr-sky);">dev@autolysis.app</a> and we will remove your Firebase account and all associated data within 7 days.</li>
+      <li><strong>Export:</strong> All analysis results visible in the app can be downloaded as PDF via the Export button.</li>
+    </ul>
+  </section>
+
+  <section style="margin-bottom:40px;">
+    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">Terms of use</h2>
+    <ul style="color:var(--clr-text-muted); font-size:0.9rem; line-height:1.8; padding-left:20px;">
+      <li>Autolysis is provided <strong>as-is</strong>, free of charge, as a beta service. No uptime guarantee is made.</li>
+      <li>Do not upload files containing personal health data, government IDs, payment card numbers, or other regulated sensitive data.</li>
+      <li>AI-generated analysis may contain errors. Always verify conclusions before making business decisions.</li>
+      <li>Autolysis may be modified, suspended, or discontinued at any time.</li>
+      <li>Rate limits apply: 10 analyses and 30 chat messages per hour per user.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">Contact</h2>
+    <p style="color:var(--clr-text-muted); font-size:0.9rem;">
+      Questions about privacy or these terms? Use the <a href="/about#contact" style="color:var(--clr-sky);">contact form</a> or email
+      <a href="mailto:dev@autolysis.app" style="color:var(--clr-sky);">dev@autolysis.app</a>.
+    </p>
+  </section>
+</main>
+{% endblock %}

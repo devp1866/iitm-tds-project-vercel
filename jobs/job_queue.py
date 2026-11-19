@@ -11,7 +11,7 @@ Pipeline:
 3. Statistical analysis (Polars-native)
 4. ML: outliers, anomaly detection, clustering (NumPy/sklearn at boundary)
 5. Plotly charts
-6. LLM narrative (Gemini 2.0 Flash)
+6. LLM narrative (Gemini Flash-Lite)
 7. Save full report to Firestore
 """
 
@@ -47,23 +47,27 @@ logger = structlog.get_logger()
 # ─────────────────────────────────────────────────────────────────────────────
 
 _redis_client = None
+QUEUE_KEY = "autolysis:phase1:analysis_queue"
+PROCESSING_QUEUE_KEY = "autolysis:phase1:analysis_processing"
+UPLOAD_TTL_SECONDS = int(os.getenv("TRANSIENT_TTL_SECONDS", "7200"))
+MAX_QUEUED_UPLOAD_BYTES = int(os.getenv("MAX_QUEUED_UPLOAD_MB", "10")) * 1024 * 1024
 
 
 def _get_redis():
-    """Lazy-init Upstash Redis client. Returns None if not configured."""
+    """Lazy-init Redis TCP client used by the optional worker queue."""
     global _redis_client
     if _redis_client is not None:
         return _redis_client
 
-    url   = os.getenv("UPSTASH_REDIS_URL")
-    token = os.getenv("UPSTASH_REDIS_TOKEN")
-    if not url or not token:
+    url = os.getenv("UPSTASH_REDIS_TCP_URL", "")
+    if not url.startswith(("redis://", "rediss://")):
         return None
 
     try:
-        from upstash_redis import Redis
-        _redis_client = Redis(url=url, token=token)
-        logger.info("upstash_redis_connected")
+        from redis import Redis
+        _redis_client = Redis.from_url(url, decode_responses=True, socket_timeout=2)
+        _redis_client.ping()
+        logger.info("redis_queue_connected")
         return _redis_client
     except Exception as e:
         logger.warning("upstash_redis_failed", error=str(e))
@@ -79,17 +83,47 @@ def submit_job(
     filename: str,
     file_ext: str,
     enable_cleaning: bool = False,
+    owner_id: str = "local-dev",
 ) -> str:
     """
     Submit a new analysis job. Returns job_id immediately.
-    Processing runs in a background thread.
+    Processing uses a Redis-backed worker when configured. Local development
+    falls back to a daemon thread.
     """
     job_id = str(uuid.uuid4())
-    create_job(job_id, filename, file_ext)
+    if owner_id == "local-dev":
+        create_job(job_id, filename, file_ext)
+    else:
+        create_job(job_id, filename, file_ext, owner_id=owner_id)
+
+    payload = {
+        "job_id": job_id,
+        "filename": filename,
+        "file_ext": file_ext,
+        "enable_cleaning": enable_cleaning,
+        "owner_id": owner_id,
+    }
+    queue = _get_redis()
+    if queue and os.getenv("JOB_QUEUE_MODE", "auto").lower() != "thread":
+        try:
+            upload_size = os.path.getsize(file_path)
+            if upload_size <= MAX_QUEUED_UPLOAD_BYTES:
+                upload_key = f"autolysis:phase1:upload:{job_id}"
+                with open(file_path, "rb") as handle:
+                    encoded = base64.b64encode(handle.read()).decode("ascii")
+                queue.setex(upload_key, UPLOAD_TTL_SECONDS, encoded)
+                payload["upload_key"] = upload_key
+                queue.rpush(QUEUE_KEY, json.dumps(payload))
+                os.remove(file_path)
+                logger.info("job_queued", job_id=job_id, filename=filename, cleaning=enable_cleaning)
+                return job_id
+            logger.info("queue_upload_too_large_thread_fallback", job_id=job_id, bytes=upload_size)
+        except Exception as exc:
+            logger.warning("queue_submit_failed_thread_fallback", job_id=job_id, error=str(exc)[:160])
 
     thread = threading.Thread(
         target=_run_analysis_job,
-        args=(job_id, file_path, filename, file_ext, enable_cleaning),
+        args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id),
         daemon=True,
     )
     thread.start()
@@ -107,6 +141,7 @@ def _run_analysis_job(
     filename: str,
     file_ext: str,
     enable_cleaning: bool = False,
+    owner_id: str = "local-dev",
 ):
     """Full analysis pipeline. Runs in a background daemon thread."""
     try:
@@ -159,14 +194,23 @@ def _run_analysis_job(
         readme_full = _build_full_readme(readme, df, filename, anomaly_data)
 
         # ── Stage 8b: Serialize DataFrame for agent access ─────────────────
-        # Stored as base64 Parquet so the LangChain agent can run real queries
-        try:
-            buf = io.BytesIO()
-            df.write_parquet(buf)
-            df_parquet_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-        except Exception as e:
-            logger.warning("parquet_serialize_failed", error=str(e))
-            df_parquet_b64 = None
+        # Keep the optional agent payload small enough for Firestore's 1 MiB
+        # document limit. Larger datasets still use the accurate stats chat.
+        MAX_AGENT_PARQUET_BYTES = 650_000
+        df_parquet_b64 = None
+        if df.height <= 20_000 and df.width <= 100:
+            try:
+                buf = io.BytesIO()
+                df.write_parquet(buf)
+                parquet_bytes = buf.getvalue()
+                if len(parquet_bytes) <= MAX_AGENT_PARQUET_BYTES:
+                    df_parquet_b64 = base64.b64encode(parquet_bytes).decode("utf-8")
+                else:
+                    logger.info("agent_payload_skipped", job_id=job_id, bytes=len(parquet_bytes))
+            except Exception as e:
+                logger.warning("parquet_serialize_failed", error=str(e))
+        else:
+            logger.info("agent_payload_skipped", job_id=job_id, reason="dataset_size")
 
         # ── Stage 9: Save to Firestore ─────────────────────────────────────
         _progress(job_id, 95, "Saving report...")
@@ -179,7 +223,7 @@ def _run_analysis_job(
             "anomaly_data": anomaly_data,
             "df_parquet":  df_parquet_b64,   # for /chat/agent
         }
-        share_token = save_report(job_id, report_data)
+        share_token = save_report(job_id, report_data, owner_id=owner_id)
 
         update_job_status(
             job_id, "done", progress=100, progress_label="Analysis complete!"
@@ -188,7 +232,7 @@ def _run_analysis_job(
 
     except Exception as e:
         logger.error("job_failed", job_id=job_id, error=str(e))
-        update_job_status(job_id, "error", error_msg=str(e))
+        update_job_status(job_id, "error", error_msg="Analysis failed. Please check the file and try again.")
 
     finally:
         if os.path.exists(file_path):

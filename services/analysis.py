@@ -56,6 +56,9 @@ def read_dataset(file_path: str, file_type: str = None) -> pl.DataFrame:
         logger.error("read_dataset_failed", ext=ext, error=str(e))
         raise ValueError(f"Failed to read CSV: {e}") from e
 
+    if df.height == 0 or df.width == 0:
+        raise ValueError("CSV must contain a header and at least one data row.")
+
     logger.info("dataset_read", rows=df.height, cols=df.width, encoding=encoding)
     return df
 
@@ -171,8 +174,14 @@ def detect_anomalies_ml(df: pl.DataFrame) -> dict:
     if not numeric_cols:
         return {"error": "No numeric columns for anomaly detection."}
 
-    # Select numeric, drop null columns, convert to numpy
-    num_df = df.select(numeric_cols).drop_nulls()
+    # Keep the original row number while dropping incomplete rows. Without
+    # this mapping, anomaly indexes refer to the filtered/sample frame and the
+    # chart highlights the wrong rows whenever nulls are present.
+    num_df = (
+        df.select(numeric_cols)
+        .with_row_index("_source_index")
+        .drop_nulls()
+    )
     if num_df.height < 10:
         return {"error": "Insufficient data rows for anomaly detection (need ≥10)."}
 
@@ -180,7 +189,7 @@ def detect_anomalies_ml(df: pl.DataFrame) -> dict:
     if num_df.height > ML_SAMPLE:
         num_df = num_df.sample(ML_SAMPLE, seed=42)
 
-    X = num_df.to_numpy().astype(np.float64)
+    X = num_df.select(numeric_cols).to_numpy().astype(np.float64)
 
     # Fill any remaining NaN (Polars drop_nulls leaves none, but safety net)
     X = np.nan_to_num(X, nan=0.0)
@@ -200,14 +209,16 @@ def detect_anomalies_ml(df: pl.DataFrame) -> dict:
         scores = iso.decision_function(X_scaled)
 
         anomaly_mask = labels == -1
-        anomaly_indices = np.where(anomaly_mask)[0].tolist()
+        anomaly_indices = num_df["_source_index"].filter(
+            pl.Series(anomaly_mask)
+        ).to_list()
         anomaly_count = int(anomaly_mask.sum())
 
         # Top 5 most extreme anomalies (lowest score = most anomalous)
         top_anomalies = []
         if anomaly_count > 0:
             # Get only rows marked as anomalies
-            anomaly_filtered = num_df.filter(pl.Series("_anom", anomaly_mask))
+            anomaly_filtered = num_df.filter(pl.Series("_anom", anomaly_mask)).drop("_source_index")
             # Sort by anomaly score ascending (most anomalous first)
             anom_scores_subset = scores[anomaly_mask]
             sort_idx = np.argsort(anom_scores_subset)[:5]
@@ -219,6 +230,7 @@ def detect_anomalies_ml(df: pl.DataFrame) -> dict:
             "anomaly_scores": scores.tolist(),
             "anomaly_count": anomaly_count,
             "anomaly_pct": round(anomaly_count / len(X_scaled) * 100, 2),
+            "analyzed_row_count": len(X_scaled),
             "feature_columns": numeric_cols,
             "contamination_used": round(contamination, 4),
             "top_anomalies": top_anomalies,
@@ -395,21 +407,11 @@ def build_analysis_context(
             for _, v, c1, c2 in pairs[:15]
         ]
 
-    # ── Sample rows (first 5) ───────────────────────────────────────────────
-    sample_rows = df.head(5).fill_null("").to_dicts()
-    # Convert all values to plain Python types
-    sample_rows = [
-        {k: (str(v) if not isinstance(v, (int, float, bool, str, type(None))) else v)
-         for k, v in row.items()}
-        for row in sample_rows
-    ]
-
     return {
         "filename": filename,
         "shape": {"rows": df.height, "cols": df.width},
         "columns": df.columns,
         "dtypes": {c: str(df[c].dtype) for c in df.columns},
-        "sample_rows": sample_rows,
         "numeric_aggregates": numeric_aggregates,
         "cat_aggregates": cat_aggregates,
         "top_correlations": top_correlations,

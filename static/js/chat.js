@@ -137,11 +137,14 @@
 
       if (_agentMode) {
         // ── Agent Mode ──────────────────────────────────────────────────────
-        const res = await fetch('/chat/agent', {
+        const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/chat/agent', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ job_id: _jobId, question: text }),
-        });
+        }) : fetch('/chat/agent', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: _jobId, question: text }),
+        }));
         const data = await res.json();
         typingEl.remove();
         if (!res.ok || data.error) throw new Error(data.error || `Server error ${res.status}`);
@@ -154,11 +157,14 @@
 
       } else {
         // ── Stream Mode (SSE) ───────────────────────────────────────────────
-        const res = await fetch('/chat/stream', {
+        const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ job_id: _jobId, messages: _messages }),
-        });
+        }) : fetch('/chat/stream', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: _jobId, messages: _messages }),
+        }));
 
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
@@ -194,11 +200,9 @@
               if (parsed.error) throw new Error(parsed.error);
               if (parsed.token) {
                 fullReply += parsed.token;
-                try {
-                  bubbleEl.innerHTML = marked.parse(fullReply);
-                } catch {
-                  bubbleEl.textContent = fullReply;
-                }
+                bubbleEl.innerHTML = window.safeMarkdown
+                    ? safeMarkdown(fullReply)
+                    : _escapeHtml(fullReply).replace(/\n/g, '<br>');
                 _scrollToBottom(container);
               }
             } catch (parseErr) {
@@ -281,7 +285,9 @@
     row.className = 'msg-row assistant';
 
     let parsedHtml = '';
-    try { parsedHtml = marked.parse(text); } catch { parsedHtml = _escapeHtml(text); }
+    parsedHtml = window.safeMarkdown
+      ? safeMarkdown(text)
+      : _escapeHtml(text).replace(/\n/g, '<br>');
 
     row.innerHTML = `
       <div class="msg-avatar" aria-hidden="true">
@@ -293,13 +299,15 @@
         <div class="msg-bubble msg-assistant markdown-body">${parsedHtml}${extraHtml}</div>
         <div class="msg-meta">
           <span class="msg-time">${ts}</span>
-          <button class="msg-copy-btn" title="Copy response" onclick="ChatModule._copyText(this, ${JSON.stringify(text)})">
+          <button class="msg-copy-btn" title="Copy response" aria-label="Copy response">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
             </svg>
           </button>
         </div>
       </div>`;
+    const copyBtn = row.querySelector('.msg-copy-btn');
+    if (copyBtn) copyBtn.addEventListener('click', () => _copyText(copyBtn, text));
     container.appendChild(row);
     _scrollToBottom(container);
   }
@@ -339,12 +347,14 @@
     if (meta) {
       meta.innerHTML = `
         <span class="msg-time">${ts}</span>
-        <button class="msg-copy-btn" title="Copy response" onclick="ChatModule._copyText(this, ${JSON.stringify(fullText)})">
+        <button class="msg-copy-btn" title="Copy response" aria-label="Copy response">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
           </svg>
         </button>`;
       meta.style.opacity = '';
+      const copyBtn = meta.querySelector('.msg-copy-btn');
+      if (copyBtn) copyBtn.addEventListener('click', () => _copyText(copyBtn, fullText));
     }
   }
 

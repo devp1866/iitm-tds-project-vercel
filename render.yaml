@@ -8,16 +8,46 @@ services:
     envVars:
       - key: GOOGLE_API_KEY
         sync: false   # Set manually in Render dashboard
+      - key: FIREBASE_WEB_API_KEY
+        sync: false
+      - key: FIREBASE_WEB_AUTH_DOMAIN
+        sync: false
+      - key: FIREBASE_WEB_PROJECT_ID
+        sync: false
+      - key: FIREBASE_WEB_APP_ID
+        sync: false
       - key: SECRET_KEY
         generateValue: true
       - key: FIREBASE_CREDENTIALS_BASE64
         sync: false
       - key: UPSTASH_REDIS_URL
         sync: false
+      - key: UPSTASH_REDIS_TCP_URL
+        sync: false
       - key: UPSTASH_REDIS_TOKEN
         sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      - key: DATABASE_POOL_MAX_SIZE
+        value: "5"
       - key: WEB3FORMS_KEY
         sync: false
       - key: MAX_FILE_SIZE_MB
         value: "50"
+      - key: ENABLE_AGENT_MODE
+        value: "false"
+      - key: REQUIRE_AUTH
+        value: "true"
+      - key: REQUIRE_VERIFIED_EMAIL
+        value: "true"
+      - key: JOB_QUEUE_MODE
+        value: "auto"
+      - key: TRANSIENT_TTL_SECONDS
+        value: "7200"
+      - key: MAX_QUEUED_UPLOAD_MB
+        value: "10"
+      - key: REPORT_SHARING_ENABLED
+        value: "false"
     healthCheckPath: /health

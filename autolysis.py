@@ -1,11 +1,5 @@
-import openai
 import pandas as pd
 from charset_normalizer import detect
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import seaborn as sns
 import os
 import requests
 import json
@@ -15,11 +9,22 @@ import numpy as np
 import io
 import base64
 
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+except ImportError:  # Optional legacy CLI visualizations
+    plt = None
+    sns = None
+
 
 load_dotenv()
 
 
 def save_plot_to_base64(fig):
+    if plt is None:
+        return None
     buf = io.BytesIO()
     fig.savefig(buf, format="png", bbox_inches="tight", dpi=300)  # High DPI for quality
     buf.seek(0)
@@ -44,6 +49,8 @@ def read_dataset(file_path):
 
 def generate_visualizations(data):
     images = {}
+    if plt is None or sns is None:
+        return images
 
     # Correlation heatmap for numerical columns
     numerical_cols = data.select_dtypes(include=["float64", "int64"]).columns

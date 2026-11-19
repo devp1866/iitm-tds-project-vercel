@@ -1,144 +1,327 @@
-"""
-models/db.py
-Firebase Firestore integration for Autolysis v2.
-Stores analysis jobs and reports for async processing and share links.
+"""Transient job and report state.
 
-Collections:
-  - analysis_jobs: job status tracking
-  - analysis_reports: full results for share links
-
-Setup:
-  1. Create a Firebase project at https://console.firebase.google.com
-  2. Go to Project Settings > Service Accounts > Generate new private key
-  3. Save the JSON file as firebase-credentials.json in project root
-  4. Set FIREBASE_CREDENTIALS_PATH=firebase-credentials.json in .env
+Phase 1 deliberately does not persist datasets, reports, or PDFs. State is
+kept in Neon Postgres with a short TTL when ``DATABASE_URL`` is configured,
+then Redis, then an in-memory store for local development. Firebase is used
+only by services/auth.py for token verification.
 """
 
-import os
 import json
-import uuid
-from datetime import datetime, timezone
+import os
+import secrets
+import string
+from datetime import datetime, timedelta, timezone
+
 import structlog
 
 logger = structlog.get_logger()
 
-_db = None  # Lazy-initialized Firestore client
-_mock_store = {}  # In-memory fallback if Firebase is not configured
-
-
-def _resolve_credentials_path() -> str | None:
-    """
-    Resolve Firebase credentials. Supports two modes:
-    1. FIREBASE_CREDENTIALS_BASE64 — base64 encoded JSON (for Vercel/cloud deployments).
-       Decodes to /tmp/firebase-credentials.json at runtime.
-    2. FIREBASE_CREDENTIALS_PATH — local file path (for local development).
-    Returns the path to the credentials file, or None if not configured.
-    """
-    # Mode 1: Base64 env var (Vercel-friendly)
-    b64 = os.getenv("FIREBASE_CREDENTIALS_BASE64")
-    if b64:
-        import base64
-        tmp_path = "/tmp/firebase-credentials.json"
-        try:
-            decoded = base64.b64decode(b64).decode("utf-8")
-            with open(tmp_path, "w") as f:
-                f.write(decoded)
-            logger.info("firebase_credentials_decoded", path=tmp_path)
-            return tmp_path
-        except Exception as e:
-            logger.error("firebase_credentials_decode_failed", error=str(e))
-            return None
-
-    # Mode 2: Local file path
-    creds_path = os.getenv("FIREBASE_CREDENTIALS_PATH", "firebase-credentials.json")
-    if os.path.exists(creds_path):
-        return creds_path
-
-    logger.warning("firebase_credentials_missing",
-                   note="Using in-memory fallback — data won't persist across restarts")
-    return None
+TRANSIENT_TTL_SECONDS = int(os.getenv("TRANSIENT_TTL_SECONDS", "7200"))
+_mock_store: dict = {"jobs": {}, "reports": {}, "tokens": {}}
+_transient_redis = None
+_postgres_pool = None
 
 
 def _get_db():
-    """Lazy-initialize Firestore client. Falls back to in-memory store."""
-    global _db
-    if _db is not None:
-        return _db
+    """Compatibility hook used by Firebase Admin authentication setup.
 
-    creds_path = _resolve_credentials_path()
-    if not creds_path:
-        return None
-
+    It initializes Firebase Admin when service-account credentials are present,
+    but does not create or read Firestore documents.
+    """
     try:
         import firebase_admin
         from firebase_admin import credentials, firestore
 
         if not firebase_admin._apps:
-            cred = credentials.Certificate(creds_path)
-            firebase_admin.initialize_app(cred)
-
-        _db = firestore.client()
-        logger.info("firestore_connected")
-        return _db
-    except Exception as e:
-        logger.error("firestore_init_failed", error=str(e))
+            creds_path = os.getenv("FIREBASE_CREDENTIALS_PATH", "firebase-credentials.json")
+            if not os.path.isabs(creds_path):
+                creds_path = os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), creds_path
+                )
+            b64 = os.getenv("FIREBASE_CREDENTIALS_BASE64")
+            if b64:
+                import base64
+                creds_path = "/tmp/firebase-credentials.json"
+                with open(creds_path, "wb") as handle:
+                    handle.write(base64.b64decode(b64))
+            if not os.path.exists(creds_path):
+                return None
+            firebase_admin.initialize_app(credentials.Certificate(creds_path))
+        return firestore.client()
+    except Exception as exc:
+        logger.warning("firebase_admin_init_failed", error=str(exc)[:160])
         return None
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# JOB OPERATIONS
-# ─────────────────────────────────────────────────────────────────────────────
+def _get_transient_redis():
+    """Lazy-init Redis over the private/TCP URL for short-lived state."""
+    global _transient_redis
+    if _transient_redis is not None:
+        return _transient_redis
+    url = os.getenv("UPSTASH_REDIS_TCP_URL", "")
+    if not url.startswith(("redis://", "rediss://")):
+        return None
+    try:
+        from redis import Redis
+        client = Redis.from_url(url, decode_responses=True, socket_timeout=2)
+        client.ping()
+        _transient_redis = client
+        logger.info("transient_redis_connected")
+        return _transient_redis
+    except Exception as exc:
+        logger.warning("transient_redis_unavailable", error=str(exc)[:160])
+        return None
 
-def create_job(job_id: str, filename: str, file_format: str) -> dict:
-    """Create a new analysis job record."""
+
+def _get_postgres_pool():
+    """Return the Neon pooled application connection pool when configured."""
+    global _postgres_pool
+    if _postgres_pool is not None:
+        return _postgres_pool
+
+    database_url = os.getenv("DATABASE_URL")
+    if not database_url:
+        return None
+    try:
+        from psycopg_pool import ConnectionPool
+
+        _postgres_pool = ConnectionPool(
+            conninfo=database_url,
+            min_size=1,
+            max_size=int(os.getenv("DATABASE_POOL_MAX_SIZE", "5")),
+            timeout=5,
+            open=True,
+        )
+        _ensure_postgres_schema(_postgres_pool)
+        logger.info("neon_postgres_connected")
+        return _postgres_pool
+    except Exception as exc:
+        logger.warning("neon_postgres_unavailable", error=str(exc)[:160])
+        _postgres_pool = None
+        return None
+
+
+def _ensure_postgres_schema(pool):
+    """Create the small transient schema; no uploaded files are stored."""
+    statements = (
+        """
+        CREATE TABLE IF NOT EXISTS autolysis_jobs (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            file_format TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL,
+            completed_at TIMESTAMPTZ,
+            error_msg TEXT,
+            progress INTEGER NOT NULL DEFAULT 0,
+            progress_label TEXT NOT NULL DEFAULT 'Queued',
+            expires_at TIMESTAMPTZ NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS autolysis_reports (
+            job_id TEXT PRIMARY KEY REFERENCES autolysis_jobs(id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL,
+            share_token TEXT UNIQUE,
+            filename TEXT NOT NULL,
+            readme TEXT NOT NULL DEFAULT '',
+            charts_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            summary_context JSONB NOT NULL DEFAULT '{}'::jsonb,
+            column_info JSONB NOT NULL DEFAULT '{}'::jsonb,
+            anomaly_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS autolysis_jobs_expiry_idx ON autolysis_jobs (expires_at)",
+        "CREATE INDEX IF NOT EXISTS autolysis_reports_expiry_idx ON autolysis_reports (expires_at)",
+        "CREATE INDEX IF NOT EXISTS autolysis_reports_share_token_idx ON autolysis_reports (share_token)",
+    )
+    # Use the direct URL for DDL when Neon supplied one. Runtime traffic keeps
+    # using the pooled URL, as recommended for a web application.
+    if os.getenv("DATABASE_URL_UNPOOLED"):
+        from psycopg import connect
+        connection_context = connect(os.environ["DATABASE_URL_UNPOOLED"], connect_timeout=5)
+    else:
+        connection_context = pool.connection()
+    with connection_context as connection:
+        for statement in statements:
+            connection.execute(statement)
+
+
+def _postgres_cleanup(connection):
+    connection.execute("DELETE FROM autolysis_reports WHERE expires_at <= NOW()")
+    connection.execute("DELETE FROM autolysis_jobs WHERE expires_at <= NOW()")
+
+
+def _postgres_job(row) -> dict:
+    return {
+        "id": row[0], "owner_id": row[1], "status": row[2], "filename": row[3],
+        "file_format": row[4], "created_at": row[5].isoformat(),
+        "completed_at": row[6].isoformat() if row[6] else None, "error_msg": row[7],
+        "progress": row[8], "progress_label": row[9],
+    }
+
+
+def _postgres_report(row) -> dict:
+    return {
+        "id": row[0], "owner_id": row[1], "share_token": row[2] or "",
+        "filename": row[3], "readme": row[4], "charts_json": json.dumps(row[5]),
+        "summary_context": json.dumps(row[6]), "column_info": json.dumps(row[7]),
+        "anomaly_data": json.dumps(row[8]), "created_at": row[9].isoformat(),
+    }
+
+
+def _key(kind: str, identifier: str) -> str:
+    return f"autolysis:phase1:{kind}:{identifier}"
+
+
+def _write(kind: str, identifier: str, value: dict):
+    client = _get_transient_redis()
+    if client:
+        client.setex(_key(kind, identifier), TRANSIENT_TTL_SECONDS, json.dumps(value, default=str))
+    else:
+        _mock_store.setdefault(kind, {})[identifier] = value
+
+
+def _read(kind: str, identifier: str) -> dict | None:
+    client = _get_transient_redis()
+    if client:
+        raw = client.get(_key(kind, identifier))
+        return json.loads(raw) if raw else None
+    value = _mock_store.get(kind, {}).get(identifier)
+    if value:
+        created = value.get("created_at", "")
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(created)).total_seconds()
+            if age > TRANSIENT_TTL_SECONDS:
+                _mock_store[kind].pop(identifier, None)
+                return None
+        except (TypeError, ValueError):
+            pass
+    return value
+
+
+def _owner_matches(value: dict | None, owner_id: str | None) -> bool:
+    return bool(value and (owner_id is None or value.get("owner_id") == owner_id))
+
+
+def create_job(job_id: str, filename: str, file_format: str, owner_id: str = "local-dev") -> dict:
+    now = datetime.now(timezone.utc)
     job = {
         "id": job_id,
+        "owner_id": owner_id,
         "status": "pending",
         "filename": filename,
         "file_format": file_format,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": now.isoformat(),
         "completed_at": None,
         "error_msg": None,
         "progress": 0,
         "progress_label": "Queued",
     }
-    _write_job(job_id, job)
+    pool = _get_postgres_pool()
+    if pool:
+        with pool.connection() as connection:
+            _postgres_cleanup(connection)
+            connection.execute(
+                """
+                INSERT INTO autolysis_jobs
+                    (id, owner_id, status, filename, file_format, created_at, expires_at)
+                VALUES (%s, %s, 'pending', %s, %s, %s, %s)
+                ON CONFLICT (id) DO UPDATE SET owner_id = EXCLUDED.owner_id,
+                    filename = EXCLUDED.filename, file_format = EXCLUDED.file_format,
+                    created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at
+                """,
+                (job_id, owner_id, filename, file_format, now,
+                 now + timedelta(seconds=TRANSIENT_TTL_SECONDS)),
+            )
+        return job
+    _write("jobs", job_id, job)
     return job
 
 
 def update_job_status(job_id: str, status: str, progress: int = None,
                       progress_label: str = None, error_msg: str = None):
-    """Update a job's status and progress."""
-    updates = {"status": status}
+    pool = _get_postgres_pool()
+    if pool:
+        updates = ["status = %s"]
+        params = [status]
+        if progress is not None:
+            updates.append("progress = %s")
+            params.append(progress)
+        if progress_label is not None:
+            updates.append("progress_label = %s")
+            params.append(progress_label)
+        if error_msg is not None:
+            updates.append("error_msg = %s")
+            params.append(error_msg)
+        if status in ("done", "error", "cancelled"):
+            updates.append("completed_at = %s")
+            params.append(datetime.now(timezone.utc))
+        params.append(job_id)
+        with pool.connection() as connection:
+            connection.execute(
+                f"UPDATE autolysis_jobs SET {', '.join(updates)} "
+                "WHERE id = %s AND expires_at > NOW()",
+                params,
+            )
+        return
+    job = _read("jobs", job_id)
+    if not job:
+        return
+    job["status"] = status
     if progress is not None:
-        updates["progress"] = progress
+        job["progress"] = progress
     if progress_label is not None:
-        updates["progress_label"] = progress_label
+        job["progress_label"] = progress_label
     if error_msg is not None:
-        updates["error_msg"] = error_msg
-    if status in ("done", "error"):
-        updates["completed_at"] = datetime.now(timezone.utc).isoformat()
-
-    _update_job(job_id, updates)
-
-
-def get_job(job_id: str) -> dict | None:
-    """Fetch a job record by ID."""
-    return _read_job(job_id)
+        job["error_msg"] = error_msg
+    if status in ("done", "error", "cancelled"):
+        job["completed_at"] = datetime.now(timezone.utc).isoformat()
+    _write("jobs", job_id, job)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# REPORT OPERATIONS
-# ─────────────────────────────────────────────────────────────────────────────
+def cancel_job(job_id: str, owner_id: str) -> bool:
+    """Mark a pending/running job as cancelled. Returns True if the job existed and was updated."""
+    job = get_job(job_id, owner_id)
+    if not job:
+        return False
+    if job.get("status") in ("done", "error", "cancelled"):
+        return False   # already terminal
+    update_job_status(job_id, "cancelled", progress_label="Cancelled by user.")
+    return True
 
-def save_report(job_id: str, report_data: dict) -> str:
-    """
-    Save a completed analysis report. Returns the share_token.
-    report_data keys: readme, charts_json, summary_context, column_info, anomaly_data
-    """
-    share_token = _generate_share_token()
-    doc = {
+
+def get_job(job_id: str, owner_id: str | None = None) -> dict | None:
+    pool = _get_postgres_pool()
+    if pool:
+        query = (
+            "SELECT id, owner_id, status, filename, file_format, created_at, "
+            "completed_at, error_msg, progress, progress_label "
+            "FROM autolysis_jobs WHERE id = %s AND expires_at > NOW()"
+        )
+        params = [job_id]
+        if owner_id is not None:
+            query += " AND owner_id = %s"
+            params.append(owner_id)
+        with pool.connection() as connection:
+            row = connection.execute(query, params).fetchone()
+        return _postgres_job(row) if row else None
+    job = _read("jobs", job_id)
+    return job if _owner_matches(job, owner_id) else None
+
+
+def save_report(job_id: str, report_data: dict, owner_id: str = "local-dev") -> str:
+    """Save report only in transient state; no Firestore or file persistence."""
+    share_token = ""
+    if os.getenv("REPORT_SHARING_ENABLED", "false").lower() == "true":
+        share_token = _generate_share_token()
+    now = datetime.now(timezone.utc)
+    report = {
         "id": job_id,
+        "owner_id": owner_id,
         "share_token": share_token,
         "filename": report_data.get("filename", ""),
         "readme": report_data.get("readme", ""),
@@ -146,90 +329,79 @@ def save_report(job_id: str, report_data: dict) -> str:
         "summary_context": json.dumps(report_data.get("context", {})),
         "column_info": json.dumps(report_data.get("column_info", {})),
         "anomaly_data": json.dumps(report_data.get("anomaly_data", {})),
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "df_parquet": report_data.get("df_parquet"),   # base64 Parquet for agent mode
+        "created_at": now.isoformat(),
     }
-    _write_report(job_id, share_token, doc)
+    pool = _get_postgres_pool()
+    if pool:
+        with pool.connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO autolysis_reports
+                    (job_id, owner_id, share_token, filename, readme, charts_json,
+                     summary_context, column_info, anomaly_data, created_at, expires_at)
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb,
+                        %s::jsonb, %s, %s)
+                ON CONFLICT (job_id) DO UPDATE SET owner_id = EXCLUDED.owner_id,
+                    share_token = EXCLUDED.share_token, filename = EXCLUDED.filename,
+                    readme = EXCLUDED.readme, charts_json = EXCLUDED.charts_json,
+                    summary_context = EXCLUDED.summary_context,
+                    column_info = EXCLUDED.column_info, anomaly_data = EXCLUDED.anomaly_data,
+                    created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at
+                """,
+                (
+                    job_id, owner_id, share_token or None, report["filename"],
+                    report["readme"], report["charts_json"], report["summary_context"],
+                    report["column_info"], report["anomaly_data"], now,
+                    now + timedelta(seconds=TRANSIENT_TTL_SECONDS),
+                ),
+            )
+        return share_token
+    _write("reports", job_id, report)
+    if share_token:
+        _write("tokens", share_token, {"job_id": job_id})
     return share_token
 
 
-def get_report_by_job(job_id: str) -> dict | None:
-    """Fetch report by job ID."""
-    return _read_report_by_job(job_id)
+def get_report_by_job(job_id: str, owner_id: str | None = None) -> dict | None:
+    pool = _get_postgres_pool()
+    if pool:
+        query = (
+            "SELECT job_id, owner_id, share_token, filename, readme, charts_json, "
+            "summary_context, column_info, anomaly_data, created_at "
+            "FROM autolysis_reports WHERE job_id = %s AND expires_at > NOW()"
+        )
+        params = [job_id]
+        if owner_id is not None:
+            query += " AND owner_id = %s"
+            params.append(owner_id)
+        with pool.connection() as connection:
+            row = connection.execute(query, params).fetchone()
+        return _postgres_report(row) if row else None
+    report = _read("reports", job_id)
+    return report if _owner_matches(report, owner_id) else None
 
 
 def get_report_by_token(share_token: str) -> dict | None:
-    """Fetch report by share token (for public links)."""
-    return _read_report_by_token(share_token)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# INTERNAL: Firestore / In-Memory ops
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _write_job(job_id: str, data: dict):
-    db = _get_db()
-    if db:
-        db.collection("analysis_jobs").document(job_id).set(data)
-    else:
-        _mock_store.setdefault("jobs", {})[job_id] = data
-
-
-def _update_job(job_id: str, updates: dict):
-    db = _get_db()
-    if db:
-        db.collection("analysis_jobs").document(job_id).update(updates)
-    else:
-        if job_id in _mock_store.get("jobs", {}):
-            _mock_store["jobs"][job_id].update(updates)
-
-
-def _read_job(job_id: str) -> dict | None:
-    db = _get_db()
-    if db:
-        doc = db.collection("analysis_jobs").document(job_id).get()
-        return doc.to_dict() if doc.exists else None
-    else:
-        return _mock_store.get("jobs", {}).get(job_id)
-
-
-def _write_report(job_id: str, share_token: str, data: dict):
-    db = _get_db()
-    if db:
-        db.collection("analysis_reports").document(job_id).set(data)
-        # Also index by share_token for fast lookup
-        db.collection("report_tokens").document(share_token).set({"job_id": job_id})
-    else:
-        _mock_store.setdefault("reports", {})[job_id] = data
-        _mock_store.setdefault("tokens", {})[share_token] = job_id
-
-
-def _read_report_by_job(job_id: str) -> dict | None:
-    db = _get_db()
-    if db:
-        doc = db.collection("analysis_reports").document(job_id).get()
-        return doc.to_dict() if doc.exists else None
-    else:
-        return _mock_store.get("reports", {}).get(job_id)
-
-
-def _read_report_by_token(share_token: str) -> dict | None:
-    db = _get_db()
-    if db:
-        token_doc = db.collection("report_tokens").document(share_token).get()
-        if not token_doc.exists:
-            return None
-        job_id = token_doc.to_dict().get("job_id")
-        return _read_report_by_job(job_id) if job_id else None
-    else:
-        job_id = _mock_store.get("tokens", {}).get(share_token)
-        if job_id:
-            return _mock_store.get("reports", {}).get(job_id)
+    if os.getenv("REPORT_SHARING_ENABLED", "false").lower() != "true":
         return None
+    pool = _get_postgres_pool()
+    if pool:
+        with pool.connection() as connection:
+            row = connection.execute(
+                """
+                SELECT job_id, owner_id, share_token, filename, readme, charts_json,
+                       summary_context, column_info, anomaly_data, created_at
+                FROM autolysis_reports
+                WHERE share_token = %s AND expires_at > NOW()
+                """,
+                (share_token,),
+            ).fetchone()
+        return _postgres_report(row) if row else None
+    token = _read("tokens", share_token)
+    return get_report_by_job(token.get("job_id")) if token else None
 
 
-def _generate_share_token(length: int = 8) -> str:
-    """Generate a short, URL-safe share token."""
-    import secrets
-    import string
+def _generate_share_token(length: int = 16) -> str:
     alphabet = string.ascii_lowercase + string.digits
     return "".join(secrets.choice(alphabet) for _ in range(length))

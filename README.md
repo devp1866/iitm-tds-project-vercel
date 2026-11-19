@@ -1,8 +1,25 @@
 # Autolysis v2 | Intelligent Data Analysis Platform
 
-🔗 **Live Demo:** [https://autolysis-dev.vercel.app/](https://autolysis-dev.vercel.app/)
+**Deployment:** Render web service (see deployment instructions below)
 
-**Autolysis** is a production-ready, AI-powered automated data analysis platform. Upload a CSV file and get instant interactive charts, ML anomaly detection, statistical insights, and AI-narrated reports — with a conversational AI you can chat with about your data.
+**Autolysis** is an AI-powered automated data analysis platform. Upload a CSV file and get instant interactive charts, ML anomaly detection, statistical insights, and AI-narrated reports — with a conversational AI you can chat with about your data.
+
+See [STARTUP_READINESS_ROADMAP.md](STARTUP_READINESS_ROADMAP.md) for the
+approved three-phase production and internationalization plan.
+
+Phase 1 uses Firebase Authentication email/password accounts only. Uploaded
+datasets and generated reports remain transient and are deleted after the
+configured TTL; persistent report storage and public sharing are disabled for
+now.
+
+When Neon is configured, `DATABASE_URL` is the pooled application connection
+and `DATABASE_URL_UNPOOLED` is used for schema DDL. Jobs and report metadata
+are stored in Neon only until their TTL expires; raw uploaded files are never
+stored in Postgres.
+
+With Redis worker mode enabled, uploads up to `MAX_QUEUED_UPLOAD_MB` are
+carried through Redis with a TTL. Larger uploads use the local worker-thread
+fallback because persistent object storage is intentionally deferred.
 
 ## ✨ Features
 
@@ -10,20 +27,20 @@
 |---|---|
 | **CSV Upload** | Supports large CSV files (up to 50MB) |
 | **Interactive Plotly Charts** | Zoomable, hoverable, exportable charts — auto-selected by data type |
-| **AI Report** | GPT-4o-mini generated narrative with structured sections |
+| **AI Report** | Gemini Flash generated narrative with structured sections |
 | **AI Chat** | Ask questions about your data after analysis |
 | **ML Anomaly Detection** | Isolation Forest with auto-contamination rate |
 | **Smart Clustering** | KMeans with elbow method to auto-select optimal k |
 | **Column Deep Dive** | Click any column for AI insights + focused charts |
 | **Async Processing** | Non-blocking analysis with real-time progress stages |
-| **Public Share Links** | Share `/report/<token>` with teammates |
+| **Transient Sharing** | Optional short-lived sharing can be enabled explicitly |
 | **Working Contact Form** | Web3Forms powered email delivery |
-| **Firebase Persistence** | Reports stored in Firestore (with in-memory fallback) |
+| **Transient State** | Jobs and results expire automatically; no report storage by default |
 
 ## 🔒 Data Privacy & Limits
 
 This application handles data securely and efficiently:
-- **Zero Data Leakage to LLMs:** Raw dataset rows are **never** sent to the AI. The system pre-computes statistical aggregates (means, correlations, missing values, column names) locally in Python and only sends these *metadata summaries* to the LLM (GPT-4o-mini).
+- **Fast mode privacy:** Raw dataset rows are not sent to the LLM. The system pre-computes statistical aggregates locally and sends only metadata summaries to Gemini. Agent mode is an explicit opt-in and uses the uploaded DataFrame to answer exact questions.
 - **File Size Limits:** Uploads are strictly limited to **50MB** to ensure snappy processing and prevent server memory exhaustion.
 - **Processing Time:** Analysis completes entirely asynchronously in the background. Most 50MB files finish within 15–45 seconds.
 - **Data Retention:** Temporary files are stored in `/tmp` and discarded after the session ends.
@@ -59,23 +76,41 @@ cp .env.example .env
 
 | Variable | Required | Description |
 |---|---|---|
-| `AIPROXY_TOKEN` | ✅ | From [aipipe.org](https://aipipe.org/login) |
+| `GOOGLE_API_KEY` | ✅ | Google Gemini API key |
 | `WEB3FORMS_KEY` | ✅ | From [web3forms.com](https://web3forms.com) (free) |
-| `FIREBASE_CREDENTIALS_PATH` | ⚠️ Optional | Path to Firebase service account JSON — enables persistent share links |
-| `UPSTASH_REDIS_URL` | ⚠️ Optional | From [upstash.com](https://upstash.com) — for Vercel async jobs |
+| `FIREBASE_CREDENTIALS_PATH` | Production | Firebase Admin service-account path for ID-token verification |
+| `UPSTASH_REDIS_URL` | ⚠️ Optional | Upstash REST URL for LLM caching |
+| `UPSTASH_REDIS_TCP_URL` | ⚠️ Optional | Upstash `rediss://` URL for persistent rate limits |
 | `UPSTASH_REDIS_TOKEN` | ⚠️ Optional | Upstash token |
-| `SECRET_KEY` | ✅ | Random string for Flask session security |
+| `SECRET_KEY` | ✅ | Random string for Flask security |
+| `ENABLE_AGENT_MODE` | ⚠️ Optional | Keep `false` unless LangChain runs in an isolated worker |
+| `REQUIRE_AUTH` | Production | Set `true` to require Firebase email/password authentication |
+| `FIREBASE_WEB_*` | Production | Public Firebase Web App configuration used by the browser |
+| `TRANSIENT_TTL_SECONDS` | ⚠️ Optional | Lifetime of temporary jobs/results; default 2 hours |
 
-> **Without Firebase**: App works fully but share links are in-memory only (lost on restart).
-> **Without Upstash**: App works locally with threading. Vercel async jobs need Upstash.
+> **Without Firebase**: Local development uses an in-memory transient store. Production authentication requires Firebase Admin credentials.
+> **Without Upstash**: Rate limits and the LLM cache use local memory.
+> **Agent mode** executes generated Python and is disabled by default for production safety.
 
-### Firebase Setup (for persistent share links)
+### Firebase Authentication setup
+
+1. Open Firebase Console → Authentication → Sign-in method.
+2. Enable **Email/Password** only.
+3. Create a Firebase Web App and copy its public configuration into the
+   `FIREBASE_WEB_API_KEY`, `FIREBASE_WEB_AUTH_DOMAIN`,
+   `FIREBASE_WEB_PROJECT_ID`, and `FIREBASE_WEB_APP_ID` variables.
+4. Set `REQUIRE_AUTH=true` in Render after verifying the login flow.
+5. Configure the Firebase Admin service-account JSON as
+   `FIREBASE_CREDENTIALS_BASE64` for server-side token verification.
+
+### Firebase Admin setup
 
 1. Go to [Firebase Console](https://console.firebase.google.com)
 2. Create a project → Enable Firestore Database
 3. Project Settings → Service Accounts → Generate new private key
-4. Save JSON as `firebase-credentials.json` in project root
-5. Set `FIREBASE_CREDENTIALS_PATH=firebase-credentials.json` in `.env`
+4. Save JSON as `firebase-credentials.json` in the local project root, or
+   encode it as `FIREBASE_CREDENTIALS_BASE64` in Render.
+5. Never commit the credential file; `.gitignore` excludes it.
 
 ### Running Locally
 
@@ -91,14 +126,14 @@ App runs at `http://127.0.0.1:5000`
 autolysis/
 ├── app.py                   # Flask routes only
 ├── services/
-│   ├── analysis.py          # Multi-format reading, IQR outliers, Isolation Forest, KMeans
+│   ├── analysis.py          # CSV reading, IQR outliers, Isolation Forest, KMeans
 │   ├── visualizations.py    # Plotly chart generation (smart auto-selection)
-│   ├── llm.py               # GPT-4o-mini — story, chat, column analysis
+│   ├── llm.py               # Gemini Flash-Lite — story, chat, column analysis
 │   └── email_service.py     # Web3Forms contact form
 ├── models/
-│   └── db.py                # Firebase Firestore (with in-memory fallback)
+│   └── db.py                # TTL-bound Redis/in-memory transient state
 ├── jobs/
-│   └── job_queue.py         # Async analysis pipeline (threading + Upstash)
+│   └── job_queue.py         # Redis worker queue with local thread fallback
 ├── static/
 │   ├── css/style.css        # Full design system (Peach/Sky/Mint palette)
 │   └── js/
@@ -110,8 +145,7 @@ autolysis/
 │   ├── index.html           # Main app
 │   ├── report.html          # Public share link view
 │   └── about.html           # About + contact
-└── tests/
-    └── test_analysis.py     # Unit tests (7 passing)
+└── tests/                    # Analysis, cleaning, persistence, and LLM tests
 ```
 
 ## 🧪 Tests
@@ -120,12 +154,12 @@ autolysis/
 python -m pytest tests/ -v
 ```
 
-## 🚀 Deploy to Vercel
+## 🚀 Deploy to Render
 
 1. Push to GitHub
-2. Import project in [Vercel](https://vercel.com)
-3. Add environment variables in Vercel dashboard
-4. Set `UPSTASH_REDIS_URL` and `UPSTASH_REDIS_TOKEN` for async job support on Vercel
+2. Create a Web Service from the repository in [Render](https://render.com)
+3. Select Docker and add the variables from `render.yaml`
+4. Configure Firebase and the optional Upstash REST/TCP URLs for persistence and shared rate limits
 
 ## 👨‍💻 Developer
 

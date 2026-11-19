@@ -6,9 +6,12 @@ All business logic lives in services/ and jobs/.
 
 import os
 import json
+import re
 import uuid
+import time
+import secrets
 import structlog
-from flask import Flask, render_template, request, jsonify, abort, send_from_directory, Response, stream_with_context
+from flask import Flask, render_template, request, jsonify, abort, send_from_directory, Response, stream_with_context, g, session
 from werkzeug.utils import secure_filename
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -18,12 +21,13 @@ load_dotenv()
 
 from flask import send_file
 from jobs.job_queue import submit_job
-from models.db import get_job, get_report_by_job, get_report_by_token
+from models.db import get_job, get_report_by_job, get_report_by_token, cancel_job
 from services.llm import chat_with_data, chat_with_data_stream, analyze_column
 from services.email_service import send_contact_email
 from services.visualizations import generate_column_charts
 from services.analysis import read_dataset, get_column_info, json_serializer
 from services.agent import agent_chat
+from services.auth import require_auth, auth_required
 
 logger = structlog.get_logger()
 
@@ -41,13 +45,83 @@ app = Flask(
     template_folder=os.path.join(ROOT_DIR, "templates"),
 )
 app.secret_key = os.getenv("SECRET_KEY", "dev-secret-key-change-in-prod")
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+)
 app.config["UPLOAD_FOLDER"] = "/tmp"
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MAX_FILE_SIZE_MB", 50)) * 1024 * 1024
 
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 
-# Use Upstash Redis for persistent rate limiting when configured; fall back to in-memory
-_redis_uri = os.getenv("UPSTASH_REDIS_URL")
+
+@app.before_request
+def start_request_context():
+    g.request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    g.request_started_at = time.perf_counter()
+
+
+@app.after_request
+def add_request_metadata(response):
+    request_id = getattr(g, "request_id", "")
+    if request_id:
+        response.headers["X-Request-ID"] = request_id
+    started = getattr(g, "request_started_at", None)
+    if started is not None:
+        logger.info(
+            "request_complete",
+            request_id=request_id,
+            method=request.method,
+            path=request.path,
+            status=response.status_code,
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+        )
+    return response
+
+
+@app.context_processor
+def inject_client_config():
+    """Expose only Firebase's public web configuration to the browser."""
+    return {
+        "firebase_web_config": {
+            "apiKey": os.getenv("FIREBASE_WEB_API_KEY", ""),
+            "authDomain": os.getenv("FIREBASE_WEB_AUTH_DOMAIN", ""),
+            "projectId": os.getenv("FIREBASE_WEB_PROJECT_ID", ""),
+            "appId": os.getenv("FIREBASE_WEB_APP_ID", ""),
+        },
+        "require_auth": auth_required(),
+        "config_require_verified_email": os.getenv("REQUIRE_VERIFIED_EMAIL", "true").lower() == "true",
+        "csrf_token": session.setdefault("csrf_token", secrets.token_urlsafe(32)),
+        "site_url": os.getenv("SITE_URL", "https://autolysis.onrender.com"),
+    }
+
+
+@app.after_request
+def add_security_headers(response):
+    """Set safe browser defaults for every response."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://www.gstatic.com https://cdn.plot.ly https://cdnjs.cloudflare.com; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; "
+        "img-src 'self' data: blob:; "
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com; "
+        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+    )
+    if request.is_secure:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+# Flask-Limiter needs a Redis TCP URI (redis:// or rediss://). The REST URL
+# used by the LLM cache cannot be used as a limiter backend.
+_redis_uri = os.getenv("UPSTASH_REDIS_TCP_URL") or os.getenv("UPSTASH_REDIS_URL", "")
+if not _redis_uri.startswith(("redis://", "rediss://")):
+    _redis_uri = ""
 limiter = Limiter(
     get_remote_address,
     app=app,
@@ -56,6 +130,8 @@ limiter = Limiter(
 )
 
 ALLOWED_EXTENSIONS = {"csv"}
+MAX_CHAT_MESSAGES = 20
+MAX_CHAT_MESSAGE_CHARS = 4_000
 
 
 def _allowed_file(filename: str) -> bool:
@@ -64,6 +140,25 @@ def _allowed_file(filename: str) -> bool:
 
 def _get_ext(filename: str) -> str:
     return filename.rsplit(".", 1)[1].lower() if "." in filename else ""
+
+
+def _validate_messages(messages) -> list[dict] | None:
+    """Validate and bound chat history before it reaches an LLM prompt."""
+    if not isinstance(messages, list) or not messages or len(messages) > MAX_CHAT_MESSAGES:
+        return None
+    valid = []
+    for message in messages:
+        if not isinstance(message, dict):
+            return None
+        role = message.get("role")
+        content = message.get("content")
+        if role not in {"user", "assistant"} or not isinstance(content, str):
+            return None
+        content = content.strip()
+        if not content or len(content) > MAX_CHAT_MESSAGE_CHARS:
+            return None
+        valid.append({"role": role, "content": content})
+    return valid
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -78,6 +173,11 @@ def index():
 @app.route("/about")
 def about():
     return render_template("about.html")
+
+
+@app.route("/privacy")
+def privacy():
+    return render_template("privacy.html")
 
 
 @app.route("/report/<share_token>")
@@ -122,6 +222,7 @@ def favicon():
 
 @app.route("/submit", methods=["POST"])
 @limiter.limit("10 per hour")
+@require_auth
 def submit():
     """
     Upload a file and start an async analysis job.
@@ -146,26 +247,44 @@ def submit():
 
     try:
         file.save(file_path)
+        if os.path.getsize(file_path) == 0:
+            os.remove(file_path)
+            return jsonify({"error": "The uploaded CSV is empty."}), 400
     except Exception as e:
         logger.error("file_save_failed", error=str(e))
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
         return jsonify({"error": "Failed to save uploaded file."}), 500
 
     # Submit async job — pass enable_cleaning flag from form data
     enable_cleaning = request.form.get("enable_cleaning", "false").lower() == "true"
     try:
-        submitted_job_id = submit_job(file_path, filename, ext, enable_cleaning=enable_cleaning)
+        submitted_job_id = submit_job(
+            file_path, filename, ext,
+            enable_cleaning=enable_cleaning,
+            owner_id=g.current_user["uid"],
+        )
         logger.info("analysis_submitted", job_id=submitted_job_id, filename=filename, cleaning=enable_cleaning)
         return jsonify({"job_id": submitted_job_id}), 202
     except Exception as e:
         logger.error("job_submit_failed", error=str(e))
-        return jsonify({"error": str(e)}), 500
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        return jsonify({"error": "Unable to start analysis. Please try again."}), 500
 
 
 @app.route("/status/<job_id>", methods=["GET"])
 @limiter.exempt
+@require_auth
 def job_status(job_id: str):
     """Poll job status. Returns status, progress (0-100), and label."""
-    job = get_job(job_id)
+    job = get_job(job_id, g.current_user["uid"])
     if not job:
         return jsonify({"error": "Job not found."}), 404
 
@@ -181,19 +300,20 @@ def job_status(job_id: str):
 
 @app.route("/result/<job_id>", methods=["GET"])
 @limiter.exempt
+@require_auth
 def get_result(job_id: str):
     """
     Fetch complete analysis results once job is done.
     Returns the full report including charts JSON and share token.
     """
-    job = get_job(job_id)
+    job = get_job(job_id, g.current_user["uid"])
     if not job:
         return jsonify({"error": "Job not found."}), 404
 
     if job.get("status") != "done":
         return jsonify({"error": "Analysis not yet complete.", "status": job.get("status")}), 202
 
-    report = get_report_by_job(job_id)
+    report = get_report_by_job(job_id, g.current_user["uid"])
     if not report:
         return jsonify({"error": "Report not found."}), 404
 
@@ -225,12 +345,27 @@ def get_result(job_id: str):
     })
 
 
+@app.route("/job/<job_id>", methods=["DELETE"])
+@limiter.exempt
+@require_auth
+def cancel_job_route(job_id: str):
+    """Cancel a pending or running job owned by the authenticated user."""
+    cancelled = cancel_job(job_id, g.current_user["uid"])
+    if cancelled is None:
+        return jsonify({"error": "Job not found."}), 404
+    if not cancelled:
+        return jsonify({"error": "Job is already in a terminal state."}), 409
+    logger.info("job_cancelled", job_id=job_id, user=g.current_user["uid"])
+    return jsonify({"status": "cancelled"}), 200
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # AI CHAT API
 # ─────────────────────────────────────────────────────────────────────────────
 
 @app.route("/chat", methods=["POST"])
 @limiter.limit("30 per hour")
+@require_auth
 def chat():
     """
     AI chat endpoint.
@@ -245,10 +380,13 @@ def chat():
 
     if not job_id:
         return jsonify({"error": "job_id is required."}), 400
-    if not messages or not isinstance(messages, list):
-        return jsonify({"error": "messages array is required."}), 400
+    messages = _validate_messages(messages)
+    if messages is None:
+        return jsonify({
+            "error": f"messages must contain 1–{MAX_CHAT_MESSAGES} valid messages; each must be at most {MAX_CHAT_MESSAGE_CHARS} characters."
+        }), 400
 
-    report = get_report_by_job(job_id)
+    report = get_report_by_job(job_id, g.current_user["uid"])
     if not report:
         return jsonify({"error": "Analysis report not found. Run analysis first."}), 404
 
@@ -267,6 +405,7 @@ def chat():
 
 @app.route("/chat/stream", methods=["POST"])
 @limiter.limit("30 per hour")
+@require_auth
 def chat_stream():
     """
     Streaming AI chat via Server-Sent Events (SSE).
@@ -279,10 +418,11 @@ def chat_stream():
 
     job_id = data.get("job_id")
     messages = data.get("messages", [])
-    if not job_id or not messages:
-        return jsonify({"error": "job_id and messages are required."}), 400
+    messages = _validate_messages(messages)
+    if not job_id or messages is None:
+        return jsonify({"error": "job_id and a valid messages array are required."}), 400
 
-    report = get_report_by_job(job_id)
+    report = get_report_by_job(job_id, g.current_user["uid"])
     if not report:
         return jsonify({"error": "Analysis report not found."}), 404
 
@@ -299,7 +439,7 @@ def chat_stream():
             yield "data: [DONE]\n\n"
         except Exception as e:
             logger.error("chat_stream_failed", error=str(e))
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            yield f"data: {json.dumps({'error': 'Chat failed. Please try again.'})}\n\n"
 
     return Response(
         stream_with_context(_generate()),
@@ -317,6 +457,7 @@ def chat_stream():
 
 @app.route("/column-analyze", methods=["POST"])
 @limiter.limit("20 per hour")
+@require_auth
 def column_analyze():
     """
     Deep-dive analysis for a single column.
@@ -330,10 +471,10 @@ def column_analyze():
     job_id = data.get("job_id")
     column = data.get("column")
 
-    if not job_id or not column:
+    if not job_id or not isinstance(column, str) or not column.strip() or len(column) > 200:
         return jsonify({"error": "job_id and column are required."}), 400
 
-    report = get_report_by_job(job_id)
+    report = get_report_by_job(job_id, g.current_user["uid"])
     if not report:
         return jsonify({"error": "Report not found."}), 404
 
@@ -402,6 +543,7 @@ def api_report(share_token: str):
 
 @app.route("/chat/agent", methods=["POST"])
 @limiter.limit("20 per hour")
+@require_auth
 def chat_agent():
     """
     LangChain Pandas DataFrame Agent — executes Python code to answer questions.
@@ -409,6 +551,8 @@ def chat_agent():
     Body: { "job_id": str, "question": str }
     Returns: { "answer": str (markdown), "mode": "agent"|"stats_fallback" }
     """
+    if os.getenv("ENABLE_AGENT_MODE", "false").lower() != "true":
+        return jsonify({"error": "Agent mode is not enabled on this server."}), 503
     data = request.get_json(silent=True)
     if not data:
         return jsonify({"error": "Invalid JSON body."}), 400
@@ -419,7 +563,7 @@ def chat_agent():
     if not job_id or not question:
         return jsonify({"error": "job_id and question are required."}), 400
 
-    report = get_report_by_job(job_id)
+    report = get_report_by_job(job_id, g.current_user["uid"])
     if not report:
         return jsonify({"error": "Analysis report not found. Run analysis first."}), 404
 
@@ -451,6 +595,7 @@ def chat_agent():
 
 @app.route("/export/pdf/<job_id>", methods=["GET"])
 @limiter.limit("10 per hour")
+@require_auth
 def export_pdf(job_id: str):
     """
     Generate and return a production-grade PDF analysis report.
@@ -458,13 +603,13 @@ def export_pdf(job_id: str):
     Returns: application/pdf download
     """
     import io
-    job = get_job(job_id)
+    job = get_job(job_id, g.current_user["uid"])
     if not job:
         return jsonify({"error": "Job not found."}), 404
     if job.get("status") != "done":
         return jsonify({"error": "Analysis not yet complete."}), 202
 
-    report = get_report_by_job(job_id)
+    report = get_report_by_job(job_id, g.current_user["uid"])
     if not report:
         return jsonify({"error": "Report not found."}), 404
 
@@ -485,7 +630,7 @@ def export_pdf(job_id: str):
         )
     except Exception as e:
         logger.error("pdf_export_failed", error=str(e))
-        return jsonify({"error": f"PDF generation failed: {e}"}), 500
+        return jsonify({"error": "PDF generation failed. Please try again."}), 500
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -498,9 +643,18 @@ def contact():
     name = request.form.get("name", "").strip()
     email = request.form.get("email", "").strip()
     message = request.form.get("message", "").strip()
+    csrf_token = request.form.get("csrf_token", "")
 
-    if not name or not email or not message:
-        return render_template("about.html", error="All fields are required.")
+    if (
+        not csrf_token or csrf_token != session.get("csrf_token")
+        or
+        not name or not email or not message
+        or len(name) > 120
+        or len(email) > 320
+        or len(message) > 5_000
+        or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)
+    ):
+        return render_template("about.html", error="Please provide a valid name, email, and message.")
 
     success, msg = send_contact_email(name, email, message)
     if success:
@@ -515,6 +669,8 @@ def contact():
 
 @app.errorhandler(404)
 def not_found(e):
+    if request.path.startswith(("/api/", "/status/", "/result/", "/chat", "/column-analyze", "/export/", "/job/")):
+        return jsonify({"error": "Resource not found."}), 404
     return render_template("index.html"), 404
 
 

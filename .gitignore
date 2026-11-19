@@ -20,3 +20,4 @@ firebase-credentials.json
 # Temp files
 /tmp/
 *.tmp
+.neon

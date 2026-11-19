@@ -40,6 +40,18 @@ def auto_clean(df: pl.DataFrame) -> Tuple[pl.DataFrame, dict]:
     dropped_columns: list[str] = []
     imputed_columns: list[str] = []
 
+    if rows_before == 0:
+        return df, {
+            "actions": [],
+            "dropped_columns": [],
+            "imputed_columns": [],
+            "duplicates_removed": 0,
+            "rows_before": 0,
+            "rows_after": 0,
+            "cols_before": cols_before,
+            "cols_after": cols_before,
+        }
+
     # ── Step 1: Drop columns with too many missing values ─────────────────
     null_fracs = {
         col: df[col].null_count() / rows_before

@@ -53,7 +53,7 @@ def test_chat_with_data_calls_gemini():
             assert response == "This is a Gemini response"
             mock_client.models.generate_content.assert_called_once()
             call_kwargs = mock_client.models.generate_content.call_args[1]
-            assert call_kwargs["model"] == "gemini-2.0-flash"
+            assert call_kwargs["model"] == "gemini-3.8-flash"
 
 
 def test_chat_with_data_stream():

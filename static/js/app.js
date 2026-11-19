@@ -20,10 +20,12 @@ function toast(type, title, message = '', duration = 4500) {
   el.innerHTML = `
     <span class="toast-icon">${TOAST_ICONS[type] || TOAST_ICONS.info}</span>
     <div class="toast-content">
-      <div class="toast-title">${title}</div>
-      ${message ? `<div class="toast-msg">${message}</div>` : ''}
+      <div class="toast-title"></div>
+      ${message ? '<div class="toast-msg"></div>' : ''}
     </div>
   `;
+  el.querySelector('.toast-title').textContent = title;
+  if (message) el.querySelector('.toast-msg').textContent = message;
   container.appendChild(el);
   setTimeout(() => {
     el.classList.add('hiding');
@@ -38,9 +40,12 @@ let pollInterval = null;
 let currentResults = null;
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
-window.addEventListener('DOMContentLoaded', () => {
+window.addEventListener('DOMContentLoaded', async () => {
+  if (window.AuthModule?.ready) await AuthModule.ready;
   const saved = sessionStorage.getItem('autolysis_result');
-  if (saved) {
+  const authConfig = window.AUTOLYSIS_CONFIG || {};
+  const canRestore = !authConfig.requireAuth || window.AuthModule?.getUser();
+  if (saved && canRestore) {
     try {
       const data = JSON.parse(saved);
       currentJobId = data.job_id || null;
@@ -49,6 +54,8 @@ window.addEventListener('DOMContentLoaded', () => {
     } catch {
       sessionStorage.removeItem('autolysis_result');
     }
+  } else if (saved && !canRestore) {
+    sessionStorage.removeItem('autolysis_result');
   }
   initUploadZone();
   initTabs();
@@ -90,6 +97,7 @@ function initUploadZone() {
 }
 
 function _previewFile(file) {
+  if (!file) return;
   const ext = file.name.split('.').pop().toLowerCase();
   if (!ALLOWED_EXTS.includes(ext)) {
     toast('error', 'Unsupported format', `Allowed: ${ALLOWED_EXTS.join(', ')}`);
@@ -121,7 +129,9 @@ function _previewFile(file) {
   if (icon) icon.style.opacity = '0.4';
 
   // Automatically submit after a short delay for snappy UX
-  setTimeout(() => handleFile(_selectedFile), 300);
+  setTimeout(() => {
+    if (_selectedFile === file) handleFile(file);
+  }, 300);
 }
 
 function _clearPreview() {
@@ -150,7 +160,7 @@ async function handleFile(file) {
   formData.append('enable_cleaning', String(enableCleaning));
 
   try {
-    const res = await fetch('/submit', { method: 'POST', body: formData });
+    const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/submit', { method: 'POST', body: formData }) : fetch('/submit', { method: 'POST', body: formData }));
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || 'Upload failed');
 
@@ -182,7 +192,7 @@ const STAGES = [
 
 async function pollStatus(jobId) {
   try {
-    const res = await fetch(`/status/${jobId}`);
+    const res = await (window.AuthModule ? AuthModule.authenticatedFetch(`/status/${jobId}`) : fetch(`/status/${jobId}`));
     const job = await res.json();
     updateProgress(job.progress || 0, job.progress_label || '');
     if (job.status === 'done') {
@@ -232,7 +242,7 @@ function resetProgress() {
 // ─── Fetch & Show Results ─────────────────────────────────────────────────────
 async function fetchAndShowResult(jobId) {
   try {
-    const res = await fetch(`/result/${jobId}`);
+    const res = await (window.AuthModule ? AuthModule.authenticatedFetch(`/result/${jobId}`) : fetch(`/result/${jobId}`));
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || 'Failed to load results');
 
@@ -275,11 +285,13 @@ function showResults(data) {
     const shareInput = document.getElementById('share-url-input');
     if (shareInput) shareInput.value = `${window.location.origin}/report/${data.share_token}`;
   }
+  const shareBar = document.querySelector('.share-bar');
+  if (shareBar) shareBar.classList.toggle('hidden', !data.share_token);
 
   // Markdown report
   const reportEl = document.getElementById('tab-report-content');
   if (reportEl && data.readme) {
-    try { reportEl.innerHTML = marked.parse(data.readme); } catch { reportEl.textContent = data.readme; }
+    reportEl.innerHTML = window.safeMarkdown ? safeMarkdown(data.readme) : escapeHtml(data.readme);
   }
 
   // Charts
@@ -326,7 +338,7 @@ function renderStatsTable(columnInfo) {
       numInfo = `<span style="color:var(--clr-text-muted)">μ=${mu}</span>&nbsp;<span style="color:var(--clr-text-dim)">σ=${sigma}</span>`;
     } else if (info.top_values && Object.keys(info.top_values).length > 0) {
       numInfo = Object.keys(info.top_values).slice(0, 3)
-        .map(v => `<code style="font-size:0.72rem;padding:1px 4px;background:rgba(73,101,128,0.2);border-radius:3px;white-space:nowrap">${String(v).substring(0, 20)}</code>`)
+        .map(v => `<code style="font-size:0.72rem;padding:1px 4px;background:rgba(73,101,128,0.2);border-radius:3px;white-space:nowrap">${escapeHtml(String(v).substring(0, 20))}</code>`)
         .join(' ');
     } else {
       numInfo = '<span style="color:var(--clr-text-dim)">categorical</span>';
@@ -343,12 +355,12 @@ function renderStatsTable(columnInfo) {
 
     tr.innerHTML = `
       <td style="max-width:160px">
-        <div class="col-name-cell" data-col="${col}" title="Click for AI deep-dive: ${col}">
+        <div class="col-name-cell" data-col="${escapeHtml(col)}" title="Click for AI deep-dive: ${escapeHtml(col)}">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;display:inline-block;vertical-align:middle">${col}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;display:inline-block;vertical-align:middle">${escapeHtml(col)}</span>
         </div>
       </td>
-      <td style="white-space:nowrap"><span class="badge ${badgeClass}" style="font-size:0.65rem">${dtypeShort}</span></td>
+      <td style="white-space:nowrap"><span class="badge ${badgeClass}" style="font-size:0.65rem">${escapeHtml(dtypeShort)}</span></td>
       <td style="text-align:right;white-space:nowrap">${(info.n_unique || 0).toLocaleString()}</td>
       <td style="white-space:nowrap">${missingCell}</td>
       <td style="font-size:0.78rem;max-width:200px;overflow:hidden">${numInfo}</td>
@@ -371,7 +383,7 @@ function renderAnomalySection(anomalyData) {
   if (!container) return;
 
   if (anomalyData.error) {
-    container.innerHTML = `<p class="text-muted">${anomalyData.error}</p>`;
+    container.innerHTML = `<p class="text-muted">${escapeHtml(anomalyData.error)}</p>`;
     return;
   }
 
@@ -442,9 +454,19 @@ function startNewSession() {
 function copyShareLink() {
   const input = document.getElementById('share-url-input');
   if (!input || !input.value) return toast('warning', 'No share link yet', 'Run analysis first.');
-  navigator.clipboard.writeText(input.value).then(() => {
-    toast('success', 'Link copied!', 'Share it with your team.');
-  });
+  const copied = () => toast('success', 'Link copied!', 'Share it with your team.');
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(input.value).then(copied).catch(() => toast('error', 'Copy failed', 'Select and copy the link manually.'));
+    return;
+  }
+  input.focus();
+  input.select();
+  try {
+    if (document.execCommand('copy')) copied();
+    else throw new Error('copy unsupported');
+  } catch {
+    toast('error', 'Copy failed', 'Select and copy the link manually.');
+  }
 }
 
 // ─── PDF Download — Inline-styled clone (reliable on dark-theme apps) ────────
@@ -486,7 +508,7 @@ async function downloadPDF() {
 
   try {
     // Server-side PDF generation — professional multi-page branded report
-    const res = await fetch(`/export/pdf/${currentJobId}`);
+    const res = await (window.AuthModule ? AuthModule.authenticatedFetch(`/export/pdf/${currentJobId}`) : fetch(`/export/pdf/${currentJobId}`));
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: 'PDF generation failed' }));
       throw new Error(err.error || `HTTP ${res.status}`);

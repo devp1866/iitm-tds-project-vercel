@@ -22,6 +22,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # ─── App source ─────────────────────────────────────────────────────────────
 COPY . .
+RUN chmod +x docker-entrypoint.sh
 
 # Upload temp directory
 RUN mkdir -p /tmp
@@ -29,5 +30,6 @@ RUN mkdir -p /tmp
 # ─── Server ─────────────────────────────────────────────────────────────────
 EXPOSE 8000
 
-# 2 workers, 300s timeout for ML + LLM tasks, preload reduces per-request cold start
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "300", "--preload", "app:app"]
+# One worker avoids duplicating Polars/Pandas/LangChain memory on the small
+# free instance; request threads and the job queue still keep the UI responsive.
+CMD ["./docker-entrypoint.sh"]

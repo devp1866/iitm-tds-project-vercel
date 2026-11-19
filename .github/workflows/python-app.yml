@@ -28,6 +28,6 @@ jobs:
       env:
         SECRET_KEY: test_secret_key
         MAX_FILE_SIZE_MB: 50
-        AIPROXY_TOKEN: dummy_token
+        GOOGLE_API_KEY: dummy_token
       run: |
         pytest tests/ --cov=services --cov=jobs --cov=app --cov-report=xml

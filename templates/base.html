@@ -4,18 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}Autolysis — AI-Powered Data Analysis{% endblock %}</title>
-  <meta name="description" content="{% block description %}Autolysis: Upload any CSV, Excel or JSON file and get instant AI insights, interactive Plotly charts, ML anomaly detection, and shareable reports — no code required.{% endblock %}">
+  <meta name="description" content="{% block description %}Autolysis: Upload a CSV file and get instant AI insights, interactive Plotly charts, ML anomaly detection, and shareable reports — no code required.{% endblock %}">
   <meta name="keywords" content="data analysis, AI analysis, automated EDA, CSV analysis, machine learning, data visualization, Plotly charts, anomaly detection">
   <meta name="author" content="Devkumar Patel">
   <meta name="robots" content="index, follow">
-  <link rel="canonical" href="https://iitm-tds-project-vercel.vercel.app{% block canonical_path %}/{% endblock %}">
+  <link rel="canonical" href="{{ site_url }}{% block canonical_path %}/{% endblock %}">
 
   <!-- Open Graph / Facebook -->
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://iitm-tds-project-vercel.vercel.app{% block og_path %}/{% endblock %}">
+  <meta property="og:url" content="{{ site_url }}{% block og_path %}/{% endblock %}">
   <meta property="og:title" content="{% block og_title %}Autolysis — AI-Powered Data Analysis{% endblock %}">
   <meta property="og:description" content="{% block og_description %}Upload any dataset and get instant AI insights, interactive charts, and professional reports in seconds.{% endblock %}">
-  <meta property="og:image" content="https://iitm-tds-project-vercel.vercel.app/static/og-image.png">
+  <meta property="og:image" content="{{ site_url }}/static/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:site_name" content="Autolysis">
@@ -35,6 +35,14 @@
   <meta name="theme-color" content="#0a1520">
   <meta name="msapplication-TileColor" content="#0a1520">
 
+  <script>
+    window.AUTOLYSIS_CONFIG = {
+      firebase: {{ firebase_web_config|tojson }},
+      requireAuth: {{ require_auth|tojson }},
+      requireVerifiedEmail: {{ (config_require_verified_email|default(true))|tojson }}
+    };
+  </script>
+
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -45,6 +53,7 @@
   <!-- External Libraries (deferred so they don't block paint) -->
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.2/marked.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" defer></script>
 
   <!-- JSON-LD Structured Data -->
@@ -54,7 +63,7 @@
     "@type": "WebApplication",
     "name": "Autolysis",
     "url": "https://iitm-tds-project-vercel.vercel.app",
-    "description": "AI-powered automated data analysis platform. Upload CSV, Excel or JSON files and get instant insights, charts, and reports.",
+    "description": "AI-powered automated data analysis platform. Upload a CSV file and get instant insights, charts, and reports.",
     "applicationCategory": "DataApplication",
     "operatingSystem": "Any",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -90,6 +99,10 @@
       <a href="/" class="nav-link {% if request.path == '/' %}active{% endif %}">Home</a>
       <a href="/about" class="nav-link {% if request.path == '/about' %}active{% endif %}">About</a>
       {% block nav_extra %}{% endblock %}
+      <div id="auth-controls" class="auth-controls">
+        <button id="auth-open-btn" class="btn btn-ghost btn-sm" type="button">Sign in</button>
+        <button id="auth-user-btn" class="btn btn-ghost btn-sm hidden" type="button"></button>
+      </div>
       <button id="new-session-btn" onclick="startNewSession()" class="btn btn-ghost btn-sm" style="display:none" aria-label="Start new analysis session">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.41"/></svg>
         New Session
@@ -98,15 +111,40 @@
   </div>
 </nav>
 
+<div id="auth-modal-overlay" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+  <div class="modal auth-modal">
+    <div class="modal-header">
+      <h2 class="modal-title" id="auth-modal-title">Sign in to Autolysis</h2>
+      <button id="auth-close-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Close sign in dialog">×</button>
+    </div>
+    <div class="modal-body">
+      <p id="auth-form-message" class="text-muted text-sm mb-md" role="status"></p>
+      <form id="auth-form" class="auth-form">
+        <label class="form-label" for="auth-email">Email</label>
+        <input id="auth-email" class="form-input" type="email" autocomplete="email" required>
+        <label class="form-label" for="auth-password">Password</label>
+        <input id="auth-password" class="form-input" type="password" minlength="8" autocomplete="current-password" required>
+        <button id="auth-submit-btn" class="btn btn-primary w-full" type="submit">Sign in</button>
+      </form>
+      <button id="auth-mode-btn" class="btn btn-ghost w-full" type="button">Create an account</button>
+      <button id="auth-reset-btn" class="btn btn-ghost w-full" type="button">Forgot password?</button>
+    </div>
+  </div>
+</div>
+
 <!-- Page Content -->
 {% block content %}{% endblock %}
 
 <!-- Footer -->
 <footer class="footer">
-  <p>© 2025 Autolysis — Built by <a href="https://devkumarpatel.vercel.app/" target="_blank" rel="noopener noreferrer">Devkumar Patel</a></p>
+  <p>© 2025 Autolysis — Built by <a href="https://devkumarpatel.vercel.app/" target="_blank" rel="noopener noreferrer">Devkumar Patel</a> &nbsp;·&nbsp; <a href="/privacy">Privacy & Terms</a></p>
 </footer>
 
 <!-- Scripts (order matters: charts → chat → app) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="{{ url_for('static', filename='js/sanitize.js') }}"></script>
+<script src="{{ url_for('static', filename='js/auth.js') }}"></script>
 <script src="{{ url_for('static', filename='js/charts.js') }}"></script>
 <script src="{{ url_for('static', filename='js/chat.js') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>

@@ -156,11 +156,11 @@
 
     card.innerHTML = `
       <div class="chart-card-header">
-        <div style="flex:1;min-width:0;">
-          <div class="chart-card-title">${chart.title || `Chart ${idx + 1}`}</div>
-          <div class="chart-card-type">${typeLabel}</div>
-        </div>
-        <button class="chart-expand-btn" data-idx="${idx}" title="Expand chart" aria-label="Expand ${chart.title}">
+         <div style="flex:1;min-width:0;">
+           <div class="chart-card-title">${escapeHtml(chart.title || `Chart ${idx + 1}`)}</div>
+           <div class="chart-card-type">${escapeHtml(typeLabel)}</div>
+         </div>
+         <button class="chart-expand-btn" data-idx="${idx}" title="Expand chart" aria-label="Expand ${escapeHtml(chart.title || `Chart ${idx + 1}`)}">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>
             <line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
@@ -206,7 +206,11 @@
     if (!overlay) return;
 
     _colModalBusy = true;
-    titleEl.innerHTML = `Column: <span class="gradient-text">${colName}</span>`;
+    titleEl.textContent = 'Column: ';
+    const titleName = document.createElement('span');
+    titleName.className = 'gradient-text';
+    titleName.textContent = colName;
+    titleEl.appendChild(titleName);
     insightEl.innerHTML = `
       <div style="display:flex;gap:5px;align-items:center;padding:10px;">
         <div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div>
@@ -216,19 +220,24 @@
     overlay.classList.add('open');
 
     try {
-      const res = await fetch('/column-analyze', {
+      const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/column-analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ job_id: jobId, column: colName }),
-      });
+      }) : fetch('/column-analyze', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job_id: jobId, column: colName }),
+      }));
       const data = await res.json();
 
       if (data.insight) {
         insightEl.className = 'markdown-body';
-        try { insightEl.innerHTML = marked.parse(data.insight); } catch { insightEl.textContent = data.insight; }
+        insightEl.innerHTML = window.safeMarkdown
+          ? safeMarkdown(data.insight)
+          : escapeHtml(data.insight).replace(/\n/g, '<br>');
       } else {
         insightEl.className = '';
-        insightEl.innerHTML = `<p class="text-muted">${data.error || 'No insight available.'}</p>`;
+        insightEl.innerHTML = `<p class="text-muted">${escapeHtml(data.error || 'No insight available.')}</p>`;
       }
     } catch {
       insightEl.className = '';
@@ -247,8 +256,8 @@
         const id = `col-chart-${i}-${Date.now()}`;
         const wrap = document.createElement('div');
         wrap.style.cssText = 'margin-top:12px; border:1px solid var(--clr-border); border-radius:var(--radius-md); overflow:hidden;';
-        wrap.innerHTML = `
-          <div style="padding:10px 16px;border-bottom:1px solid var(--clr-border);font-size:0.82rem;font-weight:600;color:var(--clr-text)">${chart.title}</div>
+         wrap.innerHTML = `
+           <div style="padding:10px 16px;border-bottom:1px solid var(--clr-border);font-size:0.82rem;font-weight:600;color:var(--clr-text)">${escapeHtml(chart.title || 'Related chart')}</div>
           <div id="${id}" style="height:260px"></div>
         `;
         chartsEl.appendChild(wrap);
