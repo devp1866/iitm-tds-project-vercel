@@ -42,6 +42,7 @@
     boxplot: '📦 Box Plot',
     anomaly_scatter: '⚠️ Anomaly',
     cluster_scatter: '🔵 Clusters',
+    missing_heatmap: '🕳️ Missing Data',
     pie: '🥧 Pie',
     corr_bar: '🔗 Correlation',
   };
@@ -167,7 +168,7 @@
           </svg>
         </button>
       </div>
-      <div class="chart-container" id="${id}"></div>
+      <div class="chart-container" id="${id}" role="img" aria-label="${escapeHtml(chart.title || `Chart ${idx + 1}`)}"></div>
     `;
 
     // Expand button

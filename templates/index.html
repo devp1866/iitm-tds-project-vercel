@@ -39,7 +39,7 @@
 
       <!-- Upload Zone -->
       <div id="upload-zone" class="upload-zone" role="button" aria-label="Upload dataset file" tabindex="0">
-        <input type="file" id="file-input" class="hidden" accept=".csv">
+        <input type="file" id="file-input" class="hidden" accept=".csv,.tsv,.json,.parquet">
 
         <div class="upload-icon" id="upload-icon">
           <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--clr-sky)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -68,6 +68,9 @@
 
         <div class="file-badges">
           <span class="badge badge-sky">CSV</span>
+          <span class="badge badge-mint">TSV</span>
+          <span class="badge badge-peach">JSON</span>
+          <span class="badge badge-sky">Parquet</span>
           <span class="badge badge-slate">Max 50MB</span>
         </div>
       </div>
@@ -84,6 +87,15 @@
             <span class="toggle-desc">Drops near-empty columns, fills missing values with median, parses dates</span>
           </div>
         </label>
+      </div>
+
+      <!-- Guided First-Use Sample Dataset -->
+      <div style="margin-top:14px; display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap;">
+        <span style="font-size:0.82rem; color:var(--clr-text-muted);">No file handy?</span>
+        <button type="button" id="try-sample-btn" class="btn btn-secondary btn-sm" onclick="loadSampleDataset()">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          Try Sample Dataset (SaaS Orders)
+        </button>
       </div>
 
       <!-- Feature pills -->
@@ -191,12 +203,19 @@
             <input class="share-url" id="share-url-input" readonly placeholder="Share link loading..." aria-label="Share URL">
             <button class="btn btn-secondary btn-sm" onclick="copyShareLink()" aria-label="Copy share link">Copy</button>
           </div>
+          <button class="btn btn-secondary btn-sm hidden" id="download-cleaned-btn" onclick="downloadCleanedCSV()" aria-label="Download cleaned CSV">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Cleaned CSV
+          </button>
           <button class="btn btn-primary btn-sm" id="download-pdf-btn" onclick="downloadPDF()" aria-label="Download PDF report">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             Download PDF
           </button>
         </div>
       </div>
+
+      <!-- Cleaning Summary Banner (shown only when auto-clean ran) -->
+      <div id="cleaning-summary-banner" class="card hidden" style="margin-bottom:18px; padding:14px 18px; border-color:rgba(186,255,245,0.28);" role="region" aria-label="Data cleaning summary"></div>
 
       <!-- Tab bar -->
       <div class="tab-bar mb-lg" role="tablist" aria-label="Report sections">

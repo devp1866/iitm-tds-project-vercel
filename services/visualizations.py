@@ -39,7 +39,8 @@ _BASE_LAYOUT = dict(
     yaxis=dict(gridcolor=PALETTE["grid"], zerolinecolor=PALETTE["grid"]),
 )
 
-COLOR_SEQ = [PALETTE["sky"], PALETTE["mint"], PALETTE["peach"], "#a8d8ea", "#b8e4bc", "#ffc6a5"]
+# Color-blind friendly sequence (Okabe-Ito high-contrast palette for dark mode)
+COLOR_SEQ = ["#56B4E9", "#009E73", "#E69F00", "#CC79A7", "#F0E442", "#0072B2"]
 
 
 def _ensure_pandas(df) -> pd.DataFrame:
@@ -228,7 +229,11 @@ def _category_bar_chart(df: pd.DataFrame, col: str) -> dict:
 
 def _scatter_chart(df: pd.DataFrame, col_x: str, col_y: str) -> dict:
     try:
-        plot_df = df[[col_x, col_y]].dropna().sample(min(2000, len(df)), random_state=42)
+        plot_df = df[[col_x, col_y]].dropna()
+        if plot_df.empty:
+            return None
+        if len(plot_df) > 2000:
+            plot_df = plot_df.sample(2000, random_state=42)
         fig = go.Figure(go.Scatter(
             x=plot_df[col_x],
             y=plot_df[col_y],
@@ -325,13 +330,17 @@ def _cluster_scatter(df: pd.DataFrame, cols: list) -> dict:
         from sklearn.preprocessing import StandardScaler
 
         col_x, col_y = cols[0], cols[1]
-        plot_df = df[[col_x, col_y]].dropna().sample(min(2000, len(df)), random_state=42)
+        plot_df = df[[col_x, col_y]].dropna()
+        if len(plot_df) < 4:
+            return None
+        if len(plot_df) > 2000:
+            plot_df = plot_df.sample(2000, random_state=42)
         X = StandardScaler().fit_transform(plot_df)
         k = min(4, max(2, len(plot_df) // 50))
         labels = KMeans(n_clusters=k, random_state=42, n_init=10).fit_predict(X)
 
         fig = go.Figure()
-        cluster_colors = [PALETTE["sky"], PALETTE["mint"], PALETTE["peach"], "#a8d8ea"]
+        cluster_colors = COLOR_SEQ[:4]
         for i in range(k):
             mask = labels == i
             fig.add_trace(go.Scatter(

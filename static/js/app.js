@@ -148,13 +148,59 @@ function _previewFile(file) {
 }
 
 // ─── Schema Preview Modal ──────────────────────────────────────────────────────
-function _showSchemaPreview(file) {
-  if (typeof Papa === 'undefined') {
-    // PapaParse not yet loaded — fall through to direct submit
-    handleFile(file);
-    return;
-  }
+function _renderPreviewTable(body, fields, rowsData, labelNote = '') {
+  const escapeFn = window.escapeHtml || (v => String(v ?? ''));
+  const totalRows = rowsData.length;
+  const typeInfo = fields.map(col => {
+    const vals = rowsData.map(r => r[col]).filter(v => v !== '' && v !== null && v !== undefined);
+    const missing = totalRows - vals.length;
+    const missingPct = totalRows ? Math.round(missing / totalRows * 100) : 0;
+    const isNum = vals.length > 0 && vals.every(v => typeof v === 'number' || !isNaN(Number(v)));
+    const isDate = !isNum && vals.length > 0 && vals.slice(0, 5).every(v => !isNaN(Date.parse(v)));
+    const type = isNum ? 'number' : isDate ? 'date' : 'text';
+    const sample = vals.length ? String(vals[0]).slice(0, 40) : '—';
+    return { col, type, sample, missing, missingPct };
+  });
 
+  const typeIcon = t => ({ number: '🔢', date: '📅', text: '📝' }[t] || '📝');
+  const typeColor = t => ({ number: 'var(--clr-sky)', date: 'var(--clr-mint)', text: 'var(--clr-text-muted)' }[t] || 'var(--clr-text-muted)');
+
+  const rows = typeInfo.map(({ col, type, sample, missing, missingPct }) => {
+    const safeCol = escapeFn(col);
+    const safeSample = escapeFn(sample);
+    return `
+    <tr>
+      <td style="font-family:monospace;font-size:0.82rem;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeCol}">${safeCol}</td>
+      <td style="color:${typeColor(type)};font-size:0.8rem;white-space:nowrap;">${typeIcon(type)} ${type}</td>
+      <td style="font-size:0.8rem;color:var(--clr-text-muted);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeSample}">${safeSample}</td>
+      <td style="font-size:0.8rem;text-align:center;color:${missingPct > 30 ? 'var(--clr-peach)' : 'var(--clr-text-muted)'};">${missing > 0 ? missingPct + '%' : '—'}</td>
+    </tr>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div style="padding:12px 20px 0;">
+      <p style="font-size:0.82rem;color:var(--clr-text-muted);margin:0 0 10px;">
+        Previewing first <strong>${totalRows}</strong> rows · <strong>${fields.length}</strong> columns
+        ${labelNote ? `· ${escapeFn(labelNote)}` : '(full dataset sent for analysis)'}
+      </p>
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:0.82rem;">
+          <thead>
+            <tr style="border-bottom:1px solid var(--clr-border);">
+              <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Column</th>
+              <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Type</th>
+              <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Sample</th>
+              <th style="text-align:center;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Missing</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function _showSchemaPreview(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
   const overlay = document.getElementById('schema-preview-overlay');
   const body = document.getElementById('schema-preview-body');
   const fileInfo = document.getElementById('schema-file-info');
@@ -162,12 +208,53 @@ function _showSchemaPreview(file) {
 
   if (fileInfo) {
     const mb = (file.size / 1024 / 1024).toFixed(2);
-    fileInfo.textContent = `${file.name} · ${mb >= 1 ? mb + ' MB' : Math.round(file.size / 1024) + ' KB'}`;
+    fileInfo.textContent = `${file.name} · ${mb >= 1 ? mb + ' MB' : Math.round(file.size / 1024) + ' KB'} · ${ext.toUpperCase()}`;
   }
   body.innerHTML = '<p style="color:var(--clr-text-muted);padding:16px;">Parsing dataset…</p>';
   overlay.classList.remove('hidden');
   overlay.classList.add('open');
   overlay.setAttribute('aria-hidden', 'false');
+
+  if (ext === 'parquet') {
+    body.innerHTML = `
+      <div style="padding:18px 20px;">
+        <p style="font-size:0.88rem;color:var(--clr-text);margin:0 0 8px;">Apache Parquet binary dataset ready.</p>
+        <p style="font-size:0.82rem;color:var(--clr-text-muted);margin:0;">Schema, column types, and statistics will be extracted server-side by Polars upon starting analysis.</p>
+      </div>`;
+    return;
+  }
+
+  if (ext === 'json') {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = String(reader.result || '').trim();
+        let parsed = null;
+        if (text.startsWith('[')) {
+          parsed = JSON.parse(text);
+        } else {
+          parsed = text.split(/\r?\n/).filter(Boolean).slice(0, 100).map(l => JSON.parse(l));
+        }
+        const rows = Array.isArray(parsed) ? parsed.slice(0, 100) : [];
+        const fields = rows.length ? Object.keys(rows[0]) : [];
+        if (!fields.length) {
+          body.innerHTML = '<p style="color:var(--clr-error);padding:16px;">Could not find records in JSON array or NDJSON lines.</p>';
+          return;
+        }
+        _renderPreviewTable(body, fields, rows);
+      } catch (err) {
+        const escapeFn = window.escapeHtml || (v => String(v ?? ''));
+        body.innerHTML = `<p style="color:var(--clr-error);padding:16px;">JSON preview error: ${escapeFn(err.message)}</p>`;
+      }
+    };
+    reader.readAsText(file.slice(0, 512 * 1024));
+    return;
+  }
+
+  if (typeof Papa === 'undefined') {
+    handleFile(file);
+    return;
+  }
 
   Papa.parse(file, {
     header: true,
@@ -175,60 +262,11 @@ function _showSchemaPreview(file) {
     skipEmptyLines: true,
     complete(results) {
       if (!results.data || !results.data.length) {
-        body.innerHTML = '<p style="color:var(--clr-error);padding:16px;">Could not parse CSV. Check the file format.</p>';
+        body.innerHTML = '<p style="color:var(--clr-error);padding:16px;">Could not parse delimited file. Check the file format.</p>';
         return;
       }
       const fields = results.meta.fields || [];
-      const totalRows = results.data.length;
-
-      // Infer types from sampled data
-      const typeInfo = fields.map(col => {
-        const vals = results.data.map(r => r[col]).filter(v => v !== '' && v !== null && v !== undefined);
-        const missing = totalRows - vals.length;
-        const missingPct = totalRows ? Math.round(missing / totalRows * 100) : 0;
-        const isNum = vals.length > 0 && vals.every(v => !isNaN(Number(v)));
-        const isDate = !isNum && vals.length > 0 && vals.slice(0, 5).every(v => !isNaN(Date.parse(v)));
-        const type = isNum ? 'number' : isDate ? 'date' : 'text';
-        const sample = vals.length ? String(vals[0]).slice(0, 40) : '—';
-        return { col, type, sample, missing, missingPct };
-      });
-
-      const typeIcon = t => ({ number: '🔢', date: '📅', text: '📝' }[t] || '📝');
-      const typeColor = t => ({ number: 'var(--clr-sky)', date: 'var(--clr-mint)', text: 'var(--clr-text-muted)' }[t] || 'var(--clr-text-muted)');
-
-      const escapeFn = window.escapeHtml || (v => String(v ?? ''));
-      const rows = typeInfo.map(({ col, type, sample, missing, missingPct }) => {
-        const safeCol = escapeFn(col);
-        const safeSample = escapeFn(sample);
-        return `
-        <tr>
-          <td style="font-family:monospace;font-size:0.82rem;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeCol}">${safeCol}</td>
-          <td style="color:${typeColor(type)};font-size:0.8rem;white-space:nowrap;">${typeIcon(type)} ${type}</td>
-          <td style="font-size:0.8rem;color:var(--clr-text-muted);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeSample}">${safeSample}</td>
-          <td style="font-size:0.8rem;text-align:center;color:${missingPct > 30 ? 'var(--clr-peach)' : 'var(--clr-text-muted)'};">${missing > 0 ? missingPct + '%' : '—'}</td>
-        </tr>`;
-      }).join('');
-
-      body.innerHTML = `
-        <div style="padding:12px 20px 0;">
-          <p style="font-size:0.82rem;color:var(--clr-text-muted);margin:0 0 10px;">
-            Previewing first <strong>${totalRows}</strong> rows · <strong>${fields.length}</strong> columns
-            (full dataset sent for analysis)
-          </p>
-          <div style="overflow-x:auto;">
-            <table style="width:100%;border-collapse:collapse;font-size:0.82rem;">
-              <thead>
-                <tr style="border-bottom:1px solid var(--clr-border);">
-                  <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Column</th>
-                  <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Type</th>
-                  <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Sample</th>
-                  <th style="text-align:center;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Missing</th>
-                </tr>
-              </thead>
-              <tbody>${rows}</tbody>
-            </table>
-          </div>
-        </div>`;
+      _renderPreviewTable(body, fields, results.data);
     },
     error(err) {
       const escapeFn = window.escapeHtml || (v => String(v ?? ''));
@@ -269,8 +307,41 @@ function _clearPreview() {
   if (icon) icon.style.opacity = '';
 }
 
-const ALLOWED_EXTS = ['csv'];
+const ALLOWED_EXTS = ['csv', 'tsv', 'json', 'parquet'];
 const MAX_SIZE_MB = 50;
+
+function loadSampleDataset() {
+  const sampleCsv = [
+    'order_date,region,plan_tier,seats,mrr_usd,churn_risk,support_tickets',
+    '2026-01-05,North America,Pro,12,480,0.12,1',
+    '2026-01-08,Europe,Starter,3,87,0.34,2',
+    '2026-01-12,Asia Pacific,Enterprise,45,2250,0.08,0',
+    '2026-01-15,North America,Pro,18,720,0.15,1',
+    '2026-01-19,Latin America,Starter,4,116,0.41,3',
+    '2026-01-22,Europe,Enterprise,60,3000,0.06,1',
+    '2026-01-26,North America,Pro,15,,0.18,2',
+    '2026-02-02,Asia Pacific,Pro,22,880,0.11,1',
+    '2026-02-05,Europe,Starter,2,58,0.52,4',
+    '2026-02-09,North America,Enterprise,85,4250,0.04,0',
+    '2026-02-14,Middle East,Pro,14,560,0.20,2',
+    '2026-02-18,Europe,Pro,19,760,0.14,1',
+    '2026-02-21,North America,Starter,5,145,0.29,2',
+    '2026-02-25,Asia Pacific,Enterprise,50,2500,0.07,1',
+    '2026-03-01,Latin America,Pro,11,440,,3',
+    '2026-03-05,North America,Enterprise,240,18500,0.79,14',
+    '2026-03-09,Europe,Pro,16,640,0.13,1',
+    '2026-03-14,Asia Pacific,Starter,3,87,0.38,2',
+    '2026-03-18,North America,Pro,21,840,0.10,0',
+    '2026-03-22,Europe,Enterprise,55,2750,0.05,1',
+    '2026-03-27,Middle East,Starter,4,116,0.31,2',
+    '2026-04-02,North America,Pro,17,680,0.16,1',
+    '2026-04-06,Asia Pacific,Pro,25,1000,0.09,1',
+    '2026-04-10,Europe,Starter,2,58,0.47,3',
+    '2026-04-15,North America,Enterprise,70,3500,0.05,0',
+  ].join('\n');
+  const file = new File([sampleCsv], 'sample_saas_orders.csv', { type: 'text/csv' });
+  _previewFile(file);
+}
 
 async function handleFile(file) {
   const enableCleaning = document.getElementById('clean-toggle')?.checked || false;
@@ -303,8 +374,10 @@ async function handleFile(file) {
 }
 
 // ─── Job Polling ──────────────────────────────────────────────────────────────
+let _pollFailures = 0;
 function startPolling(jobId) {
   clearInterval(pollInterval);
+  _pollFailures = 0;
   pollInterval = setInterval(() => pollStatus(jobId), 1800);
 }
 
@@ -316,7 +389,12 @@ const STAGES = [
 async function pollStatus(jobId) {
   try {
     const res = await (window.AuthModule ? AuthModule.authenticatedFetch(`/status/${jobId}`) : fetch(`/status/${jobId}`));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const job = await res.json();
+    if (_pollFailures >= 3) {
+      toast('info', 'Connection restored', 'Resuming progress updates.');
+    }
+    _pollFailures = 0;
     updateProgress(job.progress || 0, job.progress_label || '');
     if (job.status === 'done') {
       clearInterval(pollInterval);
@@ -330,7 +408,16 @@ async function pollStatus(jobId) {
       toast('info', 'Analysis cancelled');
       setSection('hero');
     }
-  } catch { /* network hiccup — keep polling */ }
+  } catch {
+    _pollFailures += 1;
+    if (_pollFailures === 3) {
+      toast('warning', 'Connection unstable', 'Retrying status checks automatically…');
+    } else if (_pollFailures >= 15) {
+      clearInterval(pollInterval);
+      toast('error', 'Lost connection', 'Could not reach server. Please check your network and retry.');
+      setSection('hero');
+    }
+  }
 }
 
 // ─── Cancel Current Job ───────────────────────────────────────────────────────
@@ -447,6 +534,37 @@ function showResults(data) {
   }
   const shareBar = document.querySelector('.share-bar');
   if (shareBar) shareBar.classList.toggle('hidden', !data.share_token);
+
+  // Cleaning summary banner & direct CSV export button
+  const cleanBanner = document.getElementById('cleaning-summary-banner');
+  const cleanBtn = document.getElementById('download-cleaned-btn');
+  if (cleanBanner) {
+    const cr = data.cleaning_report;
+    if (cr && (cr.actions?.length || cr.rows_before !== undefined)) {
+      const escapeFn = window.escapeHtml || (v => String(v ?? ''));
+      const actionsHtml = (cr.actions || []).length
+        ? `<ul style="margin:6px 0 0 18px;font-size:0.8rem;color:var(--clr-text-muted);">${cr.actions.map(a => `<li>${escapeFn(a)}</li>`).join('')}</ul>`
+        : '<p style="margin:4px 0 0;font-size:0.8rem;color:var(--clr-text-muted);">No missing values, near-empty columns, or duplicate rows required changes.</p>';
+      cleanBanner.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div>
+            <strong style="color:var(--clr-mint);font-size:0.88rem;">✨ Auto-Cleaning Summary</strong>
+            <span style="margin-left:10px;font-size:0.8rem;color:var(--clr-text-muted);">
+              Rows: ${(cr.rows_before ?? '?').toLocaleString()} → ${(cr.rows_after ?? '?').toLocaleString()}
+              · Cols: ${cr.cols_before ?? '?'} → ${cr.cols_after ?? '?'}
+            </span>
+          </div>
+        </div>
+        ${actionsHtml}`;
+      cleanBanner.classList.remove('hidden');
+    } else {
+      cleanBanner.classList.add('hidden');
+      cleanBanner.innerHTML = '';
+    }
+  }
+  if (cleanBtn) {
+    cleanBtn.classList.toggle('hidden', !data.has_cleaned_csv);
+  }
 
   // Markdown report
   const reportEl = document.getElementById('tab-report-content');
@@ -701,6 +819,38 @@ async function downloadPDF() {
 }
 
 
+async function downloadCleanedCSV() {
+  if (!currentJobId) {
+    return toast('warning', 'No dataset yet', 'Run analysis with Auto-clean enabled first.');
+  }
+  const btn = document.getElementById('download-cleaned-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await (window.AuthModule
+      ? AuthModule.authenticatedFetch(`/export/cleaned/${currentJobId}`)
+      : fetch(`/export/cleaned/${currentJobId}`));
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: 'Cleaned CSV unavailable' }));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const filename = (currentResults?.filename || 'dataset').replace(/\.[^/.]+$/, '');
+    a.href = url;
+    a.download = `${filename}_cleaned.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('success', 'Cleaned CSV downloaded!');
+  } catch (err) {
+    toast('error', 'Export failed', err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function fmt(val) {
   // Guard: null, undefined, and JavaScript NaN all display as dash
@@ -716,6 +866,8 @@ function fmt(val) {
 window.startNewSession = startNewSession;
 window.copyShareLink = copyShareLink;
 window.downloadPDF = downloadPDF;
+window.downloadCleanedCSV = downloadCleanedCSV;
+window.loadSampleDataset = loadSampleDataset;
 window.switchTab = switchTab;
 window.cancelCurrentJob = cancelCurrentJob;
 window.dismissSchemaPreview = dismissSchemaPreview;

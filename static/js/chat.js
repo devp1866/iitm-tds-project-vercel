@@ -304,12 +304,48 @@
               <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
             </svg>
           </button>
+          <button class="msg-action-btn msg-regen-btn" title="Regenerate response" aria-label="Regenerate response">↻</button>
+          <button class="msg-action-btn msg-fb-btn" data-vote="up" title="Useful" aria-label="Mark useful">👍</button>
+          <button class="msg-action-btn msg-fb-btn" data-vote="down" title="Not useful" aria-label="Mark not useful">👎</button>
         </div>
       </div>`;
-    const copyBtn = row.querySelector('.msg-copy-btn');
-    if (copyBtn) copyBtn.addEventListener('click', () => _copyText(copyBtn, text));
+    _wireAssistantActions(row, text);
     container.appendChild(row);
     _scrollToBottom(container);
+  }
+
+  function _wireAssistantActions(containerEl, text) {
+    const copyBtn = containerEl.querySelector('.msg-copy-btn');
+    if (copyBtn) copyBtn.addEventListener('click', () => _copyText(copyBtn, text));
+    const regenBtn = containerEl.querySelector('.msg-regen-btn');
+    if (regenBtn) regenBtn.addEventListener('click', () => regenerateLast());
+    containerEl.querySelectorAll('.msg-fb-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        containerEl.querySelectorAll('.msg-fb-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        _showToast(btn.dataset.vote === 'up' ? 'Thanks for the feedback!' : 'Feedback noted — try Regenerate or Agent mode.', 'info');
+      });
+    });
+  }
+
+  function regenerateLast() {
+    if (_isLoading || !_jobId || _messages.length === 0) return;
+    // Drop trailing assistant reply so we resend the last user prompt
+    if (_messages[_messages.length - 1].role === 'assistant') {
+      _messages.pop();
+    }
+    const lastUser = [..._messages].reverse().find(m => m.role === 'user');
+    if (!lastUser) return;
+    // Remove last user+assistant entries and re-submit cleanly
+    while (_messages.length && _messages[_messages.length - 1].role !== 'user') {
+      _messages.pop();
+    }
+    if (_messages.length && _messages[_messages.length - 1].role === 'user') {
+      _messages.pop();
+    }
+    _saveHistory();
+    _renderAll();
+    sendMessage(lastUser.content);
   }
 
   function _createStreamingRow(ts) {
@@ -351,10 +387,12 @@
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
           </svg>
-        </button>`;
+        </button>
+        <button class="msg-action-btn msg-regen-btn" title="Regenerate response" aria-label="Regenerate response">↻</button>
+        <button class="msg-action-btn msg-fb-btn" data-vote="up" title="Useful" aria-label="Mark useful">👍</button>
+        <button class="msg-action-btn msg-fb-btn" data-vote="down" title="Not useful" aria-label="Mark not useful">👎</button>`;
       meta.style.opacity = '';
-      const copyBtn = meta.querySelector('.msg-copy-btn');
-      if (copyBtn) copyBtn.addEventListener('click', () => _copyText(copyBtn, fullText));
+      _wireAssistantActions(meta, fullText);
     }
   }
 

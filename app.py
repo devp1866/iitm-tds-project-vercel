@@ -12,7 +12,6 @@ import time
 import secrets
 import structlog
 from flask import Flask, render_template, request, jsonify, abort, send_from_directory, Response, stream_with_context, g, session
-from werkzeug.utils import secure_filename
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from dotenv import load_dotenv
@@ -25,7 +24,7 @@ from models.db import get_job, get_report_by_job, get_report_by_token, cancel_jo
 from services.llm import chat_with_data, chat_with_data_stream, analyze_column
 from services.email_service import send_contact_email
 from services.visualizations import generate_column_charts
-from services.analysis import read_dataset, get_column_info, json_serializer
+from services.analysis import read_dataset, get_column_info, json_serializer, sanitize_csv_frame
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required
 
@@ -127,9 +126,11 @@ limiter = Limiter(
     app=app,
     default_limits=["200 per day", "60 per hour"],
     storage_uri=_redis_uri if _redis_uri else "memory://",
+    in_memory_fallback_enabled=True,
+    swallow_errors=True,
 )
 
-ALLOWED_EXTENSIONS = {"csv"}
+ALLOWED_EXTENSIONS = {"csv", "tsv", "json", "parquet"}
 MAX_CHAT_MESSAGES = 20
 MAX_CHAT_MESSAGE_CHARS = 4_000
 
@@ -140,6 +141,18 @@ def _allowed_file(filename: str) -> bool:
 
 def _get_ext(filename: str) -> str:
     return filename.rsplit(".", 1)[1].lower() if "." in filename else ""
+
+
+def _sanitize_display_filename(raw_filename: str, ext: str) -> str:
+    """Preserve Unicode filenames safely for UI/reports while stripping path chars."""
+    base = os.path.basename(raw_filename.replace("\\", "/")).strip()
+    # Remove control characters and path/shell unsafe characters
+    clean = re.sub(r"[\x00-\x1f\x7f<>:\"/\\|?*]+", "_", base).strip(". ")
+    if not clean or clean.lower() == ext:
+        return f"dataset.{ext}"
+    if not clean.lower().endswith(f".{ext}"):
+        return f"{clean}.{ext}"
+    return clean[:180]
 
 
 def _validate_messages(messages) -> list[dict] | None:
@@ -240,16 +253,16 @@ def submit():
             "error": f"Unsupported file type. Allowed: {', '.join(ALLOWED_EXTENSIONS)}"
         }), 400
 
-    filename = secure_filename(file.filename)
-    ext = _get_ext(filename)
+    ext = _get_ext(file.filename)
+    filename = _sanitize_display_filename(file.filename, ext)
     job_id = str(uuid.uuid4())
-    file_path = os.path.join(app.config["UPLOAD_FOLDER"], f"{job_id}_{filename}")
+    file_path = os.path.join(app.config["UPLOAD_FOLDER"], f"{job_id}.{ext}")
 
     try:
         file.save(file_path)
         if os.path.getsize(file_path) == 0:
             os.remove(file_path)
-            return jsonify({"error": "The uploaded CSV is empty."}), 400
+            return jsonify({"error": f"The uploaded {ext.upper()} file is empty."}), 400
     except Exception as e:
         logger.error("file_save_failed", error=str(e))
         if os.path.exists(file_path):
@@ -333,6 +346,14 @@ def get_result(job_id: str):
     except Exception:
         anomaly_data = {}
 
+    try:
+        context = json.loads(report.get("summary_context", "{}"))
+    except Exception:
+        context = {}
+
+    cleaning_report = context.get("cleaning_report") or None
+    has_cleaned_csv = bool(cleaning_report and report.get("df_parquet"))
+
     return jsonify({
         "job_id": job_id,
         "filename": report.get("filename", ""),
@@ -340,6 +361,8 @@ def get_result(job_id: str):
         "charts": charts,
         "column_info": column_info,
         "anomaly_data": anomaly_data,
+        "cleaning_report": cleaning_report,
+        "has_cleaned_csv": has_cleaned_csv,
         "share_token": report.get("share_token", ""),
         "created_at": report.get("created_at", ""),
     })
@@ -631,6 +654,55 @@ def export_pdf(job_id: str):
     except Exception as e:
         logger.error("pdf_export_failed", error=str(e))
         return jsonify({"error": "PDF generation failed. Please try again."}), 500
+
+
+@app.route("/export/cleaned/<job_id>", methods=["GET"])
+@limiter.limit("20 per hour")
+@require_auth
+def export_cleaned_csv(job_id: str):
+    """
+    Download cleaned dataset directly as a formula-sanitized CSV without persistence.
+    Only available while the transient job state is active.
+    """
+    import base64
+    import io
+    import polars as pl
+
+    job = get_job(job_id, g.current_user["uid"])
+    if not job:
+        return jsonify({"error": "Job not found."}), 404
+    if job.get("status") != "done":
+        return jsonify({"error": "Analysis not yet complete."}), 202
+
+    report = get_report_by_job(job_id, g.current_user["uid"])
+    if not report:
+        return jsonify({"error": "Report not found."}), 404
+
+    df_parquet_bytes = report.get("df_parquet")
+    if not df_parquet_bytes:
+        return jsonify({"error": "Cleaned dataset download is not available for this job."}), 404
+
+    if isinstance(df_parquet_bytes, str):
+        try:
+            df_parquet_bytes = base64.b64decode(df_parquet_bytes)
+        except Exception:
+            return jsonify({"error": "Invalid dataset buffer."}), 500
+
+    try:
+        df = pl.read_parquet(io.BytesIO(df_parquet_bytes))
+        csv_bytes = sanitize_csv_frame(df)
+        base_name = report.get("filename", "dataset").rsplit(".", 1)[0]
+        return Response(
+            csv_bytes,
+            mimetype="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{base_name}_cleaned.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
+    except Exception as e:
+        logger.error("cleaned_csv_export_failed", error=str(e))
+        return jsonify({"error": "Failed to export cleaned CSV."}), 500
 
 
 # ─────────────────────────────────────────────────────────────────────────────

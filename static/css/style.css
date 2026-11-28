@@ -919,23 +919,28 @@ a:hover { color: var(--clr-mint); }
   opacity: 0;
   transition: opacity 0.15s ease;
 }
-.msg-row:hover .msg-meta { opacity: 1; }
+.msg-row:hover .msg-meta,
+.msg-row:focus-within .msg-meta { opacity: 1; }
 .msg-time {
   font-size: 0.65rem;
   color: rgba(186,223,255,0.3);
 }
-.msg-copy-btn {
+.msg-copy-btn,
+.msg-action-btn {
   background: transparent;
   border: none;
   cursor: pointer;
-  color: rgba(186,223,255,0.3);
-  padding: 2px;
-  display: flex;
+  color: rgba(186,223,255,0.38);
+  padding: 2px 4px;
+  display: inline-flex;
   align-items: center;
   border-radius: 4px;
-  transition: color 0.15s ease;
+  font-size: 0.72rem;
+  transition: color 0.15s ease, background 0.15s ease;
 }
-.msg-copy-btn:hover { color: #badfff; }
+.msg-copy-btn:hover,
+.msg-action-btn:hover { color: #badfff; background: rgba(186,223,255,0.08); }
+.msg-action-btn.active { color: var(--clr-mint); }
 
 /* Markdown in assistant */
 .msg-bubble.markdown-body { color: rgba(186,223,255,0.85); }

@@ -13,6 +13,8 @@ Architecture:
 """
 
 import os
+import io
+import csv
 import json
 import numpy as np
 import polars as pl
@@ -25,6 +27,7 @@ logger = structlog.get_logger()
 
 MAX_ROWS = 100_000   # Safety limit for very large files
 ML_SAMPLE = 5_000   # Max rows fed to sklearn (speed + memory)
+SUPPORTED_FORMATS = {"csv", "tsv", "json", "parquet"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -33,33 +36,50 @@ ML_SAMPLE = 5_000   # Max rows fed to sklearn (speed + memory)
 
 def read_dataset(file_path: str, file_type: str = None) -> pl.DataFrame:
     """
-    Read a CSV into a Polars DataFrame.
-    Detects encoding, truncates at MAX_ROWS, logs shape.
+    Read a CSV, TSV, JSON/NDJSON, or Parquet file into a Polars DataFrame.
+    Detects encoding & CSV delimiter, normalizes duplicate/BOM column names,
+    truncates at MAX_ROWS, and logs shape.
     """
-    ext = file_type or os.path.splitext(file_path)[1].lower().lstrip(".")
-    if ext != "csv":
-        raise ValueError(f"Unsupported file format: .{ext}. Only CSV is supported.")
-
-    encoding = _detect_encoding(file_path)
-
-    try:
-        df = pl.read_csv(
-            file_path,
-            encoding=encoding,
-            infer_schema_length=2000,      # Sample more rows for type detection
-            try_parse_dates=True,          # Auto-parse ISO date strings
-            ignore_errors=True,            # Skip malformed rows gracefully
-            truncate_ragged_lines=True,
-            n_rows=MAX_ROWS,
+    ext = (file_type or os.path.splitext(file_path)[1]).lower().lstrip(".")
+    if ext not in SUPPORTED_FORMATS:
+        raise ValueError(
+            f"Unsupported file format: .{ext}. Supported: {', '.join(sorted(SUPPORTED_FORMATS))}."
         )
+
+    encoding = "binary"
+    try:
+        if ext in ("csv", "tsv"):
+            encoding = _detect_encoding(file_path)
+            separator = "\t" if ext == "tsv" else _detect_csv_delimiter(file_path, encoding)
+            df = pl.read_csv(
+                file_path,
+                encoding=encoding,
+                separator=separator,
+                infer_schema_length=2000,
+                try_parse_dates=True,
+                ignore_errors=True,
+                truncate_ragged_lines=True,
+                n_rows=MAX_ROWS,
+            )
+        elif ext == "json":
+            encoding = _detect_encoding(file_path)
+            try:
+                df = pl.read_json(file_path)
+            except Exception:
+                df = pl.read_ndjson(file_path, n_rows=MAX_ROWS)
+            if df.height > MAX_ROWS:
+                df = df.head(MAX_ROWS)
+        else:  # parquet
+            df = pl.read_parquet(file_path, n_rows=MAX_ROWS)
     except Exception as e:
         logger.error("read_dataset_failed", ext=ext, error=str(e))
-        raise ValueError(f"Failed to read CSV: {e}") from e
+        raise ValueError(f"Failed to read {ext.upper()}: {e}") from e
 
     if df.height == 0 or df.width == 0:
-        raise ValueError("CSV must contain a header and at least one data row.")
+        raise ValueError(f"{ext.upper()} must contain columns and at least one data row.")
 
-    logger.info("dataset_read", rows=df.height, cols=df.width, encoding=encoding)
+    df = _clean_column_names(df)
+    logger.info("dataset_read", ext=ext, rows=df.height, cols=df.width, encoding=encoding)
     return df
 
 
@@ -70,8 +90,68 @@ def _detect_encoding(file_path: str) -> str:
     result = detect(raw)
     encoding = result.get("encoding") or "utf-8"
     # Map python charset-normalizer names to Polars-accepted names
-    enc_map = {"ascii": "utf-8", "windows-1252": "cp1252"}
+    enc_map = {"ascii": "utf-8", "windows-1252": "cp1252", "utf_8_sig": "utf-8"}
     return enc_map.get(encoding.lower(), encoding)
+
+
+def _detect_csv_delimiter(file_path: str, encoding: str) -> str:
+    """Sniff common CSV delimiters (comma, semicolon, tab, pipe) safely."""
+    try:
+        with open(file_path, "rb") as f:
+            sample_bytes = f.read(8192)
+        sample_text = sample_bytes.decode(encoding if encoding != "utf8-lossy" else "utf-8", errors="replace")
+        # Keep only non-empty header + first few lines so irregular tail lines don't confuse Sniffer
+        lines = [line for line in sample_text.splitlines() if line.strip()][:10]
+        if lines:
+            dialect = csv.Sniffer().sniff("\n".join(lines), delimiters=",;\t|")
+            return dialect.delimiter
+    except Exception:
+        pass
+    return ","
+
+
+def _clean_column_names(df: pl.DataFrame) -> pl.DataFrame:
+    """Strip BOM/whitespace and deduplicate empty or colliding column names."""
+    seen: dict[str, int] = {}
+    new_names: list[str] = []
+    for idx, col in enumerate(df.columns):
+        clean = str(col).lstrip("\ufeff").strip()
+        if not clean:
+            clean = f"column_{idx + 1}"
+        count = seen.get(clean, 0) + 1
+        seen[clean] = count
+        new_names.append(clean if count == 1 else f"{clean}_{count}")
+    if new_names != list(df.columns):
+        df = df.rename(dict(zip(df.columns, new_names)))
+    return df
+
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _neutralize_csv_cell(val: str | None) -> str | None:
+    """Prevent CSV formula injection in spreadsheet tools by prefixing dangerous leaders."""
+    if val is None or val == "":
+        return val
+    stripped = val.lstrip(" ")
+    if val.startswith(_FORMULA_PREFIXES) or stripped.startswith(_FORMULA_PREFIXES):
+        return "'" + val
+    return val
+
+
+def sanitize_csv_frame(df: pl.DataFrame) -> bytes:
+    """Serialize a Polars DataFrame to UTF-8 CSV bytes with formula-injection neutralization."""
+    str_cols = [c for c in df.columns if df[c].dtype in (pl.Utf8, pl.String, pl.Categorical)]
+    safe_df = df
+    if str_cols:
+        exprs = [
+            pl.col(c).cast(pl.Utf8).map_elements(_neutralize_csv_cell, return_dtype=pl.Utf8).alias(c)
+            for c in str_cols
+        ]
+        safe_df = safe_df.with_columns(exprs)
+    buf = io.BytesIO()
+    safe_df.write_csv(buf)
+    return buf.getvalue()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

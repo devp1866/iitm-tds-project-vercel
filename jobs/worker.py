@@ -75,7 +75,7 @@ def main():
             encoded = queue.get(upload_key) if upload_key else None
             if not encoded:
                 raise RuntimeError("Queued upload expired before worker picked it up")
-            file_path = os.path.join(tempfile.gettempdir(), f"{payload['job_id']}_{payload['filename']}")
+            file_path = os.path.join(tempfile.gettempdir(), f"{payload['job_id']}.{payload['file_ext']}")
             with open(file_path, "wb") as handle:
                 handle.write(base64.b64decode(encoded))
             _run_with_timeout(
