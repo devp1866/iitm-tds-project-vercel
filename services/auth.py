@@ -42,13 +42,28 @@ def _verify_token(token: str) -> dict | None:
 
 
 def current_user() -> dict | None:
-    """Resolve the Firebase user from the Authorization bearer token."""
+    """Resolve the Firebase user or scoped v1 API key owner from Authorization bearer token."""
     header = request.headers.get("Authorization", "")
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "bearer":
         token = ""
+    token = token.strip()
 
-    user = _verify_token(token.strip())
+    if token.startswith("auto_"):
+        from models.repositories import api_keys_repo
+        key_record = api_keys_repo.verify_key(token)
+        if key_record:
+            return {
+                "uid": key_record["owner_id"],
+                "email": "",
+                "email_verified": True,
+                "auth_type": "api_key",
+                "scopes": key_record.get("scopes", []),
+                "workspace_id": key_record.get("workspace_id"),
+            }
+        return None
+
+    user = _verify_token(token)
     if user:
         return user
     if not auth_required():

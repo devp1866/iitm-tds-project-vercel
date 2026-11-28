@@ -381,6 +381,15 @@ def generate_story(context: dict, bypass_cache: bool = False) -> str:
         for p in top_corr[:5]
     ) or "None."
 
+    seg_list = context.get("segment_comparisons", [])
+    seg_summary = "; ".join(
+        f"{s['metric']} by {s['group_by']}: " + ", ".join(
+            f"{g['segment']}={_fmt_num(g['mean'])} (n={g['count']})"
+            for g in s.get("groups", [])[:3]
+        )
+        for s in seg_list[:3]
+    ) or "None."
+
     cleaning_note = ""
     if cleaning.get("actions"):
         cleaning_note = f"\nData cleaned: {'; '.join(cleaning['actions'][:3])}\n"
@@ -396,6 +405,7 @@ NUMERIC STATS (use these exact numbers):
 
 TOP CORRELATIONS: {corr_summary}
 CATEGORICAL: {cat_summary}
+SEGMENT COMPARISONS: {seg_summary}
 IQR OUTLIERS: {', '.join(list(outliers.keys())[:6]) or 'None'}
 ML ANOMALIES: {anomaly.get('anomaly_count',0)} rows ({anomaly.get('anomaly_pct',0)}%)
 CLUSTERING: {clustering.get('k','N/A')} clusters, sizes: {clustering.get('cluster_sizes',{})}

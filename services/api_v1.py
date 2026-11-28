@@ -1,0 +1,270 @@
+"""
+services/api_v1.py — Phase 3 Versioned REST API (`/api/v1`)
+
+Exposes team workspaces & RBAC, data retention policies, scoped API keys,
+report revocation, account deletion, monthly usage/tier quotas, audit logs,
+and an OpenAPI 3.1 specification.
+"""
+
+from __future__ import annotations
+
+from flask import Blueprint, g, jsonify, request
+import structlog
+
+from models.repositories import (
+    workspaces_repo,
+    api_keys_repo,
+    audit_repo,
+    usage_repo,
+    revoke_report,
+    delete_user_data,
+)
+from services.auth import require_auth
+
+logger = structlog.get_logger()
+
+api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
+
+
+def _has_scope(required_scope: str) -> bool:
+    """Firebase web users have full user access; API keys must hold the required scope."""
+    user = getattr(g, "current_user", {}) or {}
+    if user.get("auth_type") != "api_key":
+        return True
+    scopes = user.get("scopes") or []
+    return required_scope in scopes or "admin:workspaces" in scopes
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# OPENAPI SPECIFICATION
+# ─────────────────────────────────────────────────────────────────────────────
+
+@api_v1_bp.route("/openapi.json", methods=["GET"])
+def openapi_spec():
+    """Return OpenAPI 3.1 documentation for versioned v1 endpoints."""
+    return jsonify({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Autolysis SaaS API",
+            "version": "1.0.0",
+            "description": "Versioned API for automated EDA workspaces, retention controls, API keys, usage quotas, and audit logs.",
+        },
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "description": "Firebase ID token or scoped Autolysis API key (`auto_...`).",
+                }
+            }
+        },
+        "security": [{"BearerAuth": []}],
+        "paths": {
+            "/api/v1/workspaces": {
+                "get": {"summary": "List user workspaces"},
+                "post": {"summary": "Create a workspace"},
+            },
+            "/api/v1/workspaces/{workspace_id}/members": {
+                "post": {"summary": "Invite or update workspace member role"},
+            },
+            "/api/v1/workspaces/{workspace_id}/transfer": {
+                "post": {"summary": "Transfer workspace ownership"},
+            },
+            "/api/v1/workspaces/{workspace_id}/retention": {
+                "patch": {"summary": "Update data retention policy and region"},
+            },
+            "/api/v1/api-keys": {
+                "get": {"summary": "List scoped API keys"},
+                "post": {"summary": "Create a scoped API key"},
+            },
+            "/api/v1/api-keys/{key_id}": {
+                "delete": {"summary": "Revoke an API key"},
+            },
+            "/api/v1/reports/{job_id}/revoke": {
+                "post": {"summary": "Revoke report link and purge transient report payload"},
+            },
+            "/api/v1/usage": {
+                "get": {"summary": "Inspect monthly usage and tier quotas"},
+            },
+            "/api/v1/audit-logs": {
+                "get": {"summary": "List user audit trail events"},
+            },
+            "/api/v1/account/data": {
+                "delete": {"summary": "Delete all user workspaces, API keys, jobs, reports, and files"},
+            },
+        },
+    })
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WORKSPACES, RBAC & RETENTION
+# ─────────────────────────────────────────────────────────────────────────────
+
+@api_v1_bp.route("/workspaces", methods=["GET"])
+@require_auth
+def list_workspaces():
+    if not _has_scope("read:reports"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    items = workspaces_repo.list_for_user(g.current_user["uid"])
+    return jsonify({"workspaces": items})
+
+
+@api_v1_bp.route("/workspaces", methods=["POST"])
+@require_auth
+def create_workspace():
+    if not _has_scope("admin:workspaces"):
+        return jsonify({"error": "Insufficient API key scope (requires admin:workspaces)."}), 403
+    body = request.get_json(silent=True) or {}
+    try:
+        ws = workspaces_repo.create_workspace(
+            owner_id=g.current_user["uid"],
+            name=body.get("name", ""),
+            region=body.get("region", "ap-southeast-1"),
+            plan_tier=body.get("plan_tier", "free"),
+            retention_days=body.get("retention_days", 30),
+        )
+        return jsonify({"workspace": ws}), 201
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/members", methods=["POST"])
+@require_auth
+def manage_workspace_member(ws_id: str):
+    if not _has_scope("admin:workspaces"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    body = request.get_json(silent=True) or {}
+    target_uid = (body.get("user_id") or "").strip()
+    role = (body.get("role") or "viewer").strip().lower()
+    if not target_uid:
+        return jsonify({"error": "user_id is required."}), 400
+    try:
+        res = workspaces_repo.add_or_update_member(ws_id, g.current_user["uid"], target_uid, role)
+        return jsonify({"member": res})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/transfer", methods=["POST"])
+@require_auth
+def transfer_workspace(ws_id: str):
+    if not _has_scope("admin:workspaces"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    body = request.get_json(silent=True) or {}
+    new_owner = (body.get("new_owner_id") or "").strip()
+    if not new_owner:
+        return jsonify({"error": "new_owner_id is required."}), 400
+    try:
+        res = workspaces_repo.transfer_ownership(ws_id, g.current_user["uid"], new_owner)
+        return jsonify(res)
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/retention", methods=["PATCH"])
+@require_auth
+def update_workspace_retention(ws_id: str):
+    if not _has_scope("admin:workspaces"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    body = request.get_json(silent=True) or {}
+    if "retention_days" not in body:
+        return jsonify({"error": "retention_days is required."}), 400
+    try:
+        res = workspaces_repo.update_retention(
+            ws_id,
+            g.current_user["uid"],
+            retention_days=int(body["retention_days"]),
+            region=body.get("region"),
+        )
+        return jsonify(res)
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except (TypeError, ValueError) as exc:
+        return jsonify({"error": f"Invalid retention parameters: {exc}"}), 400
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# API KEYS, USAGE QUOTAS, AUDIT LOGS & DELETION
+# ─────────────────────────────────────────────────────────────────────────────
+
+@api_v1_bp.route("/api-keys", methods=["GET"])
+@require_auth
+def list_api_keys():
+    if g.current_user.get("auth_type") == "api_key":
+        return jsonify({"error": "Manage API keys using a signed-in user session."}), 403
+    return jsonify({"api_keys": api_keys_repo.list_keys(g.current_user["uid"])})
+
+
+@api_v1_bp.route("/api-keys", methods=["POST"])
+@require_auth
+def create_api_key():
+    if g.current_user.get("auth_type") == "api_key":
+        return jsonify({"error": "Manage API keys using a signed-in user session."}), 403
+    body = request.get_json(silent=True) or {}
+    try:
+        record, raw_secret = api_keys_repo.create_key(
+            owner_id=g.current_user["uid"],
+            name=body.get("name", "Default Key"),
+            scopes=body.get("scopes"),
+            workspace_id=body.get("workspace_id"),
+        )
+        return jsonify({"api_key": record, "secret": raw_secret}), 201
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@api_v1_bp.route("/api-keys/<key_id>", methods=["DELETE"])
+@require_auth
+def revoke_api_key(key_id: str):
+    if g.current_user.get("auth_type") == "api_key":
+        return jsonify({"error": "Manage API keys using a signed-in user session."}), 403
+    ok = api_keys_repo.revoke_key(key_id, g.current_user["uid"])
+    if not ok:
+        return jsonify({"error": "API key not found or already revoked."}), 404
+    return jsonify({"status": "revoked", "id": key_id})
+
+
+@api_v1_bp.route("/reports/<job_id>/revoke", methods=["POST"])
+@require_auth
+def revoke_report_endpoint(job_id: str):
+    if not _has_scope("write:jobs"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    ok = revoke_report(job_id, g.current_user["uid"])
+    if not ok:
+        return jsonify({"error": "Report not found."}), 404
+    return jsonify({"status": "revoked", "job_id": job_id})
+
+
+@api_v1_bp.route("/usage", methods=["GET"])
+@require_auth
+def get_usage():
+    if not _has_scope("read:reports"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    tier = (request.args.get("tier") or "free").strip().lower()
+    return jsonify(usage_repo.get_usage_summary(g.current_user["uid"], plan_tier=tier))
+
+
+@api_v1_bp.route("/audit-logs", methods=["GET"])
+@require_auth
+def list_audit_logs():
+    if not _has_scope("read:reports"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    limit = request.args.get("limit", 50, type=int)
+    return jsonify({"events": audit_repo.list_events(g.current_user["uid"], limit=limit)})
+
+
+@api_v1_bp.route("/account/data", methods=["DELETE"])
+@require_auth
+def delete_account_data():
+    if g.current_user.get("auth_type") == "api_key":
+        return jsonify({"error": "Full account deletion requires an authenticated user session."}), 403
+    summary = delete_user_data(g.current_user["uid"])
+    return jsonify({"status": "deleted", "summary": summary})

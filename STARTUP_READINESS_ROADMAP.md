@@ -1,8 +1,8 @@
 # Autolysis — Startup Readiness Roadmap
 
-> **Status:** Phase 1 complete (`8dd8dd3`). Phase 2 UX, multi-format (`CSV`/`TSV`/`JSON`/`Parquet`), i18n/RTL, observability (`/metrics`, W3C `traceparent`, optional Sentry), and WCAG slices complete.
+> **Status:** Phase 1 & Phase 2 complete (multi-format incl. XLSX sheets, segment comparisons, i18n/RTL, observability, WCAG, E2E/load tests). Phase 3 foundation implemented (Alembic migrations, repositories, storage abstraction, RBAC workspaces, API keys, usage quotas, audit logs, `/api/v1` + OpenAPI).
 > **Prepared:** 2026-11-03 | **Updated:** 2026-11-28
-> **Next action:** Optional XLSX/`openpyxl`, Playwright E2E + load tests → Ready for Phase 3 (Neon Postgres & persistence)
+> **Next action:** Connect live Neon Postgres (`DATABASE_URL_UNPOOLED` + `alembic upgrade head`), S3/Neon Object Storage bucket, and Stripe billing webhooks when launching paid tiers.
 
 ## 1. Product direction
 

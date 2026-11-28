@@ -10,6 +10,7 @@ import re
 import uuid
 import time
 import secrets
+import tempfile
 import structlog
 from flask import Flask, render_template, request, jsonify, abort, send_from_directory, Response, stream_with_context, g, session
 from flask_limiter import Limiter
@@ -24,10 +25,11 @@ from models.db import get_job, get_report_by_job, get_report_by_token, cancel_jo
 from services.llm import chat_with_data, chat_with_data_stream, analyze_column
 from services.email_service import send_contact_email
 from services.visualizations import generate_column_charts
-from services.analysis import read_dataset, get_column_info, json_serializer, sanitize_csv_frame
+from services.analysis import read_dataset, get_column_info, json_serializer, sanitize_csv_frame, list_excel_sheets
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required
 from services.metrics import record_request, record_job_event, get_metrics_snapshot
+from services.api_v1 import api_v1_bp
 
 logger = structlog.get_logger()
 
@@ -66,10 +68,11 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "false").lower() == "true",
 )
-app.config["UPLOAD_FOLDER"] = "/tmp"
+app.config["UPLOAD_FOLDER"] = os.getenv("UPLOAD_FOLDER", tempfile.gettempdir())
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MAX_FILE_SIZE_MB", 50)) * 1024 * 1024
 
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+app.register_blueprint(api_v1_bp)
 
 
 @app.before_request
@@ -156,7 +159,7 @@ limiter = Limiter(
     swallow_errors=True,
 )
 
-ALLOWED_EXTENSIONS = {"csv", "tsv", "json", "parquet"}
+ALLOWED_EXTENSIONS = {"csv", "tsv", "json", "parquet", "xlsx"}
 MAX_CHAT_MESSAGES = 20
 MAX_CHAT_MESSAGE_CHARS = 4_000
 
@@ -271,6 +274,43 @@ def favicon():
 # ANALYSIS API
 # ─────────────────────────────────────────────────────────────────────────────
 
+@app.route("/preview/xlsx", methods=["POST"])
+@limiter.limit("30 per hour")
+@require_auth
+def preview_xlsx():
+    """Return worksheet names and first 50 rows for client-side XLSX sheet selection."""
+    if "file" not in request.files:
+        return jsonify({"error": "No file uploaded."}), 400
+    file = request.files["file"]
+    if not file or _get_ext(file.filename or "") != "xlsx":
+        return jsonify({"error": "Please upload a valid .xlsx file."}), 400
+
+    requested_sheet = (request.form.get("sheet_name") or "").strip() or None
+    tmp_path = os.path.join(app.config["UPLOAD_FOLDER"], f"preview_{uuid.uuid4().hex}.xlsx")
+    try:
+        file.save(tmp_path)
+        sheets = list_excel_sheets(tmp_path)
+        if not sheets:
+            return jsonify({"error": "Workbook contains no sheets."}), 400
+        active_sheet = requested_sheet if requested_sheet in sheets else sheets[0]
+        df = read_dataset(tmp_path, "xlsx", sheet_name=active_sheet).head(50)
+        return jsonify({
+            "sheets": sheets,
+            "selected_sheet": active_sheet,
+            "columns": df.columns,
+            "rows": df.to_dicts(),
+        })
+    except Exception as e:
+        logger.warning("xlsx_preview_failed", error=str(e))
+        return jsonify({"error": f"Failed to inspect XLSX: {e}"}), 400
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 @app.route("/submit", methods=["POST"])
 @limiter.limit("10 per hour")
 @require_auth
@@ -310,13 +350,15 @@ def submit():
                 pass
         return jsonify({"error": "Failed to save uploaded file."}), 500
 
-    # Submit async job — pass enable_cleaning flag from form data
+    # Submit async job — pass enable_cleaning & optional sheet_name from form data
     enable_cleaning = request.form.get("enable_cleaning", "false").lower() == "true"
+    sheet_name = (request.form.get("sheet_name") or "").strip() or None
     try:
         submitted_job_id = submit_job(
             file_path, filename, ext,
             enable_cleaning=enable_cleaning,
             owner_id=g.current_user["uid"],
+            sheet_name=sheet_name,
         )
         logger.info("analysis_submitted", job_id=submitted_job_id, filename=filename, cleaning=enable_cleaning)
         return jsonify({"job_id": submitted_job_id}), 202

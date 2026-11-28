@@ -224,6 +224,11 @@ function _showSchemaPreview(file) {
     return;
   }
 
+  if (ext === 'xlsx') {
+    _loadXlsxPreview(file, body);
+    return;
+  }
+
   if (ext === 'json') {
     const reader = new FileReader();
     reader.onload = () => {
@@ -275,7 +280,50 @@ function _showSchemaPreview(file) {
   });
 }
 
+let _selectedSheet = null;
+
+async function _loadXlsxPreview(file, body, requestedSheet = null) {
+  const escapeFn = window.escapeHtml || (v => String(v ?? ''));
+  const form = new FormData();
+  form.append('file', file);
+  if (requestedSheet) form.append('sheet_name', requestedSheet);
+
+  try {
+    const res = await (window.AuthModule
+      ? AuthModule.authenticatedFetch('/preview/xlsx', { method: 'POST', body: form })
+      : fetch('/preview/xlsx', { method: 'POST', body: form }));
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+
+    const sheets = data.sheets || [];
+    _selectedSheet = data.selected_sheet || sheets[0] || null;
+
+    const sheetBar = sheets.length > 1
+      ? `<div style="padding:12px 20px 0;display:flex;align-items:center;gap:10px;">
+           <label for="xlsx-sheet-select" style="font-size:0.82rem;color:var(--clr-text-muted);font-weight:600;">Worksheet:</label>
+           <select id="xlsx-sheet-select" class="lang-select">
+             ${sheets.map(s => `<option value="${escapeFn(s)}" ${s === _selectedSheet ? 'selected' : ''}>${escapeFn(s)}</option>`).join('')}
+           </select>
+         </div>`
+      : '';
+
+    const tableHolder = document.createElement('div');
+    _renderPreviewTable(tableHolder, data.columns || [], data.rows || [], _selectedSheet ? `Sheet: ${_selectedSheet}` : '');
+    body.innerHTML = sheetBar;
+    body.appendChild(tableHolder);
+
+    const sel = body.querySelector('#xlsx-sheet-select');
+    if (sel) {
+      sel.addEventListener('change', () => _loadXlsxPreview(file, body, sel.value));
+    }
+  } catch (err) {
+    _selectedSheet = null;
+    body.innerHTML = `<p style="color:var(--clr-error);padding:16px;">XLSX preview error: ${escapeFn(err.message)}</p>`;
+  }
+}
+
 function dismissSchemaPreview() {
+  _selectedSheet = null;
   const overlay = document.getElementById('schema-preview-overlay');
   if (overlay) {
     overlay.classList.add('hidden');
@@ -286,17 +334,20 @@ function dismissSchemaPreview() {
 }
 
 function confirmSchemaAndSubmit() {
+  const chosenSheet = _selectedSheet;
   const overlay = document.getElementById('schema-preview-overlay');
   if (overlay) {
     overlay.classList.add('hidden');
     overlay.classList.remove('open');
     overlay.setAttribute('aria-hidden', 'true');
   }
-  if (_selectedFile) handleFile(_selectedFile);
+  if (_selectedFile) handleFile(_selectedFile, chosenSheet);
+  _selectedSheet = null;
 }
 
 function _clearPreview() {
   _selectedFile = null;
+  _selectedSheet = null;
   const preview = document.getElementById('file-preview');
   const title = document.getElementById('upload-title');
   const sub = document.getElementById('upload-sub');
@@ -307,7 +358,7 @@ function _clearPreview() {
   if (icon) icon.style.opacity = '';
 }
 
-const ALLOWED_EXTS = ['csv', 'tsv', 'json', 'parquet'];
+const ALLOWED_EXTS = ['csv', 'tsv', 'json', 'parquet', 'xlsx'];
 const MAX_SIZE_MB = 50;
 
 function loadSampleDataset() {
@@ -343,7 +394,7 @@ function loadSampleDataset() {
   _previewFile(file);
 }
 
-async function handleFile(file) {
+async function handleFile(file, sheetName = null) {
   const enableCleaning = document.getElementById('clean-toggle')?.checked || false;
 
   setSection('progress');
@@ -352,6 +403,7 @@ async function handleFile(file) {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('enable_cleaning', String(enableCleaning));
+  if (sheetName) formData.append('sheet_name', sheetName);
 
   try {
     const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/submit', { method: 'POST', body: formData }) : fetch('/submit', { method: 'POST', body: formData }));

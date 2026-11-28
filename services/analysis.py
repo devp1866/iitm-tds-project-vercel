@@ -27,16 +27,31 @@ logger = structlog.get_logger()
 
 MAX_ROWS = 100_000   # Safety limit for very large files
 ML_SAMPLE = 5_000   # Max rows fed to sklearn (speed + memory)
-SUPPORTED_FORMATS = {"csv", "tsv", "json", "parquet"}
+SUPPORTED_FORMATS = {"csv", "tsv", "json", "parquet", "xlsx"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # FILE READING  (Polars — multi-threaded, SIMD-accelerated)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def read_dataset(file_path: str, file_type: str = None) -> pl.DataFrame:
+def list_excel_sheets(file_path: str) -> list[str]:
+    """Return worksheet names from an XLSX file without loading cell contents."""
+    import openpyxl
+
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        return list(wb.sheetnames)
+    finally:
+        wb.close()
+
+
+def read_dataset(
+    file_path: str,
+    file_type: str = None,
+    sheet_name: str | None = None,
+) -> pl.DataFrame:
     """
-    Read a CSV, TSV, JSON/NDJSON, or Parquet file into a Polars DataFrame.
+    Read a CSV, TSV, JSON/NDJSON, Parquet, or XLSX file into a Polars DataFrame.
     Detects encoding & CSV delimiter, normalizes duplicate/BOM column names,
     truncates at MAX_ROWS, and logs shape.
     """
@@ -67,6 +82,15 @@ def read_dataset(file_path: str, file_type: str = None) -> pl.DataFrame:
                 df = pl.read_json(file_path)
             except Exception:
                 df = pl.read_ndjson(file_path, n_rows=MAX_ROWS)
+            if df.height > MAX_ROWS:
+                df = df.head(MAX_ROWS)
+        elif ext == "xlsx":
+            kwargs = {"engine": "openpyxl"}
+            if sheet_name:
+                kwargs["sheet_name"] = sheet_name
+            else:
+                kwargs["sheet_id"] = 1
+            df = pl.read_excel(file_path, **kwargs)
             if df.height > MAX_ROWS:
                 df = df.head(MAX_ROWS)
         else:  # parquet
@@ -487,6 +511,9 @@ def build_analysis_context(
             for _, v, c1, c2 in pairs[:15]
         ]
 
+    # ── Segment comparisons (categorical groups × key numeric metrics) ─────
+    segment_comparisons = _compute_segment_comparisons(df, numeric_cols, cat_cols)
+
     return {
         "filename": filename,
         "shape": {"rows": df.height, "cols": df.width},
@@ -495,6 +522,7 @@ def build_analysis_context(
         "numeric_aggregates": numeric_aggregates,
         "cat_aggregates": cat_aggregates,
         "top_correlations": top_correlations,
+        "segment_comparisons": segment_comparisons,
         "column_info": column_info,
         "outliers": outliers,
         "anomaly_summary": {
@@ -503,6 +531,50 @@ def build_analysis_context(
         },
         "clustering": clustering,
     }
+
+
+def _compute_segment_comparisons(
+    df: pl.DataFrame,
+    numeric_cols: list[str],
+    cat_cols: list[str],
+) -> list[dict]:
+    """Compare mean/count of primary numeric metrics across low-cardinality segments."""
+    segments: list[dict] = []
+    if not numeric_cols or not cat_cols:
+        return segments
+
+    eligible_cats = [c for c in cat_cols if 2 <= df[c].n_unique() <= 10][:2]
+    target_nums = numeric_cols[:2]
+    for cat_col in eligible_cats:
+        for num_col in target_nums:
+            try:
+                grouped = (
+                    df.filter(pl.col(cat_col).is_not_null())
+                    .group_by(cat_col)
+                    .agg([
+                        pl.len().alias("count"),
+                        pl.col(num_col).mean().alias("mean"),
+                    ])
+                    .sort("mean", descending=True, nulls_last=True)
+                    .head(6)
+                )
+                groups = [
+                    {
+                        "segment": str(r[cat_col]),
+                        "count": int(r["count"]),
+                        "mean": _sfloat(r["mean"]),
+                    }
+                    for r in grouped.to_dicts()
+                ]
+                if groups:
+                    segments.append({
+                        "group_by": cat_col,
+                        "metric": num_col,
+                        "groups": groups,
+                    })
+            except Exception:
+                pass
+    return segments
 
 
 # ─────────────────────────────────────────────────────────────────────────────

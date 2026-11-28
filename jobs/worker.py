@@ -87,6 +87,7 @@ def main():
                 payload["file_ext"],
                 payload.get("enable_cleaning", False),
                 payload.get("owner_id", "local-dev"),
+                payload.get("sheet_name"),
             )
             if upload_key:
                 queue.delete(upload_key)

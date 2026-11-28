@@ -17,7 +17,9 @@ build/
 firebase-credentials.json
 *.json.bak
 
-# Temp files
+# Temp & artifact files
 /tmp/
+tmp_storage/
+coverage.xml
 *.tmp
 .neon

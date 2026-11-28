@@ -39,7 +39,9 @@ from services.visualizations import generate_smart_charts
 from services.llm import generate_story
 from services.cleaning import auto_clean
 from services.metrics import record_job_event
+from services.storage import storage_repo
 from models.db import create_job, update_job_status, save_report
+from models.repositories import usage_repo, audit_repo
 
 logger = structlog.get_logger()
 
@@ -86,6 +88,7 @@ def submit_job(
     file_ext: str,
     enable_cleaning: bool = False,
     owner_id: str = "local-dev",
+    sheet_name: str | None = None,
 ) -> str:
     """
     Submit a new analysis job. Returns job_id immediately.
@@ -105,6 +108,7 @@ def submit_job(
         "file_ext": file_ext,
         "enable_cleaning": enable_cleaning,
         "owner_id": owner_id,
+        "sheet_name": sheet_name,
     }
     queue = _get_redis()
     if queue and os.getenv("JOB_QUEUE_MODE", "auto").lower() != "thread":
@@ -126,7 +130,7 @@ def submit_job(
 
     thread = threading.Thread(
         target=_run_analysis_job,
-        args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id),
+        args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id, sheet_name),
         daemon=True,
     )
     thread.start()
@@ -145,13 +149,14 @@ def _run_analysis_job(
     file_ext: str,
     enable_cleaning: bool = False,
     owner_id: str = "local-dev",
+    sheet_name: str | None = None,
 ):
     """Full analysis pipeline. Runs in a background daemon thread."""
     started = time.perf_counter()
     try:
         # ── Stage 1: Read dataset ──────────────────────────────────────────
         _progress(job_id, 5, "Reading dataset...")
-        df: pl.DataFrame = read_dataset(file_path, file_ext)
+        df: pl.DataFrame = read_dataset(file_path, file_ext, sheet_name=sheet_name) if sheet_name else read_dataset(file_path, file_ext)
 
         # ── Stage 1b: Optional auto-cleaning ──────────────────────────────
         cleaning_report: dict = {}
@@ -211,6 +216,9 @@ def _run_analysis_job(
                     df_parquet_b64 = base64.b64encode(parquet_bytes).decode("utf-8")
                 else:
                     logger.info("agent_payload_skipped", job_id=job_id, bytes=len(parquet_bytes))
+                # Store externally via storage abstraction only when persistent storage is enabled
+                if os.getenv("ENABLE_PERSISTENT_STORAGE", "false").lower() == "true":
+                    storage_repo.put_object(f"reports/{job_id}.parquet", parquet_bytes)
             except Exception as e:
                 logger.warning("parquet_serialize_failed", error=str(e))
         else:
@@ -234,6 +242,8 @@ def _run_analysis_job(
         )
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         record_job_event("completed", duration_ms=duration_ms)
+        usage_repo.record_job_usage(owner_id, storage_bytes=len(df_parquet_b64 or ""))
+        audit_repo.log_event(owner_id, "job.completed", "job", job_id, metadata={"filename": filename})
         logger.info("job_completed", job_id=job_id, share_token=share_token, duration_ms=duration_ms)
 
     except Exception as e:

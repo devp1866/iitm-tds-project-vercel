@@ -1,0 +1,643 @@
+"""
+models/repositories.py — Phase 3 Persistent SaaS Repositories
+
+Implements workspace/team RBAC, scoped API keys, audit logging, usage/quota
+tracking, and account/report deletion workflows behind clean interfaces.
+Uses Neon Lakebase Postgres when `DATABASE_URL` is configured, with a full
+in-memory fallback for zero-config local development and automated tests.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+import secrets
+import threading
+import uuid
+import structlog
+
+from models import db
+from services.storage import storage_repo
+
+logger = structlog.get_logger()
+
+VALID_ROLES = {"owner", "admin", "editor", "viewer"}
+VALID_SCOPES = {"read:reports", "write:jobs", "admin:workspaces"}
+PLAN_LIMITS = {
+    "free": {"monthly_jobs": 25, "retention_days": 7, "price_usd_monthly": 0},
+    "pro": {"monthly_jobs": 250, "retention_days": 90, "price_usd_monthly": 19},
+    "team": {"monthly_jobs": 1000, "retention_days": 365, "price_usd_monthly": 79},
+    "enterprise": {"monthly_jobs": None, "retention_days": 3650, "price_usd_monthly": None},
+}
+
+_MEM_LOCK = threading.Lock()
+_MEM_STATE = {
+    "workspaces": {},      # ws_id -> dict
+    "members": {},         # (ws_id, user_id) -> dict
+    "api_keys": {},        # key_id -> dict
+    "audit_events": [],    # list[dict]
+    "usage": {},           # (owner_id, period_ym) -> dict
+    "revoked_reports": set(),
+}
+
+
+def reset_memory_repositories() -> None:
+    """Reset in-memory repository state (used by unit tests)."""
+    with _MEM_LOCK:
+        _MEM_STATE["workspaces"].clear()
+        _MEM_STATE["members"].clear()
+        _MEM_STATE["api_keys"].clear()
+        _MEM_STATE["audit_events"].clear()
+        _MEM_STATE["usage"].clear()
+        _MEM_STATE["revoked_reports"].clear()
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _period_ym(dt: datetime | None = None) -> str:
+    dt = dt or _now_utc()
+    return dt.strftime("%Y-%m")
+
+
+def _hash_secret(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WORKSPACE & TEAM RBAC REPOSITORY
+# ─────────────────────────────────────────────────────────────────────────────
+
+class WorkspaceRepository:
+    def create_workspace(
+        self,
+        owner_id: str,
+        name: str,
+        region: str = "ap-southeast-1",
+        plan_tier: str = "free",
+        retention_days: int = 30,
+    ) -> dict:
+        clean_name = (name or "").strip()[:100]
+        if not clean_name:
+            raise ValueError("Workspace name is required.")
+        tier = plan_tier if plan_tier in PLAN_LIMITS else "free"
+        days = max(1, min(3650, int(retention_days)))
+        ws_id = f"ws_{uuid.uuid4().hex[:16]}"
+        now = _now_utc()
+
+        ws = {
+            "id": ws_id,
+            "name": clean_name,
+            "owner_id": owner_id,
+            "plan_tier": tier,
+            "retention_days": days,
+            "region": (region or "ap-southeast-1")[:40],
+            "created_at": now.isoformat(),
+            "role": "owner",
+        }
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_workspaces (id, name, owner_id, plan_tier, retention_days, region, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (ws_id, clean_name, owner_id, tier, days, ws["region"], now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_workspace_members (workspace_id, user_id, role, invited_by, joined_at)
+                    VALUES (%s, %s, 'owner', %s, %s)
+                    """,
+                    (ws_id, owner_id, owner_id, now),
+                )
+        else:
+            with _MEM_LOCK:
+                _MEM_STATE["workspaces"][ws_id] = dict(ws)
+                _MEM_STATE["members"][(ws_id, owner_id)] = {
+                    "workspace_id": ws_id,
+                    "user_id": owner_id,
+                    "role": "owner",
+                    "invited_by": owner_id,
+                    "joined_at": now.isoformat(),
+                }
+
+        AuditRepository().log_event(owner_id, "workspace.created", "workspace", ws_id, workspace_id=ws_id, metadata={"name": clean_name})
+        return ws
+
+    def list_for_user(self, user_id: str) -> list[dict]:
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT w.id, w.name, w.owner_id, w.plan_tier, w.retention_days, w.region, w.created_at, m.role
+                    FROM autolysis_workspaces w
+                    JOIN autolysis_workspace_members m ON m.workspace_id = w.id
+                    WHERE m.user_id = %s
+                    ORDER BY w.created_at DESC
+                    """,
+                    (user_id,),
+                ).fetchall()
+            return [
+                {
+                    "id": r[0], "name": r[1], "owner_id": r[2], "plan_tier": r[3],
+                    "retention_days": r[4], "region": r[5],
+                    "created_at": r[6].isoformat() if hasattr(r[6], "isoformat") else str(r[6]),
+                    "role": r[7],
+                }
+                for r in rows
+            ]
+        with _MEM_LOCK:
+            out = []
+            for (ws_id, m_uid), member in _MEM_STATE["members"].items():
+                if m_uid == user_id and ws_id in _MEM_STATE["workspaces"]:
+                    ws = dict(_MEM_STATE["workspaces"][ws_id])
+                    ws["role"] = member["role"]
+                    out.append(ws)
+            return out
+
+    def get_member_role(self, workspace_id: str, user_id: str) -> str | None:
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    "SELECT role FROM autolysis_workspace_members WHERE workspace_id = %s AND user_id = %s",
+                    (workspace_id, user_id),
+                ).fetchone()
+            return row[0] if row else None
+        with _MEM_LOCK:
+            m = _MEM_STATE["members"].get((workspace_id, user_id))
+            return m["role"] if m else None
+
+    def add_or_update_member(self, workspace_id: str, actor_id: str, target_user_id: str, role: str) -> dict:
+        if role not in VALID_ROLES or role == "owner":
+            raise ValueError("Member role must be 'admin', 'editor', or 'viewer'.")
+        actor_role = self.get_member_role(workspace_id, actor_id)
+        if actor_role not in {"owner", "admin"}:
+            raise PermissionError("Only workspace owners or admins can manage members.")
+
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_workspace_members (workspace_id, user_id, role, invited_by, joined_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role
+                    """,
+                    (workspace_id, target_user_id, role, actor_id, now),
+                )
+        else:
+            with _MEM_LOCK:
+                if workspace_id not in _MEM_STATE["workspaces"]:
+                    raise LookupError("Workspace not found.")
+                _MEM_STATE["members"][(workspace_id, target_user_id)] = {
+                    "workspace_id": workspace_id,
+                    "user_id": target_user_id,
+                    "role": role,
+                    "invited_by": actor_id,
+                    "joined_at": now.isoformat(),
+                }
+
+        AuditRepository().log_event(
+            actor_id, "member.updated", "workspace", workspace_id,
+            workspace_id=workspace_id, metadata={"target_user_id": target_user_id, "role": role},
+        )
+        return {"workspace_id": workspace_id, "user_id": target_user_id, "role": role}
+
+    def transfer_ownership(self, workspace_id: str, actor_id: str, new_owner_id: str) -> dict:
+        if self.get_member_role(workspace_id, actor_id) != "owner":
+            raise PermissionError("Only the current owner can transfer workspace ownership.")
+        pool = db._get_postgres_pool()
+        now = _now_utc()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute("UPDATE autolysis_workspaces SET owner_id = %s WHERE id = %s", (new_owner_id, workspace_id))
+                conn.execute("UPDATE autolysis_workspace_members SET role = 'admin' WHERE workspace_id = %s AND user_id = %s", (workspace_id, actor_id))
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_workspace_members (workspace_id, user_id, role, invited_by, joined_at)
+                    VALUES (%s, %s, 'owner', %s, %s)
+                    ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = 'owner'
+                    """,
+                    (workspace_id, new_owner_id, actor_id, now),
+                )
+        else:
+            with _MEM_LOCK:
+                ws = _MEM_STATE["workspaces"].get(workspace_id)
+                if not ws:
+                    raise LookupError("Workspace not found.")
+                ws["owner_id"] = new_owner_id
+                if (workspace_id, actor_id) in _MEM_STATE["members"]:
+                    _MEM_STATE["members"][(workspace_id, actor_id)]["role"] = "admin"
+                _MEM_STATE["members"][(workspace_id, new_owner_id)] = {
+                    "workspace_id": workspace_id,
+                    "user_id": new_owner_id,
+                    "role": "owner",
+                    "invited_by": actor_id,
+                    "joined_at": now.isoformat(),
+                }
+
+        AuditRepository().log_event(
+            actor_id, "workspace.ownership_transferred", "workspace", workspace_id,
+            workspace_id=workspace_id, metadata={"new_owner_id": new_owner_id},
+        )
+        return {"workspace_id": workspace_id, "owner_id": new_owner_id}
+
+    def update_retention(self, workspace_id: str, actor_id: str, retention_days: int, region: str | None = None) -> dict:
+        if self.get_member_role(workspace_id, actor_id) not in {"owner", "admin"}:
+            raise PermissionError("Only workspace owners or admins can update retention policies.")
+        days = max(1, min(3650, int(retention_days)))
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                if region:
+                    conn.execute(
+                        "UPDATE autolysis_workspaces SET retention_days = %s, region = %s WHERE id = %s",
+                        (days, region[:40], workspace_id),
+                    )
+                else:
+                    conn.execute("UPDATE autolysis_workspaces SET retention_days = %s WHERE id = %s", (days, workspace_id))
+        else:
+            with _MEM_LOCK:
+                ws = _MEM_STATE["workspaces"].get(workspace_id)
+                if not ws:
+                    raise LookupError("Workspace not found.")
+                ws["retention_days"] = days
+                if region:
+                    ws["region"] = region[:40]
+        AuditRepository().log_event(
+            actor_id, "workspace.retention_updated", "workspace", workspace_id,
+            workspace_id=workspace_id, metadata={"retention_days": days, "region": region},
+        )
+        return {"workspace_id": workspace_id, "retention_days": days, "region": region}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SCOPED API KEY REPOSITORY
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ApiKeyRepository:
+    def create_key(
+        self,
+        owner_id: str,
+        name: str,
+        scopes: list[str] | None = None,
+        workspace_id: str | None = None,
+    ) -> tuple[dict, str]:
+        clean_name = (name or "API Key").strip()[:80]
+        clean_scopes = [s for s in (scopes or ["read:reports", "write:jobs"]) if s in VALID_SCOPES]
+        if not clean_scopes:
+            raise ValueError(f"Scopes must include at least one of: {', '.join(sorted(VALID_SCOPES))}")
+
+        prefix = secrets.token_hex(4)
+        raw_secret = f"auto_{prefix}_{secrets.token_urlsafe(24)}"
+        key_hash = _hash_secret(raw_secret)
+        key_id = f"key_{uuid.uuid4().hex[:16]}"
+        now = _now_utc()
+
+        record = {
+            "id": key_id,
+            "owner_id": owner_id,
+            "workspace_id": workspace_id,
+            "name": clean_name,
+            "key_prefix": f"auto_{prefix}",
+            "scopes": clean_scopes,
+            "created_at": now.isoformat(),
+            "revoked_at": None,
+            "last_used_at": None,
+        }
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_api_keys (id, owner_id, workspace_id, name, key_prefix, key_hash, scopes, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                    """,
+                    (key_id, owner_id, workspace_id, clean_name, record["key_prefix"], key_hash, json.dumps(clean_scopes), now),
+                )
+        else:
+            with _MEM_LOCK:
+                stored = dict(record)
+                stored["key_hash"] = key_hash
+                _MEM_STATE["api_keys"][key_id] = stored
+
+        AuditRepository().log_event(owner_id, "api_key.created", "api_key", key_id, workspace_id=workspace_id)
+        return record, raw_secret
+
+    def verify_key(self, raw_secret: str) -> dict | None:
+        if not raw_secret or not raw_secret.startswith("auto_"):
+            return None
+        key_hash = _hash_secret(raw_secret)
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT id, owner_id, workspace_id, scopes
+                    FROM autolysis_api_keys
+                    WHERE key_hash = %s AND revoked_at IS NULL
+                    """,
+                    (key_hash,),
+                ).fetchone()
+                if not row:
+                    return None
+                conn.execute("UPDATE autolysis_api_keys SET last_used_at = %s WHERE id = %s", (now, row[0]))
+                return {"id": row[0], "owner_id": row[1], "workspace_id": row[2], "scopes": row[3] or []}
+        with _MEM_LOCK:
+            for item in _MEM_STATE["api_keys"].values():
+                if item.get("revoked_at") is None and secrets.compare_digest(item.get("key_hash", ""), key_hash):
+                    item["last_used_at"] = now.isoformat()
+                    return {k: v for k, v in item.items() if k != "key_hash"}
+        return None
+
+    def list_keys(self, owner_id: str) -> list[dict]:
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, owner_id, workspace_id, name, key_prefix, scopes, created_at, revoked_at, last_used_at
+                    FROM autolysis_api_keys
+                    WHERE owner_id = %s
+                    ORDER BY created_at DESC
+                    """,
+                    (owner_id,),
+                ).fetchall()
+            return [
+                {
+                    "id": r[0], "owner_id": r[1], "workspace_id": r[2], "name": r[3],
+                    "key_prefix": r[4], "scopes": r[5],
+                    "created_at": r[6].isoformat() if r[6] else None,
+                    "revoked_at": r[7].isoformat() if r[7] else None,
+                    "last_used_at": r[8].isoformat() if r[8] else None,
+                }
+                for r in rows
+            ]
+        with _MEM_LOCK:
+            return [
+                {k: v for k, v in item.items() if k != "key_hash"}
+                for item in _MEM_STATE["api_keys"].values()
+                if item.get("owner_id") == owner_id
+            ]
+
+    def revoke_key(self, key_id: str, owner_id: str) -> bool:
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                res = conn.execute(
+                    "UPDATE autolysis_api_keys SET revoked_at = %s WHERE id = %s AND owner_id = %s AND revoked_at IS NULL",
+                    (now, key_id, owner_id),
+                )
+                updated = res.rowcount > 0
+        else:
+            with _MEM_LOCK:
+                item = _MEM_STATE["api_keys"].get(key_id)
+                updated = bool(item and item.get("owner_id") == owner_id and item.get("revoked_at") is None)
+                if updated:
+                    item["revoked_at"] = now.isoformat()
+        if updated:
+            AuditRepository().log_event(owner_id, "api_key.revoked", "api_key", key_id)
+        return updated
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AUDIT & USAGE REPOSITORIES
+# ─────────────────────────────────────────────────────────────────────────────
+
+class AuditRepository:
+    def log_event(
+        self,
+        actor_id: str,
+        action: str,
+        resource_type: str,
+        resource_id: str,
+        workspace_id: str | None = None,
+        metadata: dict | None = None,
+    ) -> dict:
+        evt_id = f"evt_{uuid.uuid4().hex[:16]}"
+        now = _now_utc()
+        event = {
+            "id": evt_id,
+            "actor_id": actor_id,
+            "workspace_id": workspace_id,
+            "action": action,
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+            "metadata": metadata or {},
+            "created_at": now.isoformat(),
+        }
+        pool = db._get_postgres_pool()
+        if pool:
+            try:
+                with pool.connection() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO autolysis_audit_events (id, actor_id, workspace_id, action, resource_type, resource_id, metadata, created_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                        """,
+                        (evt_id, actor_id, workspace_id, action, resource_type, resource_id, json.dumps(event["metadata"]), now),
+                    )
+            except Exception as exc:
+                logger.warning("audit_log_postgres_skipped", error=str(exc)[:120])
+        else:
+            with _MEM_LOCK:
+                _MEM_STATE["audit_events"].append(event)
+                if len(_MEM_STATE["audit_events"]) > 1000:
+                    del _MEM_STATE["audit_events"][:200]
+        return event
+
+    def list_events(self, actor_id: str, limit: int = 50) -> list[dict]:
+        lim = max(1, min(200, int(limit)))
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, actor_id, workspace_id, action, resource_type, resource_id, metadata, created_at
+                    FROM autolysis_audit_events
+                    WHERE actor_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                    """,
+                    (actor_id, lim),
+                ).fetchall()
+            return [
+                {
+                    "id": r[0], "actor_id": r[1], "workspace_id": r[2], "action": r[3],
+                    "resource_type": r[4], "resource_id": r[5], "metadata": r[6],
+                    "created_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+                }
+                for r in rows
+            ]
+        with _MEM_LOCK:
+            matching = [e for e in reversed(_MEM_STATE["audit_events"]) if e["actor_id"] == actor_id]
+            return matching[:lim]
+
+
+class UsageRepository:
+    def record_job_usage(
+        self,
+        owner_id: str,
+        workspace_id: str | None = None,
+        llm_tokens: int = 0,
+        storage_bytes: int = 0,
+    ) -> dict:
+        ym = _period_ym()
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            rec_id = f"use_{uuid.uuid4().hex[:16]}"
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_usage_records (id, owner_id, workspace_id, period_ym, jobs_count, llm_tokens, storage_bytes, updated_at)
+                    VALUES (%s, %s, %s, %s, 1, %s, %s, %s)
+                    ON CONFLICT (owner_id, period_ym) DO UPDATE SET
+                        jobs_count = autolysis_usage_records.jobs_count + 1,
+                        llm_tokens = autolysis_usage_records.llm_tokens + EXCLUDED.llm_tokens,
+                        storage_bytes = autolysis_usage_records.storage_bytes + EXCLUDED.storage_bytes,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    (rec_id, owner_id, workspace_id, ym, int(llm_tokens), int(storage_bytes), now),
+                )
+        else:
+            with _MEM_LOCK:
+                key = (owner_id, ym)
+                cur = _MEM_STATE["usage"].setdefault(key, {
+                    "owner_id": owner_id, "period_ym": ym, "jobs_count": 0, "llm_tokens": 0, "storage_bytes": 0,
+                })
+                cur["jobs_count"] += 1
+                cur["llm_tokens"] += int(llm_tokens)
+                cur["storage_bytes"] += int(storage_bytes)
+                cur["updated_at"] = now.isoformat()
+                return dict(cur)
+        return self.get_usage_summary(owner_id)
+
+    def get_usage_summary(self, owner_id: str, plan_tier: str = "free") -> dict:
+        ym = _period_ym()
+        tier = plan_tier if plan_tier in PLAN_LIMITS else "free"
+        limits = PLAN_LIMITS[tier]
+        row_data = {"jobs_count": 0, "llm_tokens": 0, "storage_bytes": 0}
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    "SELECT jobs_count, llm_tokens, storage_bytes FROM autolysis_usage_records WHERE owner_id = %s AND period_ym = %s",
+                    (owner_id, ym),
+                ).fetchone()
+            if row:
+                row_data = {"jobs_count": row[0], "llm_tokens": row[1], "storage_bytes": row[2]}
+        else:
+            with _MEM_LOCK:
+                cur = _MEM_STATE["usage"].get((owner_id, ym))
+                if cur:
+                    row_data = {
+                        "jobs_count": cur["jobs_count"],
+                        "llm_tokens": cur["llm_tokens"],
+                        "storage_bytes": cur["storage_bytes"],
+                    }
+        quota = limits["monthly_jobs"]
+        return {
+            "owner_id": owner_id,
+            "period": ym,
+            "plan_tier": tier,
+            "limits": limits,
+            "available_tiers": PLAN_LIMITS,
+            "usage": row_data,
+            "quota_remaining": (max(0, quota - row_data["jobs_count"]) if quota is not None else None),
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REVOCATION & DELETION WORKFLOWS
+# ─────────────────────────────────────────────────────────────────────────────
+
+def revoke_report(job_id: str, owner_id: str) -> bool:
+    """Revoke report sharing/access for an owned job immediately."""
+    report = db.get_report_by_job(job_id, owner_id)
+    if not report:
+        return False
+    share_token = report.get("share_token") or ""
+    pool = db._get_postgres_pool()
+    if pool:
+        with pool.connection() as conn:
+            conn.execute(
+                "UPDATE autolysis_reports SET share_token = NULL, expires_at = NOW() WHERE job_id = %s AND owner_id = %s",
+                (job_id, owner_id),
+            )
+    else:
+        db._mock_store.get("reports", {}).pop(job_id, None)
+        if share_token:
+            db._mock_store.get("tokens", {}).pop(share_token, None)
+        client = db._get_transient_redis()
+        if client:
+            client.delete(db._key("reports", job_id))
+            if share_token:
+                client.delete(db._key("tokens", share_token))
+    storage_repo.delete_object(f"reports/{job_id}.parquet")
+    AuditRepository().log_event(owner_id, "report.revoked", "report", job_id)
+    return True
+
+
+def delete_user_data(owner_id: str) -> dict:
+    """Delete all persistent and transient resources owned by `owner_id`."""
+    deleted = {"workspaces": 0, "api_keys": 0, "jobs": 0, "reports": 0}
+    pool = db._get_postgres_pool()
+    if pool:
+        with pool.connection() as conn:
+            r1 = conn.execute("DELETE FROM autolysis_reports WHERE owner_id = %s", (owner_id,))
+            r2 = conn.execute("DELETE FROM autolysis_jobs WHERE owner_id = %s", (owner_id,))
+            r3 = conn.execute("DELETE FROM autolysis_api_keys WHERE owner_id = %s", (owner_id,))
+            r4 = conn.execute("DELETE FROM autolysis_workspaces WHERE owner_id = %s", (owner_id,))
+            conn.execute("DELETE FROM autolysis_workspace_members WHERE user_id = %s", (owner_id,))
+            conn.execute("DELETE FROM autolysis_usage_records WHERE owner_id = %s", (owner_id,))
+            deleted["reports"] = r1.rowcount
+            deleted["jobs"] = r2.rowcount
+            deleted["api_keys"] = r3.rowcount
+            deleted["workspaces"] = r4.rowcount
+    else:
+        reports_map = db._mock_store.get("reports", {})
+        for jid in [k for k, v in reports_map.items() if v.get("owner_id") == owner_id]:
+            tok = reports_map[jid].get("share_token")
+            if tok:
+                db._mock_store.get("tokens", {}).pop(tok, None)
+            reports_map.pop(jid, None)
+            storage_repo.delete_object(f"reports/{jid}.parquet")
+            deleted["reports"] += 1
+
+        jobs_map = db._mock_store.get("jobs", {})
+        for jid in [k for k, v in jobs_map.items() if v.get("owner_id") == owner_id]:
+            jobs_map.pop(jid, None)
+            deleted["jobs"] += 1
+
+        with _MEM_LOCK:
+            for kid in [k for k, v in _MEM_STATE["api_keys"].items() if v.get("owner_id") == owner_id]:
+                _MEM_STATE["api_keys"].pop(kid, None)
+                deleted["api_keys"] += 1
+            owned_ws = [k for k, v in _MEM_STATE["workspaces"].items() if v.get("owner_id") == owner_id]
+            for wsid in owned_ws:
+                _MEM_STATE["workspaces"].pop(wsid, None)
+                deleted["workspaces"] += 1
+            for mkey in [k for k in _MEM_STATE["members"] if k[0] in owned_ws or k[1] == owner_id]:
+                _MEM_STATE["members"].pop(mkey, None)
+            for ukey in [k for k in _MEM_STATE["usage"] if k[0] == owner_id]:
+                _MEM_STATE["usage"].pop(ukey, None)
+
+    AuditRepository().log_event(owner_id, "account.data_deleted", "user", owner_id, metadata=deleted)
+    return deleted
+
+
+workspaces_repo = WorkspaceRepository()
+api_keys_repo = ApiKeyRepository()
+audit_repo = AuditRepository()
+usage_repo = UsageRepository()
