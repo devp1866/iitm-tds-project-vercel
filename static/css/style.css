@@ -1152,6 +1152,14 @@ a:hover { color: var(--clr-mint); }
   opacity: 1;
   pointer-events: auto;
 }
+/* Schema preview — shown/hidden via .hidden class toggle */
+#schema-preview-overlay:not(.hidden) {
+  opacity: 1;
+  pointer-events: auto;
+}
+#schema-preview-overlay:not(.hidden) .modal {
+  transform: translateY(0) scale(1);
+}
 
 .modal {
   background: var(--clr-bg-mid);
@@ -1451,4 +1459,19 @@ a:hover { color: var(--clr-mint); }
   .modal { margin: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; max-height: 90vh; }
   .modal-overlay { align-items: flex-end; }
   .auth-controls #auth-user-btn { max-width: 110px; }
+}
+
+/* ─── Accessibility (WCAG 2.2 AA) ─────────────────────────────────────────── */
+:focus-visible {
+  outline: 2px solid var(--clr-sky);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

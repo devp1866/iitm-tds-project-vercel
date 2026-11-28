@@ -109,55 +109,67 @@
   </section>
 
   <!-- ═══════════════════════════════════════ PROGRESS ════════════════════════ -->
-  <section id="progress-section" class="hidden" style="padding-top: 80px;">
+  <section id="progress-section" class="hidden" style="padding-top: 80px;" aria-live="polite" aria-label="Analysis progress">
     <div class="container-sm">
       <div class="progress-container">
         <h2 style="font-size:1.5rem; font-weight:700; margin-bottom:8px;">Analyzing Your Data</h2>
         <p class="text-muted mb-lg">Sit tight — this usually takes 15–45 seconds</p>
 
         <!-- Stage dots -->
-        <div class="progress-stages mb-lg">
-          <div class="stage active" id="stage-0-wrap">
+        <div class="progress-stages mb-lg" role="list">
+          <div class="stage active" id="stage-0-wrap" role="listitem">
             <div class="stage-dot" id="stage-0">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg>
             </div>
             <span class="stage-label">Reading</span>
           </div>
-          <div class="stage" id="stage-1-wrap">
+          <div class="stage" id="stage-1-wrap" role="listitem">
             <div class="stage-dot" id="stage-1">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
             </div>
             <span class="stage-label">Statistics</span>
           </div>
-          <div class="stage" id="stage-2-wrap">
+          <div class="stage" id="stage-2-wrap" role="listitem">
             <div class="stage-dot" id="stage-2">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94"/></svg>
             </div>
             <span class="stage-label">ML Analysis</span>
           </div>
-          <div class="stage" id="stage-3-wrap">
+          <div class="stage" id="stage-3-wrap" role="listitem">
             <div class="stage-dot" id="stage-3">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
             </div>
             <span class="stage-label">Charts</span>
           </div>
-          <div class="stage" id="stage-4-wrap">
+          <div class="stage" id="stage-4-wrap" role="listitem">
             <div class="stage-dot" id="stage-4">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 12h8M12 8v8"/></svg>
             </div>
             <span class="stage-label">AI Story</span>
           </div>
-          <div class="stage" id="stage-5-wrap">
+          <div class="stage" id="stage-5-wrap" role="listitem">
             <div class="stage-dot" id="stage-5">✓</div>
             <span class="stage-label">Done</span>
           </div>
         </div>
 
-        <div class="progress-bar-wrap">
+        <div class="progress-bar-wrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-wrap">
           <div class="progress-bar" id="progress-bar" style="width:0%"></div>
         </div>
-        <div class="progress-label" id="progress-label">Starting analysis...</div>
+        <div class="progress-label" id="progress-label" aria-live="polite">Starting analysis...</div>
         <div class="progress-pct" id="progress-pct">0%</div>
+
+        <!-- Cancel button -->
+        <button
+          id="cancel-job-btn"
+          class="btn btn-ghost btn-sm"
+          onclick="cancelCurrentJob()"
+          style="margin-top:20px; color:var(--clr-text-muted); font-size:0.8rem;"
+          aria-label="Cancel analysis"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="vertical-align:middle;margin-right:4px"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          Cancel analysis
+        </button>
       </div>
     </div>
   </section>
@@ -175,33 +187,33 @@
         <div class="results-actions">
           <!-- Share URL bar -->
           <div class="share-bar">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--clr-sky)" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--clr-sky)" stroke-width="2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
             <input class="share-url" id="share-url-input" readonly placeholder="Share link loading..." aria-label="Share URL">
-            <button class="btn btn-secondary btn-sm" onclick="copyShareLink()">Copy</button>
+            <button class="btn btn-secondary btn-sm" onclick="copyShareLink()" aria-label="Copy share link">Copy</button>
           </div>
-          <button class="btn btn-primary btn-sm" id="download-pdf-btn" onclick="downloadPDF()">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <button class="btn btn-primary btn-sm" id="download-pdf-btn" onclick="downloadPDF()" aria-label="Download PDF report">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             Download PDF
           </button>
         </div>
       </div>
 
       <!-- Tab bar -->
-      <div class="tab-bar mb-lg">
-        <button class="tab-btn active" data-tab="report">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      <div class="tab-bar mb-lg" role="tablist" aria-label="Report sections">
+        <button class="tab-btn active" id="tab-btn-report" data-tab="report" role="tab" aria-selected="true" aria-controls="panel-report">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           Report
         </button>
-        <button class="tab-btn" data-tab="charts">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <button class="tab-btn" id="tab-btn-charts" data-tab="charts" role="tab" aria-selected="false" aria-controls="panel-charts">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           Charts
         </button>
-        <button class="tab-btn" data-tab="anomalies">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <button class="tab-btn" id="tab-btn-anomalies" data-tab="anomalies" role="tab" aria-selected="false" aria-controls="panel-anomalies">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
           Anomalies
         </button>
-        <button class="tab-btn" data-tab="stats">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        <button class="tab-btn" id="tab-btn-stats" data-tab="stats" role="tab" aria-selected="false" aria-controls="panel-stats">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
           Column Stats
         </button>
       </div>
@@ -209,24 +221,24 @@
       <!-- Tab Panels -->
 
       <!-- Report -->
-      <div class="tab-panel active" data-panel="report">
+      <div class="tab-panel active" id="panel-report" data-panel="report" role="tabpanel" aria-labelledby="tab-btn-report">
         <div class="card card-pad markdown-body" id="tab-report-content"></div>
       </div>
 
       <!-- Charts -->
-      <div class="tab-panel" data-panel="charts">
+      <div class="tab-panel" id="panel-charts" data-panel="charts" role="tabpanel" aria-labelledby="tab-btn-charts">
         <div id="charts-grid" class="charts-grid"></div>
       </div>
 
       <!-- Anomalies -->
-      <div class="tab-panel" data-panel="anomalies">
+      <div class="tab-panel" id="panel-anomalies" data-panel="anomalies" role="tabpanel" aria-labelledby="tab-btn-anomalies">
         <div class="card card-pad" id="anomaly-summary">
           <p class="text-muted">Loading anomaly data...</p>
         </div>
       </div>
 
       <!-- Stats Table -->
-      <div class="tab-panel" data-panel="stats">
+      <div class="tab-panel" id="panel-stats" data-panel="stats" role="tabpanel" aria-labelledby="tab-btn-stats">
         <div class="card">
           <div style="padding:16px 20px; border-bottom:1px solid var(--clr-border); display:flex; align-items:center; gap:10px;">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--clr-sky)" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
@@ -254,6 +266,31 @@
   </section>
 
 </main>
+
+<!-- ═══════════════════════ SCHEMA PREVIEW MODAL ═══════════════════════════ -->
+<div id="schema-preview-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="schema-preview-title">
+  <div class="modal" style="max-width:680px; width:95%; max-height:85vh; display:flex; flex-direction:column;">
+    <div class="modal-header">
+      <div>
+        <h3 class="modal-title" id="schema-preview-title">📋 Dataset Preview</h3>
+        <p style="margin:0; color:var(--clr-text-muted); font-size:0.8rem;" id="schema-file-info"></p>
+      </div>
+      <button class="btn btn-ghost btn-sm" onclick="dismissSchemaPreview()" aria-label="Close preview">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" id="schema-preview-body" style="overflow-y:auto; flex:1;">
+      <!-- Filled by JS -->
+    </div>
+    <div style="padding:16px 24px; display:flex; gap:10px; border-top:1px solid var(--clr-border); flex-shrink:0;">
+      <button class="btn btn-primary" id="schema-confirm-btn" onclick="confirmSchemaAndSubmit()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+        Start Analysis
+      </button>
+      <button class="btn btn-ghost" onclick="dismissSchemaPreview()">Pick different file</button>
+    </div>
+  </div>
+</div>
 
 <!-- ═══════════════════════ AI CHAT DRAWER ════════════════════════════════ -->
 <aside id="chat-drawer" class="chat-drawer" aria-label="AI chat assistant" role="complementary">

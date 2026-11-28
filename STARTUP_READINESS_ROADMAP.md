@@ -1,8 +1,8 @@
 # Autolysis — Startup Readiness Roadmap
 
-> **Status:** Phase 1 implementation in progress
-> **Prepared:** 2026-11-03
-> **Next action:** Complete staging configuration and end-to-end auth/worker verification
+> **Status:** Phase 1 complete (commit `8dd8dd3`). Phase 2 UX, transparency & WCAG slice complete.
+> **Prepared:** 2026-11-03 | **Updated:** 2026-11-28
+> **Next action:** Phase 2 continuation (sample dataset onboarding, XLSX/JSON/TSV/Parquet, i18n keys, Sentry/OTel, Playwright E2E) → Phase 3 (Neon Postgres & persistence)
 
 ## 1. Product direction
 

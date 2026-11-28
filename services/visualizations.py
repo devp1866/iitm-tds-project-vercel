@@ -115,6 +115,11 @@ def generate_smart_charts(df, anomaly_data: dict = None) -> list[dict]:
     if len(numeric_cols) >= 2:
         charts.append(_cluster_scatter(df, numeric_cols[:2]))
 
+    # 9. Missing-value heatmap (if any nulls)
+    null_counts = df.isnull().sum()
+    if null_counts.any():
+        charts.append(_missing_value_heatmap(df))
+
     # Filter out None results
     charts = [c for c in charts if c is not None]
     logger.info("charts_generated", count=len(charts))
@@ -342,6 +347,48 @@ def _cluster_scatter(df: pd.DataFrame, cols: list) -> dict:
         return {"title": "Cluster Analysis", "type": "cluster_scatter", "figure": json.loads(fig.to_json())}
     except Exception as e:
         logger.warning("chart_failed", chart="cluster_scatter", error=str(e))
+        return None
+
+
+def _missing_value_heatmap(df: pd.DataFrame) -> dict:
+    """Heatmap showing null count per column, sorted descending."""
+    try:
+        null_counts = df.isnull().sum()
+        null_counts = null_counts[null_counts > 0].sort_values(ascending=False)
+        if null_counts.empty:
+            return None
+        pct = (null_counts / len(df) * 100).round(1)
+        cols = null_counts.index.tolist()
+        counts = null_counts.values.tolist()
+        pcts = pct.values.tolist()
+
+        fig = go.Figure(go.Bar(
+            x=cols,
+            y=counts,
+            marker=dict(
+                color=pcts,
+                colorscale=[[0, PALETTE["slate"]], [0.5, PALETTE["sky"]], [1, PALETTE["anomaly"]]],
+                showscale=True,
+                colorbar=dict(
+                    title=dict(text="% Missing", font=dict(color=PALETTE["text_muted"])),
+                    thickness=12,
+                    outlinewidth=0,
+                    tickfont=dict(color=PALETTE["text_muted"]),
+                ),
+            ),
+            text=[f"{p}%" for p in pcts],
+            textposition="outside",
+            hovertemplate="<b>%{x}</b><br>Missing: %{y} rows (%{text})<extra></extra>",
+        ))
+        fig.update_layout(
+            **_BASE_LAYOUT,
+            title=dict(text="Missing Values per Column", font=dict(size=14)),
+            yaxis_title="Missing Count",
+        )
+        fig.update_xaxes(tickangle=-30)
+        return {"title": "Missing Values", "type": "missing_heatmap", "figure": json.loads(fig.to_json())}
+    except Exception as e:
+        logger.warning("chart_failed", chart="missing_heatmap", error=str(e))
         return None
 
 

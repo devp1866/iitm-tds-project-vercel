@@ -99,3 +99,20 @@ def test_run_analysis_job_with_cleaning(
     mock_update.assert_called_with(
         "job_456", "done", progress=100, progress_label="Analysis complete!"
     )
+
+
+def test_build_full_readme_includes_methodology_and_limitations():
+    """Verify every generated report includes transparent methodology and limitations."""
+    from jobs.job_queue import _build_full_readme
+
+    df = pl.DataFrame({
+        "revenue": [100.0, 200.0, None, 400.0],
+        "region": ["North", "South", "East", "West"],
+    })
+    md = _build_full_readme("AI story summary.", df, "sales.csv", anomaly_data={"anomaly_count": 0})
+
+    assert "# Analysis Report — `sales.csv`" in md
+    assert "Methodology & Limitations" in md
+    assert "Isolation Forest" in md
+    assert "Limitations:" in md
+    assert "Missing Values" in md

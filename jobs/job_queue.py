@@ -324,4 +324,20 @@ def _build_full_readme(
         })
         md += _df_to_markdown(missing_df) + "\n\n"
 
+    # Methodology & Limitations
+    md += "---\n\n## 🔬 Methodology & Limitations\n\n"
+    md += (
+        "| Step | Method | Notes |\n"
+        "|------|--------|-------|\n"
+        "| Statistical analysis | Polars native aggregation | Mean, median, std, quartiles, skewness |\n"
+        "| Outlier detection | IQR method (1.5× fence) | Applied per numeric column |\n"
+        "| Anomaly detection | Isolation Forest | contamination auto-tuned, max 5,000 rows sampled |\n"
+        "| Clustering | KMeans with elbow method | k=2–6 auto-selected, max 5,000 rows |\n"
+        "| AI narrative | Gemini 3.8 Flash | Based on statistical summaries; raw data not sent to AI |\n\n"
+        "> **Limitations:** AI findings should be verified independently. "
+        "Analysis is based on statistical summaries — not all patterns may be detected. "
+        "Dataset was truncated to 100,000 rows if larger. "
+        "Anomaly detection requires at least 2 numeric columns.\n"
+    )
+
     return md

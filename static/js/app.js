@@ -75,6 +75,21 @@ function initUploadZone() {
     if (removeBtn && removeBtn.contains(e.target)) return;
     fileInput.click();
   });
+  zone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (removeBtn && removeBtn.contains(e.target)) return;
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const schemaOverlay = document.getElementById('schema-preview-overlay');
+      if (schemaOverlay && !schemaOverlay.classList.contains('hidden')) {
+        dismissSchemaPreview();
+      }
+    }
+  });
   zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('dragover'); });
   zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
   zone.addEventListener('drop', e => {
@@ -110,7 +125,7 @@ function _previewFile(file) {
 
   _selectedFile = file;
 
-  // Show preview, hide upload prompt elements
+  // Show preview chip, fade upload prompt
   const preview = document.getElementById('file-preview');
   const title = document.getElementById('upload-title');
   const sub = document.getElementById('upload-sub');
@@ -128,10 +143,118 @@ function _previewFile(file) {
   if (sub) sub.style.opacity = '0.4';
   if (icon) icon.style.opacity = '0.4';
 
-  // Automatically submit after a short delay for snappy UX
-  setTimeout(() => {
-    if (_selectedFile === file) handleFile(file);
-  }, 300);
+  // Show schema preview modal (PapaParse parses first 100 rows client-side)
+  _showSchemaPreview(file);
+}
+
+// ─── Schema Preview Modal ──────────────────────────────────────────────────────
+function _showSchemaPreview(file) {
+  if (typeof Papa === 'undefined') {
+    // PapaParse not yet loaded — fall through to direct submit
+    handleFile(file);
+    return;
+  }
+
+  const overlay = document.getElementById('schema-preview-overlay');
+  const body = document.getElementById('schema-preview-body');
+  const fileInfo = document.getElementById('schema-file-info');
+  if (!overlay || !body) { handleFile(file); return; }
+
+  if (fileInfo) {
+    const mb = (file.size / 1024 / 1024).toFixed(2);
+    fileInfo.textContent = `${file.name} · ${mb >= 1 ? mb + ' MB' : Math.round(file.size / 1024) + ' KB'}`;
+  }
+  body.innerHTML = '<p style="color:var(--clr-text-muted);padding:16px;">Parsing dataset…</p>';
+  overlay.classList.remove('hidden');
+  overlay.classList.add('open');
+  overlay.setAttribute('aria-hidden', 'false');
+
+  Papa.parse(file, {
+    header: true,
+    preview: 100,
+    skipEmptyLines: true,
+    complete(results) {
+      if (!results.data || !results.data.length) {
+        body.innerHTML = '<p style="color:var(--clr-error);padding:16px;">Could not parse CSV. Check the file format.</p>';
+        return;
+      }
+      const fields = results.meta.fields || [];
+      const totalRows = results.data.length;
+
+      // Infer types from sampled data
+      const typeInfo = fields.map(col => {
+        const vals = results.data.map(r => r[col]).filter(v => v !== '' && v !== null && v !== undefined);
+        const missing = totalRows - vals.length;
+        const missingPct = totalRows ? Math.round(missing / totalRows * 100) : 0;
+        const isNum = vals.length > 0 && vals.every(v => !isNaN(Number(v)));
+        const isDate = !isNum && vals.length > 0 && vals.slice(0, 5).every(v => !isNaN(Date.parse(v)));
+        const type = isNum ? 'number' : isDate ? 'date' : 'text';
+        const sample = vals.length ? String(vals[0]).slice(0, 40) : '—';
+        return { col, type, sample, missing, missingPct };
+      });
+
+      const typeIcon = t => ({ number: '🔢', date: '📅', text: '📝' }[t] || '📝');
+      const typeColor = t => ({ number: 'var(--clr-sky)', date: 'var(--clr-mint)', text: 'var(--clr-text-muted)' }[t] || 'var(--clr-text-muted)');
+
+      const escapeFn = window.escapeHtml || (v => String(v ?? ''));
+      const rows = typeInfo.map(({ col, type, sample, missing, missingPct }) => {
+        const safeCol = escapeFn(col);
+        const safeSample = escapeFn(sample);
+        return `
+        <tr>
+          <td style="font-family:monospace;font-size:0.82rem;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeCol}">${safeCol}</td>
+          <td style="color:${typeColor(type)};font-size:0.8rem;white-space:nowrap;">${typeIcon(type)} ${type}</td>
+          <td style="font-size:0.8rem;color:var(--clr-text-muted);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeSample}">${safeSample}</td>
+          <td style="font-size:0.8rem;text-align:center;color:${missingPct > 30 ? 'var(--clr-peach)' : 'var(--clr-text-muted)'};">${missing > 0 ? missingPct + '%' : '—'}</td>
+        </tr>`;
+      }).join('');
+
+      body.innerHTML = `
+        <div style="padding:12px 20px 0;">
+          <p style="font-size:0.82rem;color:var(--clr-text-muted);margin:0 0 10px;">
+            Previewing first <strong>${totalRows}</strong> rows · <strong>${fields.length}</strong> columns
+            (full dataset sent for analysis)
+          </p>
+          <div style="overflow-x:auto;">
+            <table style="width:100%;border-collapse:collapse;font-size:0.82rem;">
+              <thead>
+                <tr style="border-bottom:1px solid var(--clr-border);">
+                  <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Column</th>
+                  <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Type</th>
+                  <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Sample</th>
+                  <th style="text-align:center;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Missing</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>`;
+    },
+    error(err) {
+      const escapeFn = window.escapeHtml || (v => String(v ?? ''));
+      body.innerHTML = `<p style="color:var(--clr-error);padding:16px;">Parse error: ${escapeFn(err.message)}</p>`;
+    },
+  });
+}
+
+function dismissSchemaPreview() {
+  const overlay = document.getElementById('schema-preview-overlay');
+  if (overlay) {
+    overlay.classList.add('hidden');
+    overlay.classList.remove('open');
+    overlay.setAttribute('aria-hidden', 'true');
+  }
+  _clearPreview();
+}
+
+function confirmSchemaAndSubmit() {
+  const overlay = document.getElementById('schema-preview-overlay');
+  if (overlay) {
+    overlay.classList.add('hidden');
+    overlay.classList.remove('open');
+    overlay.setAttribute('aria-hidden', 'true');
+  }
+  if (_selectedFile) handleFile(_selectedFile);
 }
 
 function _clearPreview() {
@@ -202,15 +325,50 @@ async function pollStatus(jobId) {
       clearInterval(pollInterval);
       toast('error', 'Analysis failed', job.error_msg || 'Unknown error');
       setSection('hero');
+    } else if (job.status === 'cancelled') {
+      clearInterval(pollInterval);
+      toast('info', 'Analysis cancelled');
+      setSection('hero');
     }
   } catch { /* network hiccup — keep polling */ }
 }
 
+// ─── Cancel Current Job ───────────────────────────────────────────────────────
+async function cancelCurrentJob() {
+  if (!currentJobId) return;
+  clearInterval(pollInterval);
+  const btn = document.getElementById('cancel-job-btn');
+  const originalHtml = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Cancelling…'; }
+  try {
+    const res = await (window.AuthModule
+      ? AuthModule.authenticatedFetch(`/job/${currentJobId}`, { method: 'DELETE' })
+      : fetch(`/job/${currentJobId}`, { method: 'DELETE' }));
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      toast('info', 'Analysis cancelled');
+    } else {
+      toast('warning', 'Could not cancel', data.error || 'Try again.');
+    }
+  } catch {
+    toast('warning', 'Could not cancel', 'Network error');
+  }
+  currentJobId = null;
+  window.currentJobId = null;
+  setSection('hero');
+  if (btn) {
+    btn.disabled = false;
+    if (originalHtml) btn.innerHTML = originalHtml;
+  }
+}
+
 function updateProgress(pct, label) {
   const bar = document.getElementById('progress-bar');
+  const barWrap = document.getElementById('progress-bar-wrap');
   const labelEl = document.getElementById('progress-label');
   const pctEl = document.getElementById('progress-pct');
   if (bar) bar.style.width = `${pct}%`;
+  if (barWrap) barWrap.setAttribute('aria-valuenow', String(pct));
   if (labelEl && label) labelEl.textContent = label;
   if (pctEl) pctEl.textContent = `${pct}%`;
 
@@ -230,7 +388,9 @@ function updateProgress(pct, label) {
 
 function resetProgress() {
   const bar = document.getElementById('progress-bar');
+  const barWrap = document.getElementById('progress-bar-wrap');
   if (bar) bar.style.width = '0%';
+  if (barWrap) barWrap.setAttribute('aria-valuenow', '0');
   const labelEl = document.getElementById('progress-label');
   if (labelEl) labelEl.textContent = 'Starting analysis...';
   const pctEl = document.getElementById('progress-pct');
@@ -422,7 +582,11 @@ function initTabs() {
 }
 
 function switchTab(tabId) {
-  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
+  document.querySelectorAll('[data-tab]').forEach(b => {
+    const isActive = b.dataset.tab === tabId;
+    b.classList.toggle('active', isActive);
+    b.setAttribute('aria-selected', String(isActive));
+  });
   document.querySelectorAll('[data-panel]').forEach(p => p.classList.toggle('active', p.dataset.panel === tabId));
 }
 
@@ -553,3 +717,6 @@ window.startNewSession = startNewSession;
 window.copyShareLink = copyShareLink;
 window.downloadPDF = downloadPDF;
 window.switchTab = switchTab;
+window.cancelCurrentJob = cancelCurrentJob;
+window.dismissSchemaPreview = dismissSchemaPreview;
+window.confirmSchemaAndSubmit = confirmSchemaAndSubmit;
