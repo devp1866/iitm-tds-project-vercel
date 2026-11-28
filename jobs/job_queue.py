@@ -53,6 +53,7 @@ logger = structlog.get_logger()
 _redis_client = None
 QUEUE_KEY = "autolysis:phase1:analysis_queue"
 PROCESSING_QUEUE_KEY = "autolysis:phase1:analysis_processing"
+WORKER_HEARTBEAT_KEY = "autolysis:phase1:worker_alive"
 UPLOAD_TTL_SECONDS = int(os.getenv("TRANSIENT_TTL_SECONDS", "7200"))
 MAX_QUEUED_UPLOAD_BYTES = int(os.getenv("MAX_QUEUED_UPLOAD_MB", "10")) * 1024 * 1024
 
@@ -111,7 +112,18 @@ def submit_job(
         "sheet_name": sheet_name,
     }
     queue = _get_redis()
-    if queue and os.getenv("JOB_QUEUE_MODE", "auto").lower() != "thread":
+    queue_mode = os.getenv("JOB_QUEUE_MODE", "auto").lower()
+    use_redis_worker = False
+    if queue and queue_mode != "thread":
+        if queue_mode == "redis":
+            use_redis_worker = True
+        else:
+            try:
+                use_redis_worker = bool(queue.exists(WORKER_HEARTBEAT_KEY))
+            except Exception:
+                use_redis_worker = False
+
+    if use_redis_worker:
         try:
             upload_size = os.path.getsize(file_path)
             if upload_size <= MAX_QUEUED_UPLOAD_BYTES:
@@ -127,6 +139,8 @@ def submit_job(
             logger.info("queue_upload_too_large_thread_fallback", job_id=job_id, bytes=upload_size)
         except Exception as exc:
             logger.warning("queue_submit_failed_thread_fallback", job_id=job_id, error=str(exc)[:160])
+    elif queue and queue_mode == "auto":
+        logger.info("no_live_worker_thread_fallback", job_id=job_id)
 
     thread = threading.Thread(
         target=_run_analysis_job,

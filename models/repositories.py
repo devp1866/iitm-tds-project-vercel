@@ -497,19 +497,23 @@ class UsageRepository:
         pool = db._get_postgres_pool()
         if pool:
             rec_id = f"use_{uuid.uuid4().hex[:16]}"
-            with pool.connection() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO autolysis_usage_records (id, owner_id, workspace_id, period_ym, jobs_count, llm_tokens, storage_bytes, updated_at)
-                    VALUES (%s, %s, %s, %s, 1, %s, %s, %s)
-                    ON CONFLICT (owner_id, period_ym) DO UPDATE SET
-                        jobs_count = autolysis_usage_records.jobs_count + 1,
-                        llm_tokens = autolysis_usage_records.llm_tokens + EXCLUDED.llm_tokens,
-                        storage_bytes = autolysis_usage_records.storage_bytes + EXCLUDED.storage_bytes,
-                        updated_at = EXCLUDED.updated_at
-                    """,
-                    (rec_id, owner_id, workspace_id, ym, int(llm_tokens), int(storage_bytes), now),
-                )
+            try:
+                with pool.connection() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO autolysis_usage_records (id, owner_id, workspace_id, period_ym, jobs_count, llm_tokens, storage_bytes, updated_at)
+                        VALUES (%s, %s, %s, %s, 1, %s, %s, %s)
+                        ON CONFLICT (owner_id, period_ym) DO UPDATE SET
+                            jobs_count = autolysis_usage_records.jobs_count + 1,
+                            llm_tokens = autolysis_usage_records.llm_tokens + EXCLUDED.llm_tokens,
+                            storage_bytes = autolysis_usage_records.storage_bytes + EXCLUDED.storage_bytes,
+                            updated_at = EXCLUDED.updated_at
+                        """,
+                        (rec_id, owner_id, workspace_id, ym, int(llm_tokens), int(storage_bytes), now),
+                    )
+            except Exception as exc:
+                logger.warning("usage_record_postgres_skipped", error=str(exc)[:120])
+                return {"owner_id": owner_id, "period_ym": ym}
         else:
             with _MEM_LOCK:
                 key = (owner_id, ym)

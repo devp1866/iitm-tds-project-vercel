@@ -21,7 +21,9 @@ def _signing_secret() -> bytes:
 
 
 def _local_root() -> str:
-    root = os.getenv("STORAGE_LOCAL_DIR", os.path.join(os.path.dirname(os.path.dirname(__file__)), "tmp_storage"))
+    root = (os.getenv("STORAGE_LOCAL_DIR") or "").strip() or os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "tmp_storage"
+    )
     os.makedirs(root, exist_ok=True)
     return root
 

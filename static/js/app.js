@@ -427,9 +427,11 @@ async function handleFile(file, sheetName = null) {
 
 // ─── Job Polling ──────────────────────────────────────────────────────────────
 let _pollFailures = 0;
+let _pendingPolls = 0;
 function startPolling(jobId) {
   clearInterval(pollInterval);
   _pollFailures = 0;
+  _pendingPolls = 0;
   pollInterval = setInterval(() => pollStatus(jobId), 1800);
 }
 
@@ -448,6 +450,14 @@ async function pollStatus(jobId) {
     }
     _pollFailures = 0;
     updateProgress(job.progress || 0, job.progress_label || '');
+    if (job.status === 'pending' && (job.progress || 0) === 0) {
+      _pendingPolls += 1;
+      if (_pendingPolls === 20) {
+        toast('warning', 'Still queued…', 'No background worker picked up this job yet.');
+      }
+    } else {
+      _pendingPolls = 0;
+    }
     if (job.status === 'done') {
       clearInterval(pollInterval);
       await fetchAndShowResult(jobId);

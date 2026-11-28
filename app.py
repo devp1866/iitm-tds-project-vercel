@@ -68,7 +68,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "false").lower() == "true",
 )
-app.config["UPLOAD_FOLDER"] = os.getenv("UPLOAD_FOLDER", tempfile.gettempdir())
+app.config["UPLOAD_FOLDER"] = (os.getenv("UPLOAD_FOLDER") or "").strip() or tempfile.gettempdir()
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MAX_FILE_SIZE_MB", 50)) * 1024 * 1024
 
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
@@ -96,7 +96,8 @@ def add_request_metadata(response):
     if started is not None:
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         record_request(response.status_code, duration_ms)
-        logger.info(
+        log_fn = logger.debug if (request.method == "GET" and request.path.startswith("/status/") and response.status_code == 200) else logger.info
+        log_fn(
             "request_complete",
             request_id=request_id,
             trace_id=trace_id,

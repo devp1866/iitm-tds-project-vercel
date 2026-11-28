@@ -116,3 +116,30 @@ def test_build_full_readme_includes_methodology_and_limitations():
     assert "Isolation Forest" in md
     assert "Limitations:" in md
     assert "Missing Values" in md
+
+
+@patch("jobs.job_queue.threading.Thread")
+@patch("jobs.job_queue.create_job")
+def test_submit_job_auto_mode_falls_back_to_thread_without_worker(mock_create_job, mock_thread, tmp_path, monkeypatch):
+    """When JOB_QUEUE_MODE=auto and no Redis worker heartbeat exists, run in local thread."""
+    monkeypatch.setenv("JOB_QUEUE_MODE", "auto")
+    f = tmp_path / "sample.csv"
+    f.write_text("a,b\n1,2\n", encoding="utf-8")
+
+    fake_queue = MagicMock()
+    fake_queue.exists.return_value = 0
+
+    with patch("jobs.job_queue._get_redis", return_value=fake_queue):
+        submit_job(str(f), "sample.csv", "csv")
+
+    fake_queue.rpush.assert_not_called()
+    mock_thread.assert_called_once()
+
+    # With active worker heartbeat, submit_job enqueues onto Redis
+    fake_queue.exists.return_value = 1
+    mock_thread.reset_mock()
+    with patch("jobs.job_queue._get_redis", return_value=fake_queue):
+        submit_job(str(f), "sample.csv", "csv")
+
+    fake_queue.rpush.assert_called_once()
+    mock_thread.assert_not_called()

@@ -13,7 +13,13 @@ import tempfile
 import threading
 import time
 
-from jobs.job_queue import QUEUE_KEY, PROCESSING_QUEUE_KEY, _get_redis, _run_analysis_job
+from jobs.job_queue import (
+    QUEUE_KEY,
+    PROCESSING_QUEUE_KEY,
+    WORKER_HEARTBEAT_KEY,
+    _get_redis,
+    _run_analysis_job,
+)
 from models.db import update_job_status
 from services.metrics import record_job_event
 
@@ -65,39 +71,59 @@ def main():
             queue.rpush(QUEUE_KEY, item)
         queue.delete(PROCESSING_QUEUE_KEY)
 
-    while _running:
-        item = queue.brpoplpush(QUEUE_KEY, PROCESSING_QUEUE_KEY, timeout=5)
-        if not item:
-            continue
-        payload = {}
-        upload_key = None
+    def _heartbeat():
+        while _running:
+            try:
+                queue.setex(WORKER_HEARTBEAT_KEY, 15, "1")
+            except Exception:
+                pass
+            time.sleep(5)
+
+    try:
+        queue.setex(WORKER_HEARTBEAT_KEY, 15, "1")
+    except Exception:
+        pass
+    threading.Thread(target=_heartbeat, daemon=True).start()
+
+    try:
+        while _running:
+            item = queue.brpoplpush(QUEUE_KEY, PROCESSING_QUEUE_KEY, timeout=5)
+            if not item:
+                continue
+            payload = {}
+            upload_key = None
+            try:
+                payload = json.loads(item)
+                upload_key = payload.get("upload_key")
+                encoded = queue.get(upload_key) if upload_key else None
+                if not encoded:
+                    raise RuntimeError("Queued upload expired before worker picked it up")
+                file_path = os.path.join(tempfile.gettempdir(), f"{payload['job_id']}.{payload['file_ext']}")
+                with open(file_path, "wb") as handle:
+                    handle.write(base64.b64decode(encoded))
+                _run_with_timeout(
+                    payload["job_id"],
+                    file_path,
+                    payload["filename"],
+                    payload["file_ext"],
+                    payload.get("enable_cleaning", False),
+                    payload.get("owner_id", "local-dev"),
+                    payload.get("sheet_name"),
+                )
+                if upload_key:
+                    queue.delete(upload_key)
+            except Exception as exc:
+                job_id = payload.get("job_id") if payload else None
+                if job_id:
+                    update_job_status(job_id, "error", error_msg="Worker could not process this job.")
+                print(f"worker job failure: {exc}", flush=True)
+            finally:
+                queue.lrem(PROCESSING_QUEUE_KEY, 1, item)
+    finally:
         try:
-            payload = json.loads(item)
-            upload_key = payload.get("upload_key")
-            encoded = queue.get(upload_key) if upload_key else None
-            if not encoded:
-                raise RuntimeError("Queued upload expired before worker picked it up")
-            file_path = os.path.join(tempfile.gettempdir(), f"{payload['job_id']}.{payload['file_ext']}")
-            with open(file_path, "wb") as handle:
-                handle.write(base64.b64decode(encoded))
-            _run_with_timeout(
-                payload["job_id"],
-                file_path,
-                payload["filename"],
-                payload["file_ext"],
-                payload.get("enable_cleaning", False),
-                payload.get("owner_id", "local-dev"),
-                payload.get("sheet_name"),
-            )
-            if upload_key:
-                queue.delete(upload_key)
-        except Exception as exc:
-            job_id = payload.get("job_id") if payload else None
-            if job_id:
-                update_job_status(job_id, "error", error_msg="Worker could not process this job.")
-            print(f"worker job failure: {exc}", flush=True)
-        finally:
-            queue.lrem(PROCESSING_QUEUE_KEY, 1, item)
+            queue.delete(WORKER_HEARTBEAT_KEY)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
