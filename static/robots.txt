@@ -14,4 +14,4 @@ Disallow: /api/
 Disallow: /health
 Disallow: /static/
 
-Sitemap: https://iitm-tds-project-vercel.vercel.app/sitemap.xml
+Sitemap: https://autolysis.onrender.com/sitemap.xml

@@ -1,25 +1,12 @@
 # Autolysis v2 | Intelligent Data Analysis Platform
 
-**Deployment:** Render web service (see deployment instructions below)
+**Deployment:** Render Docker web service (`render.yaml` + `Dockerfile`)
 
-**Autolysis** is an AI-powered automated data analysis platform. Upload a CSV file and get instant interactive charts, ML anomaly detection, statistical insights, and AI-narrated reports — with a conversational AI you can chat with about your data.
+**Autolysis** is an AI-powered automated data analysis platform. Upload CSV, TSV, JSON, Parquet, or Excel (`.xlsx`) datasets and get instant interactive Plotly charts, ML anomaly detection, statistical insights, AI-narrated reports, and streaming chat with your data.
 
-See [STARTUP_READINESS_ROADMAP.md](STARTUP_READINESS_ROADMAP.md) for the
-approved three-phase production and internationalization plan.
-
-Phase 1 uses Firebase Authentication email/password accounts only. Uploaded
-datasets and generated reports remain transient and are deleted after the
-configured TTL; persistent report storage and public sharing are disabled for
-now.
-
-When Neon is configured, `DATABASE_URL` is the pooled application connection
-and `DATABASE_URL_UNPOOLED` is used for schema DDL. Jobs and report metadata
-are stored in Neon only until their TTL expires; raw uploaded files are never
-stored in Postgres.
-
-With Redis worker mode enabled, uploads up to `MAX_QUEUED_UPLOAD_MB` are
-carried through Redis with a TTL. Larger uploads use the local worker-thread
-fallback because persistent object storage is intentionally deferred.
+- **Guest Demo Access**: Unsigned visitors can run the bundled Demo CSV (`POST /submit/demo`); custom uploads require verified Firebase email/password authentication when `REQUIRE_AUTH=true`.
+- **Database & State**: When Neon Postgres is configured, `DATABASE_URL` powers pooled runtime queries and `DATABASE_URL_UNPOOLED` runs Alembic schema migrations (`alembic upgrade head`). Raw uploaded datasets are never stored in Postgres.
+- **Redis Queue**: With `UPSTASH_REDIS_TCP_URL` configured, uploads up to `MAX_QUEUED_UPLOAD_MB` use the background worker queue in `docker-entrypoint.sh` with a local thread fallback for larger uploads.
 
 ## ✨ Features
 
@@ -156,10 +143,10 @@ python -m pytest tests/ -v
 
 ## 🚀 Deploy to Render
 
-1. Push to GitHub
-2. Create a Web Service from the repository in [Render](https://render.com)
-3. Select Docker and add the variables from `render.yaml`
-4. Configure Firebase and the optional Upstash REST/TCP URLs for persistence and shared rate limits
+1. Push `main` to GitHub (ensure `.env` and `firebase-credentials.json` stay untracked).
+2. Run database migrations once against Neon: `python -m alembic upgrade head` (`DATABASE_URL_UNPOOLED`).
+3. Create a **Blueprint** or **Docker Web Service** in [Render](https://render.com) using `render.yaml` / `Dockerfile`.
+4. Set required secrets (`GOOGLE_API_KEY`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `UPSTASH_REDIS_*`, `FIREBASE_*`, `SITE_URL`, `WEB3FORMS_KEY`) and authorize your Render domain in Firebase Authentication → Authorized domains.
 
 ## 👨‍💻 Developer
 

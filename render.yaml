@@ -34,11 +34,25 @@ services:
         value: "5"
       - key: WEB3FORMS_KEY
         sync: false
+      - key: GEMINI_PRIMARY_MODEL
+        value: "gemini-3.5-flash-lite"
+      - key: GEMINI_FALLBACK_MODEL
+        value: "gemini-flash-lite-latest"
+      - key: SITE_URL
+        sync: false
+      - key: METRICS_TOKEN
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: FLASK_DEBUG
+        value: "false"
       - key: MAX_FILE_SIZE_MB
         value: "50"
       - key: ENABLE_AGENT_MODE
         value: "false"
       - key: REQUIRE_AUTH
+        value: "true"
+      - key: ALLOW_GUEST_DEMO
         value: "true"
       - key: REQUIRE_VERIFIED_EMAIL
         value: "true"
@@ -46,8 +60,10 @@ services:
         value: "auto"
       - key: TRANSIENT_TTL_SECONDS
         value: "7200"
+      - key: JOB_TIMEOUT_SECONDS
+        value: "300"
       - key: MAX_QUEUED_UPLOAD_MB
         value: "10"
       - key: REPORT_SHARING_ENABLED
-        value: "false"
+        value: "true"
     healthCheckPath: /health

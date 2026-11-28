@@ -6,11 +6,6 @@ env/
 .env
 .env.*
 !.env.example
-node_modules/
-.next/
-dist/
-build/
-.vercel/
 .DS_Store
 
 # Firebase credentials (NEVER commit this)
@@ -22,4 +17,5 @@ firebase-credentials.json
 tmp_storage/
 coverage.xml
 *.tmp
+*.log
 .neon

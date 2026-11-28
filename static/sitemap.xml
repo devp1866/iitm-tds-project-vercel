@@ -5,15 +5,15 @@
         http://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd">
 
   <url>
-    <loc>https://iitm-tds-project-vercel.vercel.app/</loc>
-    <lastmod>2025-08-22</lastmod>
+    <loc>https://autolysis.onrender.com/</loc>
+    <lastmod>2026-11-28</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
 
   <url>
-    <loc>https://iitm-tds-project-vercel.vercel.app/about</loc>
-    <lastmod>2025-08-22</lastmod>
+    <loc>https://autolysis.onrender.com/about</loc>
+    <lastmod>2026-11-28</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
   </url>

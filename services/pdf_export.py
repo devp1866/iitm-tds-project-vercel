@@ -15,7 +15,7 @@ Generates a multi-page branded PDF:
 
 import io
 import os
-import json
+import re
 import structlog
 import markdown as md_lib
 from datetime import datetime
@@ -47,9 +47,10 @@ def generate_pdf(report_data: dict, context: dict) -> bytes:
     shape        = context.get("shape", {})
     cleaning_rep = context.get("cleaning_report", {})
 
-    # Markdown → HTML
+    # Escape raw HTML tags in LLM/dataset-derived markdown before rendering PDF HTML
+    safe_md = re.sub(r"<(?=[a-zA-Z!/])", "&lt;", str(readme_md or ""))
     readme_html = md_lib.markdown(
-        readme_md,
+        safe_md,
         extensions=["tables", "fenced_code", "nl2br"],
     )
 
@@ -94,9 +95,10 @@ def generate_pdf(report_data: dict, context: dict) -> bytes:
 
     pdf_buf = io.BytesIO()
     result = pisa.CreatePDF(
-        io.StringIO(html_content),
+        io.BytesIO(html_content.encode("utf-8")),
         dest=pdf_buf,
         encoding="utf-8",
+        link_callback=lambda uri, rel: "",
     )
 
     if result.err:

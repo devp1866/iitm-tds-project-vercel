@@ -15,6 +15,7 @@ import structlog
 from flask import Flask, render_template, request, jsonify, abort, send_from_directory, Response, stream_with_context, g, session
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from werkzeug.middleware.proxy_fix import ProxyFix
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -62,7 +63,14 @@ app = Flask(
     static_folder=os.path.join(ROOT_DIR, "static"),
     template_folder=os.path.join(ROOT_DIR, "templates"),
 )
-app.secret_key = os.getenv("SECRET_KEY", "dev-secret-key-change-in-prod")
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
+_secret_key = (os.getenv("SECRET_KEY") or "").strip() or "dev-secret-key-change-in-prod"
+if auth_required() and (
+    _secret_key in {"dev-secret-key-change-in-prod", "your-secret-key-change-in-production"}
+    or len(_secret_key) < 16
+):
+    logger.warning("insecure_secret_key_configured", hint="Set a strong random SECRET_KEY (>=32 chars) in production.")
+app.secret_key = _secret_key
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
@@ -135,6 +143,8 @@ def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
@@ -254,16 +264,34 @@ def metrics_endpoint():
 
 @app.route("/robots.txt")
 def robots_txt():
-    """Serve robots.txt at canonical root URL for search engines."""
-    return send_from_directory(app.static_folder, "robots.txt",
-                               mimetype="text/plain")
+    """Serve robots.txt using configured SITE_URL."""
+    base_url = (os.getenv("SITE_URL") or request.url_root).strip().rstrip("/")
+    body = (
+        "User-agent: *\n"
+        "Allow: /\nAllow: /about\nAllow: /privacy\nAllow: /report/\n\n"
+        "Disallow: /submit\nDisallow: /status/\nDisallow: /result/\n"
+        "Disallow: /chat\nDisallow: /column-analyze\nDisallow: /contact\n"
+        "Disallow: /api/\nDisallow: /health\nDisallow: /metrics\nDisallow: /static/\n\n"
+        f"Sitemap: {base_url}/sitemap.xml\n"
+    )
+    return Response(body, mimetype="text/plain")
 
 
 @app.route("/sitemap.xml")
 def sitemap_xml():
-    """Serve sitemap.xml at canonical root URL for search engines."""
-    return send_from_directory(app.static_folder, "sitemap.xml",
-                               mimetype="application/xml")
+    """Serve sitemap.xml using configured SITE_URL."""
+    from xml.sax.saxutils import escape as xml_escape
+
+    base_url = xml_escape((os.getenv("SITE_URL") or request.url_root).strip().rstrip("/"))
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"  <url><loc>{base_url}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n"
+        f"  <url><loc>{base_url}/about</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>\n"
+        f"  <url><loc>{base_url}/privacy</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>\n"
+        "</urlset>\n"
+    )
+    return Response(xml, mimetype="application/xml")
 
 
 @app.route("/favicon.ico")
@@ -774,6 +802,13 @@ def chat_agent():
 # PDF EXPORT
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _safe_download_stem(raw_name: str, fallback: str = "dataset") -> str:
+    """Return an ASCII/HTTP-header-safe filename stem without quotes or CRLF."""
+    stem = (raw_name or fallback).rsplit(".", 1)[0]
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._")
+    return (cleaned[:120] or fallback)
+
+
 @app.route("/export/pdf/<job_id>", methods=["GET"])
 @limiter.limit("10 per hour")
 @require_auth
@@ -802,7 +837,7 @@ def export_pdf(job_id: str):
     try:
         from services.pdf_export import generate_pdf
         pdf_bytes = generate_pdf(report, context)
-        filename = report.get("filename", "report").rsplit(".", 1)[0]
+        filename = _safe_download_stem(report.get("filename", "report"), fallback="report")
         return send_file(
             io.BytesIO(pdf_bytes),
             mimetype="application/pdf",
@@ -849,7 +884,7 @@ def export_cleaned_csv(job_id: str):
     try:
         df = pl.read_parquet(io.BytesIO(df_parquet_bytes))
         csv_bytes = sanitize_csv_frame(df)
-        base_name = report.get("filename", "dataset").rsplit(".", 1)[0]
+        base_name = _safe_download_stem(report.get("filename", "dataset"))
         return Response(
             csv_bytes,
             mimetype="text/csv; charset=utf-8",
@@ -918,4 +953,8 @@ def rate_limited(e):
 # ─────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5000, threaded=True)
+    app.run(
+        debug=os.getenv("FLASK_DEBUG", "false").lower() == "true",
+        port=int(os.getenv("PORT", "5000")),
+        threaded=True,
+    )

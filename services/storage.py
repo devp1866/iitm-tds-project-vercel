@@ -17,7 +17,8 @@ logger = structlog.get_logger()
 
 
 def _signing_secret() -> bytes:
-    return os.getenv("SECRET_KEY", "dev-secret-key-change-in-prod").encode("utf-8")
+    secret = (os.getenv("SECRET_KEY") or "").strip() or "dev-secret-key-change-in-prod"
+    return secret.encode("utf-8")
 
 
 def _local_root() -> str:

@@ -7,4 +7,4 @@ if [ "${JOB_QUEUE_MODE:-auto}" != "thread" ] && [ -n "${UPSTASH_REDIS_TCP_URL:-}
   python -m jobs.worker &
 fi
 
-exec gunicorn --bind 0.0.0.0:8000 --workers 1 --threads 4 --timeout 300 --preload app:app
+exec gunicorn --bind "0.0.0.0:${PORT:-8000}" --workers 1 --threads 4 --timeout 300 --preload app:app

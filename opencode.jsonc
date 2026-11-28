@@ -1,9 +1,0 @@
-{
-  "mcp": {
-    "Neon": {
-      "type": "remote",
-      "url": "https://mcp.neon.tech/mcp?projectId=wandering-term-00546616",
-      "enabled": true
-    }
-  }
-}

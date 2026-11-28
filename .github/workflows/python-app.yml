@@ -13,10 +13,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     
-    - name: Set up Python 3.10
+    - name: Set up Python 3.11
       uses: actions/setup-python@v5
       with:
-        python-version: "3.10"
+        python-version: "3.11"
         
     - name: Install dependencies
       run: |
@@ -35,7 +35,7 @@ jobs:
 
     - name: Basic static security & secret check
       run: |
-        ! git grep -En "AIzaSy[0-9A-Za-z_-]{20}|BEGIN RSA PRIVATE KEY|BEGIN PRIVATE KEY" -- ':!.env*' ':!tests/*'
+        ! git grep -En "AIzaSy[0-9A-Za-z_-]{20}|-----BEGIN [A-Z ]*PRIVATE KEY-----" -- ':!.env*' ':!tests/*' ':!.github/*'
 
     - name: Run tests with pytest
       env:
