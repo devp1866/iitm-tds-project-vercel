@@ -41,7 +41,9 @@ def _init_sentry() -> None:
     if not dsn:
         return
     try:
-        import sentry_sdk
+        import importlib
+
+        sentry_sdk = importlib.import_module("sentry_sdk")
         sentry_sdk.init(dsn=dsn, send_default_pii=False, traces_sample_rate=0.1)
         logger.info("sentry_initialized")
     except Exception as exc:
