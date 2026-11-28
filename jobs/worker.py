@@ -12,6 +12,7 @@ import base64
 import tempfile
 import threading
 import time
+import structlog
 
 from jobs.job_queue import (
     QUEUE_KEY,
@@ -23,8 +24,25 @@ from jobs.job_queue import (
 from models.db import update_job_status
 from services.metrics import record_job_event
 
+logger = structlog.get_logger()
 _running = True
 JOB_TIMEOUT_SECONDS = int(os.getenv("JOB_TIMEOUT_SECONDS", "300"))  # 5-minute wall-clock max
+
+
+def _create_worker_redis(socket_timeout: float):
+    """Build a dedicated Redis TCP client whose socket timeout exceeds blocking poll time."""
+    url = os.getenv("UPSTASH_REDIS_TCP_URL", "")
+    if not url.startswith(("redis://", "rediss://")):
+        return None
+    from redis import Redis
+
+    return Redis.from_url(
+        url,
+        decode_responses=True,
+        socket_connect_timeout=5,
+        socket_timeout=socket_timeout,
+        health_check_interval=30,
+    )
 
 
 def _stop(_signum, _frame):
@@ -58,9 +76,10 @@ def _run_with_timeout(job_id: str, *args):
 def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    queue = _get_redis()
+    queue = _create_worker_redis(socket_timeout=15) or _get_redis()
     if queue is None:
         raise RuntimeError("UPSTASH_REDIS_TCP_URL is required for worker mode")
+    hb_queue = _create_worker_redis(socket_timeout=3) or queue
 
     # Recover jobs that were in-flight when the worker process stopped. The
     # queue is single-consumer in this deployment, so re-queueing these items
@@ -72,22 +91,37 @@ def main():
         queue.delete(PROCESSING_QUEUE_KEY)
 
     def _heartbeat():
+        nonlocal hb_queue
         while _running:
             try:
-                queue.setex(WORKER_HEARTBEAT_KEY, 15, "1")
+                hb_queue.setex(WORKER_HEARTBEAT_KEY, 15, "1")
             except Exception:
-                pass
+                refreshed_hb = _create_worker_redis(socket_timeout=3)
+                if refreshed_hb is not None:
+                    hb_queue = refreshed_hb
             time.sleep(5)
 
     try:
-        queue.setex(WORKER_HEARTBEAT_KEY, 15, "1")
+        hb_queue.setex(WORKER_HEARTBEAT_KEY, 15, "1")
     except Exception:
         pass
     threading.Thread(target=_heartbeat, daemon=True).start()
 
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
     try:
         while _running:
-            item = queue.brpoplpush(QUEUE_KEY, PROCESSING_QUEUE_KEY, timeout=5)
+            try:
+                item = queue.brpoplpush(QUEUE_KEY, PROCESSING_QUEUE_KEY, timeout=5)
+            except (TimeoutError, RedisTimeoutError):
+                continue
+            except Exception as exc:
+                logger.warning("worker_redis_poll_retry", error=str(exc)[:160])
+                time.sleep(2)
+                refreshed = _create_worker_redis(socket_timeout=15)
+                if refreshed is not None:
+                    queue = refreshed
+                continue
             if not item:
                 continue
             payload = {}
@@ -116,12 +150,15 @@ def main():
                 job_id = payload.get("job_id") if payload else None
                 if job_id:
                     update_job_status(job_id, "error", error_msg="Worker could not process this job.")
-                print(f"worker job failure: {exc}", flush=True)
+                logger.warning("worker_job_failed", job_id=job_id, error=str(exc)[:160])
             finally:
-                queue.lrem(PROCESSING_QUEUE_KEY, 1, item)
+                try:
+                    queue.lrem(PROCESSING_QUEUE_KEY, 1, item)
+                except Exception as exc:
+                    logger.warning("worker_lrem_failed", error=str(exc)[:160])
     finally:
         try:
-            queue.delete(WORKER_HEARTBEAT_KEY)
+            hb_queue.delete(WORKER_HEARTBEAT_KEY)
         except Exception:
             pass
 

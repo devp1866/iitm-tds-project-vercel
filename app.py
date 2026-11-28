@@ -106,7 +106,15 @@ def add_request_metadata(response):
     if started is not None:
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         record_request(response.status_code, duration_ms)
-        log_fn = logger.debug if (request.method == "GET" and request.path.startswith("/status/") and response.status_code == 200) else logger.info
+        log_fn = (
+            logger.debug
+            if (
+                request.method == "GET"
+                and response.status_code == 200
+                and (request.path.startswith("/status/") or request.path == "/health")
+            )
+            else logger.info
+        )
         log_fn(
             "request_complete",
             request_id=request_id,
@@ -174,6 +182,19 @@ limiter = Limiter(
     in_memory_fallback_enabled=True,
     swallow_errors=True,
 )
+
+
+@limiter.request_filter
+def _exempt_infra_and_static():
+    """Never rate-limit platform health checks, static assets, or crawlers."""
+    return request.endpoint == "static" or request.path in {
+        "/health",
+        "/metrics",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/favicon.ico",
+        "/favicon.png",
+    }
 
 ALLOWED_EXTENSIONS = {"csv", "tsv", "json", "parquet", "xlsx"}
 MAX_CHAT_MESSAGES = 20
@@ -248,6 +269,7 @@ def public_report(share_token: str):
 
 
 @app.route("/health")
+@limiter.exempt
 def health():
     return jsonify({"status": "ok", "version": "2.0.0"})
 
@@ -265,6 +287,7 @@ def metrics_endpoint():
 
 
 @app.route("/robots.txt")
+@limiter.exempt
 def robots_txt():
     """Serve robots.txt using configured SITE_URL."""
     base_url = (os.getenv("SITE_URL") or request.url_root).strip().rstrip("/")
@@ -280,6 +303,7 @@ def robots_txt():
 
 
 @app.route("/sitemap.xml")
+@limiter.exempt
 def sitemap_xml():
     """Serve sitemap.xml using configured SITE_URL."""
     from xml.sax.saxutils import escape as xml_escape
@@ -298,6 +322,7 @@ def sitemap_xml():
 
 @app.route("/favicon.ico")
 @app.route("/favicon.png")
+@limiter.exempt
 def favicon():
     """Redirect legacy favicon requests to the SVG favicon."""
     return send_from_directory(app.static_folder, "favicon.svg",

@@ -87,3 +87,36 @@ def test_download_headers_sanitize_quotes_and_crlf(monkeypatch):
     disp = res.headers.get("Content-Disposition", "")
     assert "\r" not in disp and "\n" not in disp
     assert disp.count('"') == 2
+
+
+def test_health_and_static_exempt_from_rate_limit():
+    """Health checks and static assets must never hit 429 Too Many Requests."""
+    client = app.test_client()
+    for _ in range(65):
+        assert client.get("/health").status_code == 200
+        assert client.get("/static/favicon.svg").status_code == 200
+
+
+def test_worker_handles_redis_timeout_without_crashing(monkeypatch):
+    """Worker polling survives Redis TimeoutError/network hiccups without exiting 1."""
+    from unittest.mock import MagicMock
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+    import jobs.worker as worker
+
+    fake_queue = MagicMock()
+    fake_queue.lrange.return_value = []
+    calls = {"n": 0}
+
+    def fake_brpoplpush(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RedisTimeoutError("Timeout reading from socket")
+        worker._running = False
+        return None
+
+    fake_queue.brpoplpush.side_effect = fake_brpoplpush
+    monkeypatch.setattr(worker, "_create_worker_redis", lambda socket_timeout=15: fake_queue)
+    monkeypatch.setattr(worker, "_running", True)
+
+    worker.main()
+    assert calls["n"] >= 2
