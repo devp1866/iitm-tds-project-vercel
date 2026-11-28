@@ -3,8 +3,8 @@ services/llm.py — Autolysis v2
 All LLM interactions via Google Gemini — with retry/fallback, Redis cache, streaming.
 
 Model strategy:
-  Primary:  GEMINI_PRIMARY_MODEL (default: gemini-3.8-flash)
-  Fallback: GEMINI_FALLBACK_MODEL (default: gemini-2.0-flash-lite)
+  Primary:  GEMINI_PRIMARY_MODEL (default: gemini-3.5-flash-lite)
+  Fallback: GEMINI_FALLBACK_MODEL (default: gemini-flash-lite-latest)
 
 Features:
   - Exponential backoff retry (3 attempts, 1s/2s/4s waits)
@@ -25,16 +25,34 @@ from services.metrics import record_llm_event
 
 logger = structlog.get_logger()
 
-PRIMARY_MODEL  = os.getenv("GEMINI_PRIMARY_MODEL", "gemini-3.8-flash")
-FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.0-flash-lite")
+PRIMARY_MODEL  = os.getenv("GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
+FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-flash-lite-latest")
 MODEL = PRIMARY_MODEL   # runtime may change per-call
+
+_EXTRA_FALLBACKS = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.7-flash", "gemini-3.8-flash")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # RETRY + FALLBACK HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
 
-_RETRYABLE_CODES = {429, 503, 500}
+_RETRYABLE_CODES = {429, 500, 503, 504}
+_LLM_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "15000"))
+
+
+def _candidate_models(primary: str) -> list[str]:
+    ordered = [primary, FALLBACK_MODEL, *_EXTRA_FALLBACKS]
+    seen: set[str] = set()
+    return [m for m in ordered if m and not (m in seen or seen.add(m))]
+
+
+def _with_timeout(config):
+    if config is None:
+        return types.GenerateContentConfig(http_options=types.HttpOptions(timeout=_LLM_TIMEOUT_MS))
+    if getattr(config, "http_options", None) is None and hasattr(config, "model_copy"):
+        return config.model_copy(update={"http_options": types.HttpOptions(timeout=_LLM_TIMEOUT_MS)})
+    return config
+
 
 def _track_usage(response) -> None:
     """Record LLM call and token counts from Gemini usage_metadata when present."""
@@ -48,41 +66,47 @@ def _track_usage(response) -> None:
 
 def _call_with_retry(client: genai.Client, model: str, contents, config, stream=False):
     """
-    Call Gemini with up to 3 attempts + exponential backoff.
-    On 503/429, automatically retries with fallback model.
+    Call Gemini with fast bounded retry and automatic multi-model fallback.
+    Fails over quickly on 503/504/429/404 instead of stalling on an overloaded model.
     """
-    models_to_try = [model, FALLBACK_MODEL] if model != FALLBACK_MODEL else [model]
+    models_to_try = _candidate_models(model)
+    safe_config = _with_timeout(config)
     last_exc = None
 
     for idx, attempt_model in enumerate(models_to_try):
         if idx > 0:
             record_llm_event("fallbacks")
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 if stream:
                     record_llm_event("calls")
                     return client.models.generate_content_stream(
-                        model=attempt_model, contents=contents, config=config
+                        model=attempt_model, contents=contents, config=safe_config
                     )
                 else:
                     resp = client.models.generate_content(
-                        model=attempt_model, contents=contents, config=config
+                        model=attempt_model, contents=contents, config=safe_config
                     )
                     _track_usage(resp)
                     return resp
             except Exception as e:
                 last_exc = e
                 err_str = str(e)
-                is_retryable = any(str(c) in err_str for c in _RETRYABLE_CODES) or \
-                               "UNAVAILABLE" in err_str or "RESOURCE_EXHAUSTED" in err_str
+                is_missing = "404" in err_str or "NOT_FOUND" in err_str
+                if is_missing:
+                    logger.warning("llm_model_unavailable", model=attempt_model, error=err_str[:120])
+                    break
+                is_retryable = any(str(c) in err_str for c in _RETRYABLE_CODES) or any(
+                    k in err_str for k in ("UNAVAILABLE", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED")
+                )
                 if not is_retryable:
                     record_llm_event("errors")
-                    raise   # non-retryable — propagate immediately
-                wait = 2 ** attempt   # 1s, 2s, 4s
+                    raise
+                wait = 0.5 * (attempt + 1)
                 logger.warning("llm_retry", model=attempt_model, attempt=attempt+1,
                                wait=wait, error=err_str[:120])
-                time.sleep(wait)
-        # all retries exhausted on this model — try fallback
+                if attempt == 0:
+                    time.sleep(wait)
         logger.warning("llm_model_fallback", from_model=attempt_model)
 
     record_llm_event("errors")
@@ -468,20 +492,23 @@ def chat_with_data_stream(context: dict, messages: list):
     contents = _build_chat_contents(system_prompt, messages)
     logger.info("chat_stream_request", message_count=len(messages))
 
-    models_to_try = [PRIMARY_MODEL, FALLBACK_MODEL]
+    models_to_try = _candidate_models(PRIMARY_MODEL)
+    stream_cfg = _with_timeout(types.GenerateContentConfig(temperature=0.5, max_output_tokens=1000))
     for attempt_model in models_to_try:
         try:
             for chunk in client.models.generate_content_stream(
                 model=attempt_model,
                 contents=contents,
-                config=types.GenerateContentConfig(temperature=0.5, max_output_tokens=1000),
+                config=stream_cfg,
             ):
                 if chunk.text:
                     yield chunk.text
             return  # success
         except Exception as e:
             err_str = str(e)
-            is_retryable = any(c in err_str for c in ["503", "429", "UNAVAILABLE", "EXHAUSTED"])
+            is_retryable = any(
+                c in err_str for c in ("503", "504", "429", "404", "UNAVAILABLE", "EXHAUSTED", "DEADLINE_EXCEEDED", "NOT_FOUND")
+            )
             if not is_retryable:
                 raise
             logger.warning("chat_stream_model_fallback", from_model=attempt_model, error=err_str[:120])

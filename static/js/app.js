@@ -432,7 +432,8 @@ function startPolling(jobId) {
   clearInterval(pollInterval);
   _pollFailures = 0;
   _pendingPolls = 0;
-  pollInterval = setInterval(() => pollStatus(jobId), 1800);
+  setTimeout(() => pollStatus(jobId), 300);
+  pollInterval = setInterval(() => pollStatus(jobId), 1200);
 }
 
 const STAGES = [
