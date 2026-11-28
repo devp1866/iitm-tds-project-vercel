@@ -21,6 +21,7 @@ import hashlib
 import structlog
 from google import genai
 from google.genai import types
+from services.metrics import record_llm_event
 
 logger = structlog.get_logger()
 
@@ -35,6 +36,16 @@ MODEL = PRIMARY_MODEL   # runtime may change per-call
 
 _RETRYABLE_CODES = {429, 503, 500}
 
+def _track_usage(response) -> None:
+    """Record LLM call and token counts from Gemini usage_metadata when present."""
+    usage = getattr(response, "usage_metadata", None)
+    raw_in = getattr(usage, "prompt_token_count", 0)
+    raw_out = getattr(usage, "candidates_token_count", 0)
+    prompt_toks = raw_in if isinstance(raw_in, int) and not isinstance(raw_in, bool) else 0
+    output_toks = raw_out if isinstance(raw_out, int) and not isinstance(raw_out, bool) else 0
+    record_llm_event("calls", prompt_tokens=prompt_toks, output_tokens=output_toks)
+
+
 def _call_with_retry(client: genai.Client, model: str, contents, config, stream=False):
     """
     Call Gemini with up to 3 attempts + exponential backoff.
@@ -43,23 +54,29 @@ def _call_with_retry(client: genai.Client, model: str, contents, config, stream=
     models_to_try = [model, FALLBACK_MODEL] if model != FALLBACK_MODEL else [model]
     last_exc = None
 
-    for attempt_model in models_to_try:
+    for idx, attempt_model in enumerate(models_to_try):
+        if idx > 0:
+            record_llm_event("fallbacks")
         for attempt in range(3):
             try:
                 if stream:
+                    record_llm_event("calls")
                     return client.models.generate_content_stream(
                         model=attempt_model, contents=contents, config=config
                     )
                 else:
-                    return client.models.generate_content(
+                    resp = client.models.generate_content(
                         model=attempt_model, contents=contents, config=config
                     )
+                    _track_usage(resp)
+                    return resp
             except Exception as e:
                 last_exc = e
                 err_str = str(e)
                 is_retryable = any(str(c) in err_str for c in _RETRYABLE_CODES) or \
                                "UNAVAILABLE" in err_str or "RESOURCE_EXHAUSTED" in err_str
                 if not is_retryable:
+                    record_llm_event("errors")
                     raise   # non-retryable — propagate immediately
                 wait = 2 ** attempt   # 1s, 2s, 4s
                 logger.warning("llm_retry", model=attempt_model, attempt=attempt+1,
@@ -68,6 +85,7 @@ def _call_with_retry(client: genai.Client, model: str, contents, config, stream=
         # all retries exhausted on this model — try fallback
         logger.warning("llm_model_fallback", from_model=attempt_model)
 
+    record_llm_event("errors")
     raise last_exc or RuntimeError("All LLM attempts failed")
 
 
@@ -116,6 +134,7 @@ def _cache_get(key: str) -> str | None:
     try:
         val = r.get(key)
         if val:
+            record_llm_event("cache_hits")
             logger.info("cache_hit", key=key)
         return val
     except Exception:

@@ -27,8 +27,25 @@ from services.visualizations import generate_column_charts
 from services.analysis import read_dataset, get_column_info, json_serializer, sanitize_csv_frame
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required
+from services.metrics import record_request, record_job_event, get_metrics_snapshot
 
 logger = structlog.get_logger()
+
+
+def _init_sentry() -> None:
+    """Initialize Sentry error monitoring when SENTRY_DSN and sentry-sdk are available."""
+    dsn = os.getenv("SENTRY_DSN", "").strip()
+    if not dsn:
+        return
+    try:
+        import sentry_sdk
+        sentry_sdk.init(dsn=dsn, send_default_pii=False, traces_sample_rate=0.1)
+        logger.info("sentry_initialized")
+    except Exception as exc:
+        logger.warning("sentry_init_skipped", error=str(exc)[:120])
+
+
+_init_sentry()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # APP SETUP
@@ -58,23 +75,32 @@ os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 @app.before_request
 def start_request_context():
     g.request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    traceparent = request.headers.get("traceparent", "")
+    parts = traceparent.split("-") if traceparent else []
+    g.trace_id = parts[1] if len(parts) >= 2 and len(parts[1]) == 32 else uuid.uuid4().hex
     g.request_started_at = time.perf_counter()
 
 
 @app.after_request
 def add_request_metadata(response):
     request_id = getattr(g, "request_id", "")
+    trace_id = getattr(g, "trace_id", "")
     if request_id:
         response.headers["X-Request-ID"] = request_id
+    if trace_id:
+        response.headers["X-Trace-ID"] = trace_id
     started = getattr(g, "request_started_at", None)
     if started is not None:
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        record_request(response.status_code, duration_ms)
         logger.info(
             "request_complete",
             request_id=request_id,
+            trace_id=trace_id,
             method=request.method,
             path=request.path,
             status=response.status_code,
-            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            duration_ms=duration_ms,
         )
     return response
 
@@ -205,6 +231,18 @@ def public_report(share_token: str):
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "version": "2.0.0"})
+
+
+@app.route("/metrics")
+@limiter.exempt
+def metrics_endpoint():
+    """Operational telemetry endpoint (no PII or dataset content)."""
+    expected_token = os.getenv("METRICS_TOKEN", "").strip()
+    if expected_token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header != f"Bearer {expected_token}":
+            return jsonify({"error": "Unauthorized."}), 401
+    return jsonify(get_metrics_snapshot())
 
 
 @app.route("/robots.txt")
@@ -378,6 +416,7 @@ def cancel_job_route(job_id: str):
         return jsonify({"error": "Job not found."}), 404
     if not cancelled:
         return jsonify({"error": "Job is already in a terminal state."}), 409
+    record_job_event("cancelled")
     logger.info("job_cancelled", job_id=job_id, user=g.current_user["uid"])
     return jsonify({"status": "cancelled"}), 200
 

@@ -15,6 +15,7 @@ import time
 
 from jobs.job_queue import QUEUE_KEY, PROCESSING_QUEUE_KEY, _get_redis, _run_analysis_job
 from models.db import update_job_status
+from services.metrics import record_job_event
 
 _running = True
 JOB_TIMEOUT_SECONDS = int(os.getenv("JOB_TIMEOUT_SECONDS", "300"))  # 5-minute wall-clock max
@@ -40,6 +41,7 @@ def _run_with_timeout(job_id: str, *args):
     t.join(timeout=JOB_TIMEOUT_SECONDS)
     if t.is_alive():
         result["timed_out"] = True
+        record_job_event("timed_out")
         update_job_status(
             job_id, "error",
             error_msg=f"Analysis timed out after {JOB_TIMEOUT_SECONDS}s. Try a smaller file."

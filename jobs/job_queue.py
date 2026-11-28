@@ -19,6 +19,7 @@ import os
 import io
 import json
 import uuid
+import time
 import base64
 import threading
 import structlog
@@ -37,6 +38,7 @@ from services.analysis import (
 from services.visualizations import generate_smart_charts
 from services.llm import generate_story
 from services.cleaning import auto_clean
+from services.metrics import record_job_event
 from models.db import create_job, update_job_status, save_report
 
 logger = structlog.get_logger()
@@ -91,6 +93,7 @@ def submit_job(
     falls back to a daemon thread.
     """
     job_id = str(uuid.uuid4())
+    record_job_event("submitted")
     if owner_id == "local-dev":
         create_job(job_id, filename, file_ext)
     else:
@@ -144,6 +147,7 @@ def _run_analysis_job(
     owner_id: str = "local-dev",
 ):
     """Full analysis pipeline. Runs in a background daemon thread."""
+    started = time.perf_counter()
     try:
         # ── Stage 1: Read dataset ──────────────────────────────────────────
         _progress(job_id, 5, "Reading dataset...")
@@ -228,10 +232,14 @@ def _run_analysis_job(
         update_job_status(
             job_id, "done", progress=100, progress_label="Analysis complete!"
         )
-        logger.info("job_completed", job_id=job_id, share_token=share_token)
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        record_job_event("completed", duration_ms=duration_ms)
+        logger.info("job_completed", job_id=job_id, share_token=share_token, duration_ms=duration_ms)
 
     except Exception as e:
-        logger.error("job_failed", job_id=job_id, error=str(e))
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        record_job_event("failed", duration_ms=duration_ms)
+        logger.error("job_failed", job_id=job_id, error=str(e), duration_ms=duration_ms)
         update_job_status(job_id, "error", error_msg="Analysis failed. Please check the file and try again.")
 
     finally:

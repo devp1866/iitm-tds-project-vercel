@@ -1,8 +1,8 @@
 # Autolysis — Startup Readiness Roadmap
 
-> **Status:** Phase 1 complete (`8dd8dd3`). Phase 2 core UX, multi-format (`CSV`/`TSV`/`JSON`/`Parquet`), Unicode/security, and WCAG slices complete.
+> **Status:** Phase 1 complete (`8dd8dd3`). Phase 2 UX, multi-format (`CSV`/`TSV`/`JSON`/`Parquet`), i18n/RTL, observability (`/metrics`, W3C `traceparent`, optional Sentry), and WCAG slices complete.
 > **Prepared:** 2026-11-03 | **Updated:** 2026-11-28
-> **Next action:** Remaining Phase 2 ops & i18n (XLSX/openpyxl, full i18n translation dictionary + RTL, Sentry/OTel, Playwright E2E) → Phase 3 (Neon Postgres & persistence)
+> **Next action:** Optional XLSX/`openpyxl`, Playwright E2E + load tests → Ready for Phase 3 (Neon Postgres & persistence)
 
 ## 1. Product direction
 

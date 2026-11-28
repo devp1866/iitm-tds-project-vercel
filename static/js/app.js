@@ -525,7 +525,10 @@ function showResults(data) {
 
   const metaEl = document.getElementById('result-meta');
   if (metaEl && data.created_at) {
-    metaEl.textContent = `Analyzed on ${new Date(data.created_at).toLocaleString()}`;
+    const formatted = window.I18N
+      ? I18N.formatDateTime(data.created_at)
+      : new Date(data.created_at).toLocaleString();
+    metaEl.textContent = `Analyzed on ${formatted}`;
   }
 
   if (data.share_token) {
@@ -857,7 +860,9 @@ function fmt(val) {
   if (val === null || val === undefined) return '\u2014';
   if (typeof val === 'number') {
     if (Number.isNaN(val) || !Number.isFinite(val)) return '\u2014'; // NaN/Infinity → dash
-    return val.toLocaleString(undefined, { maximumFractionDigits: 3 });
+    return window.I18N
+      ? I18N.formatNumber(val, { maximumFractionDigits: 3 })
+      : val.toLocaleString(undefined, { maximumFractionDigits: 3 });
   }
   return String(val);
 }

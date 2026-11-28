@@ -24,6 +24,15 @@ jobs:
         pip install pytest pytest-cov
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
         
+    - name: Verify frontend JavaScript syntax
+      run: |
+        node --check static/js/i18n.js
+        node --check static/js/app.js
+        node --check static/js/chat.js
+        node --check static/js/charts.js
+        node --check static/js/auth.js
+        node --check static/js/sanitize.js
+
     - name: Run tests with pytest
       env:
         SECRET_KEY: test_secret_key

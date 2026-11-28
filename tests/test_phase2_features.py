@@ -145,3 +145,21 @@ def test_generate_story_falls_back_when_llm_returns_empty():
     assert "## Executive Summary" in story
     assert "## Key Statistics & Patterns" in story
     assert "sales.csv" in story
+
+
+def test_metrics_endpoint_and_trace_context(monkeypatch):
+    """GET /metrics exposes operational counters, optional token gate, and W3C traceparent."""
+    monkeypatch.delenv("METRICS_TOKEN", raising=False)
+    client = app.test_client()
+    trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
+    res = client.get("/metrics", headers={"traceparent": f"00-{trace_id}-00f067aa0ba902b7-01"})
+    assert res.status_code == 200
+    assert res.headers.get("X-Trace-ID") == trace_id
+    payload = res.get_json()
+    assert payload["http"]["requests_total"] >= 1
+    assert "jobs" in payload and "llm" in payload
+
+    monkeypatch.setenv("METRICS_TOKEN", "secret-ops-token")
+    assert client.get("/metrics").status_code == 401
+    assert client.get("/metrics", headers={"Authorization": "Bearer secret-ops-token"}).status_code == 200
+
