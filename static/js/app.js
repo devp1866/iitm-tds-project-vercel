@@ -38,14 +38,41 @@ let currentJobId = null;
 let currentShareToken = null;
 let pollInterval = null;
 let currentResults = null;
+let _isDemoSelection = false;
+
+function _requiresSignInForUpload() {
+  const authConfig = window.AUTOLYSIS_CONFIG || {};
+  return Boolean(authConfig.requireAuth && !(window.AuthModule && AuthModule.getUser()));
+}
+
+function _promptSignInForCustomUpload() {
+  toast('info', 'Sign in required', 'Guests can analyze the Demo CSV below — sign in to upload your own files.');
+  if (window.AuthModule?.open) {
+    AuthModule.open('Sign in to upload your own datasets — or close to try the Demo CSV.');
+  }
+}
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 window.addEventListener('DOMContentLoaded', async () => {
   if (window.AuthModule?.ready) await AuthModule.ready;
+  const params = new URLSearchParams(window.location.search);
+  const urlJobId = params.get('job');
   const saved = sessionStorage.getItem('autolysis_result');
-  const authConfig = window.AUTOLYSIS_CONFIG || {};
-  const canRestore = !authConfig.requireAuth || window.AuthModule?.getUser();
-  if (saved && canRestore) {
+
+  if (urlJobId) {
+    try {
+      const parsed = saved ? JSON.parse(saved) : null;
+      if (parsed && parsed.job_id === urlJobId) {
+        currentJobId = parsed.job_id;
+        currentShareToken = parsed.share_token || null;
+        _applyResults(parsed);
+      } else {
+        await fetchAndShowResult(urlJobId);
+      }
+    } catch {
+      sessionStorage.removeItem('autolysis_result');
+    }
+  } else if (saved) {
     try {
       const data = JSON.parse(saved);
       currentJobId = data.job_id || null;
@@ -54,8 +81,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     } catch {
       sessionStorage.removeItem('autolysis_result');
     }
-  } else if (saved && !canRestore) {
-    sessionStorage.removeItem('autolysis_result');
   }
   initUploadZone();
   initTabs();
@@ -73,12 +98,20 @@ function initUploadZone() {
   zone.addEventListener('click', (e) => {
     // Don't open file dialog if the remove button was clicked
     if (removeBtn && removeBtn.contains(e.target)) return;
+    if (_requiresSignInForUpload()) {
+      _promptSignInForCustomUpload();
+      return;
+    }
     fileInput.click();
   });
   zone.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       if (removeBtn && removeBtn.contains(e.target)) return;
       e.preventDefault();
+      if (_requiresSignInForUpload()) {
+        _promptSignInForCustomUpload();
+        return;
+      }
       fileInput.click();
     }
   });
@@ -95,10 +128,14 @@ function initUploadZone() {
   zone.addEventListener('drop', e => {
     e.preventDefault();
     zone.classList.remove('dragover');
-    if (e.dataTransfer.files.length) _previewFile(e.dataTransfer.files[0]);
+    if (_requiresSignInForUpload()) {
+      _promptSignInForCustomUpload();
+      return;
+    }
+    if (e.dataTransfer.files.length) _previewFile(e.dataTransfer.files[0], false);
   });
   fileInput.addEventListener('change', () => {
-    if (fileInput.files.length) _previewFile(fileInput.files[0]);
+    if (fileInput.files.length) _previewFile(fileInput.files[0], false);
     fileInput.value = '';
   });
 
@@ -111,8 +148,13 @@ function initUploadZone() {
   }
 }
 
-function _previewFile(file) {
+function _previewFile(file, isDemo = false) {
   if (!file) return;
+  if (!isDemo && _requiresSignInForUpload()) {
+    _promptSignInForCustomUpload();
+    return;
+  }
+  _isDemoSelection = Boolean(isDemo);
   const ext = file.name.split('.').pop().toLowerCase();
   if (!ALLOWED_EXTS.includes(ext)) {
     toast('error', 'Unsupported format', `Allowed: ${ALLOWED_EXTS.join(', ')}`);
@@ -324,6 +366,7 @@ async function _loadXlsxPreview(file, body, requestedSheet = null) {
 
 function dismissSchemaPreview() {
   _selectedSheet = null;
+  _isDemoSelection = false;
   const overlay = document.getElementById('schema-preview-overlay');
   if (overlay) {
     overlay.classList.add('hidden');
@@ -335,19 +378,26 @@ function dismissSchemaPreview() {
 
 function confirmSchemaAndSubmit() {
   const chosenSheet = _selectedSheet;
+  const isDemo = _isDemoSelection;
   const overlay = document.getElementById('schema-preview-overlay');
   if (overlay) {
     overlay.classList.add('hidden');
     overlay.classList.remove('open');
     overlay.setAttribute('aria-hidden', 'true');
   }
-  if (_selectedFile) handleFile(_selectedFile, chosenSheet);
+  if (isDemo) {
+    handleFile(_selectedFile, null, true);
+  } else if (_selectedFile) {
+    handleFile(_selectedFile, chosenSheet, false);
+  }
   _selectedSheet = null;
+  _isDemoSelection = false;
 }
 
 function _clearPreview() {
   _selectedFile = null;
   _selectedSheet = null;
+  _isDemoSelection = false;
   const preview = document.getElementById('file-preview');
   const title = document.getElementById('upload-title');
   const sub = document.getElementById('upload-sub');
@@ -391,22 +441,38 @@ function loadSampleDataset() {
     '2026-04-15,North America,Enterprise,70,3500,0.05,0',
   ].join('\n');
   const file = new File([sampleCsv], 'sample_saas_orders.csv', { type: 'text/csv' });
-  _previewFile(file);
+  _previewFile(file, true);
 }
 
-async function handleFile(file, sheetName = null) {
+async function handleFile(file, sheetName = null, isDemo = false) {
   const enableCleaning = document.getElementById('clean-toggle')?.checked || false;
 
   setSection('progress');
   resetProgress();
 
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('enable_cleaning', String(enableCleaning));
-  if (sheetName) formData.append('sheet_name', sheetName);
-
   try {
-    const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/submit', { method: 'POST', body: formData }) : fetch('/submit', { method: 'POST', body: formData }));
+    let res;
+    if (isDemo) {
+      res = await (window.AuthModule
+        ? AuthModule.authenticatedFetch('/submit/demo', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enable_cleaning: enableCleaning }),
+          })
+        : fetch('/submit/demo', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enable_cleaning: enableCleaning }),
+          }));
+    } else {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('enable_cleaning', String(enableCleaning));
+      if (sheetName) formData.append('sheet_name', sheetName);
+      res = await (window.AuthModule
+        ? AuthModule.authenticatedFetch('/submit', { method: 'POST', body: formData })
+        : fetch('/submit', { method: 'POST', body: formData }));
+    }
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || 'Upload failed');
 
@@ -415,7 +481,7 @@ async function handleFile(file, sheetName = null) {
     if (enableCleaning) {
       toast('info', '✨ Auto-cleaning enabled', 'Data will be cleaned before analysis...');
     } else {
-      toast('info', 'Analysis started', 'Your file is being processed...');
+      toast('info', 'Analysis started', isDemo ? 'Running demo CSV analysis...' : 'Your file is being processed...');
     }
     startPolling(currentJobId);
   } catch (err) {
@@ -505,6 +571,7 @@ async function cancelCurrentJob() {
   }
   currentJobId = null;
   window.currentJobId = null;
+  if (window.history?.replaceState) window.history.replaceState(null, '', '/');
   setSection('hero');
   if (btn) {
     btn.disabled = false;
@@ -567,6 +634,7 @@ async function fetchAndShowResult(jobId) {
     toast('success', 'Analysis complete!', `${data.filename} has been analyzed.`);
   } catch (err) {
     toast('error', 'Failed to load results', err.message);
+    if (window.history?.replaceState) window.history.replaceState(null, '', '/');
     setSection('hero');
   }
 }
@@ -594,12 +662,26 @@ function showResults(data) {
     metaEl.textContent = `Analyzed on ${formatted}`;
   }
 
-  if (data.share_token) {
-    const shareInput = document.getElementById('share-url-input');
-    if (shareInput) shareInput.value = `${window.location.origin}/report/${data.share_token}`;
+  const activeId = data.job_id || currentJobId;
+  if (activeId && window.history?.replaceState) {
+    window.history.replaceState(null, '', `/?job=${encodeURIComponent(activeId)}`);
   }
+
+  const shareUrl = data.share_token
+    ? `${window.location.origin}/report/${data.share_token}`
+    : (activeId ? `${window.location.origin}/?job=${encodeURIComponent(activeId)}` : window.location.href);
+
+  const shareInput = document.getElementById('share-url-input');
+  if (shareInput) shareInput.value = shareUrl;
+
+  const openShareLink = document.getElementById('open-share-link');
+  if (openShareLink) {
+    openShareLink.href = shareUrl;
+    openShareLink.classList.toggle('hidden', !data.share_token);
+  }
+
   const shareBar = document.querySelector('.share-bar');
-  if (shareBar) shareBar.classList.toggle('hidden', !data.share_token);
+  if (shareBar) shareBar.classList.remove('hidden');
 
   // Cleaning summary banner & direct CSV export button
   const cleanBanner = document.getElementById('cleaning-summary-banner');
@@ -795,6 +877,7 @@ function startNewSession() {
   document.getElementById('new-session-btn') &&
     (document.getElementById('new-session-btn').style.display = 'none');
   if (window.ChatModule) window.ChatModule.reset();
+  if (window.history?.replaceState) window.history.replaceState(null, '', '/');
   setSection('hero');
 }
 
@@ -815,6 +898,25 @@ function copyShareLink() {
   } catch {
     toast('error', 'Copy failed', 'Select and copy the link manually.');
   }
+}
+
+async function shareReport() {
+  const input = document.getElementById('share-url-input');
+  const url = (input && input.value) || window.location.href;
+  if (!url) return toast('warning', 'No share link yet', 'Run analysis first.');
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: `${currentResults?.filename || 'Autolysis'} Report`,
+        text: 'Interactive data analysis report generated by Autolysis.',
+        url,
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+  copyShareLink();
 }
 
 // ─── PDF Download — Inline-styled clone (reliable on dark-theme apps) ────────
@@ -933,6 +1035,7 @@ function fmt(val) {
 // Expose globals
 window.startNewSession = startNewSession;
 window.copyShareLink = copyShareLink;
+window.shareReport = shareReport;
 window.downloadPDF = downloadPDF;
 window.downloadCleanedCSV = downloadCleanedCSV;
 window.loadSampleDataset = loadSampleDataset;

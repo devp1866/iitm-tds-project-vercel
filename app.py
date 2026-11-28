@@ -27,7 +27,7 @@ from services.email_service import send_contact_email
 from services.visualizations import generate_column_charts
 from services.analysis import read_dataset, get_column_info, json_serializer, sanitize_csv_frame, list_excel_sheets
 from services.agent import agent_chat
-from services.auth import require_auth, auth_required
+from services.auth import require_auth, auth_required, allow_guest_demo, current_user, get_or_create_guest_uid, grant_guest_demo_job
 from services.metrics import record_request, record_job_event, get_metrics_snapshot
 from services.api_v1 import api_v1_bp
 
@@ -120,6 +120,9 @@ def inject_client_config():
             "appId": os.getenv("FIREBASE_WEB_APP_ID", ""),
         },
         "require_auth": auth_required(),
+        "allow_guest_demo": allow_guest_demo(),
+        "agent_mode_enabled": os.getenv("ENABLE_AGENT_MODE", "false").lower() == "true",
+        "report_sharing_enabled": os.getenv("REPORT_SHARING_ENABLED", "false").lower() == "true",
         "config_require_verified_email": os.getenv("REQUIRE_VERIFIED_EMAIL", "true").lower() == "true",
         "csrf_token": session.setdefault("csrf_token", secrets.token_urlsafe(32)),
         "site_url": os.getenv("SITE_URL", "https://autolysis.onrender.com"),
@@ -310,6 +313,79 @@ def preview_xlsx():
                 os.remove(tmp_path)
             except OSError:
                 pass
+
+
+DEMO_CSV_BYTES = (
+    "order_date,region,plan_tier,seats,mrr_usd,churn_risk,support_tickets\n"
+    "2026-01-05,North America,Pro,12,480,0.12,1\n"
+    "2026-01-08,Europe,Starter,3,87,0.34,2\n"
+    "2026-01-12,Asia Pacific,Enterprise,45,2250,0.08,0\n"
+    "2026-01-15,North America,Pro,18,720,0.15,1\n"
+    "2026-01-19,Latin America,Starter,4,116,0.41,3\n"
+    "2026-01-22,Europe,Enterprise,60,3000,0.06,1\n"
+    "2026-01-26,North America,Pro,15,,0.18,2\n"
+    "2026-02-02,Asia Pacific,Pro,22,880,0.11,1\n"
+    "2026-02-05,Europe,Starter,2,58,0.52,4\n"
+    "2026-02-09,North America,Enterprise,85,4250,0.04,0\n"
+    "2026-02-14,Middle East,Pro,14,560,0.20,2\n"
+    "2026-02-18,Europe,Pro,19,760,0.14,1\n"
+    "2026-02-21,North America,Starter,5,145,0.29,2\n"
+    "2026-02-25,Asia Pacific,Enterprise,50,2500,0.07,1\n"
+    "2026-03-01,Latin America,Pro,11,440,,3\n"
+    "2026-03-05,North America,Enterprise,240,18500,0.79,14\n"
+    "2026-03-09,Europe,Pro,16,640,0.13,1\n"
+    "2026-03-14,Asia Pacific,Starter,3,87,0.38,2\n"
+    "2026-03-18,North America,Pro,21,840,0.10,0\n"
+    "2026-03-22,Europe,Enterprise,55,2750,0.05,1\n"
+    "2026-03-27,Middle East,Starter,4,116,0.31,2\n"
+    "2026-04-02,North America,Pro,17,680,0.16,1\n"
+    "2026-04-06,Asia Pacific,Pro,25,1000,0.09,1\n"
+    "2026-04-10,Europe,Starter,2,58,0.47,3\n"
+    "2026-04-15,North America,Enterprise,70,3500,0.05,0\n"
+).encode("utf-8")
+
+
+@app.route("/submit/demo", methods=["POST"])
+@limiter.limit("20 per hour")
+def submit_demo():
+    """Analyze the bundled canonical demo CSV (available without sign-in)."""
+    user = current_user()
+    is_guest = user is None
+    if is_guest:
+        if not allow_guest_demo():
+            return jsonify({"error": "Authentication required. Sign in to run analysis."}), 401
+        owner_id = get_or_create_guest_uid()
+    else:
+        owner_id = user["uid"]
+
+    data = request.get_json(silent=True) or {}
+    raw_clean = data.get("enable_cleaning", request.form.get("enable_cleaning", "false"))
+    enable_cleaning = str(raw_clean).lower() == "true"
+
+    temp_id = str(uuid.uuid4())
+    file_path = os.path.join(app.config["UPLOAD_FOLDER"], f"{temp_id}.csv")
+    try:
+        with open(file_path, "wb") as handle:
+            handle.write(DEMO_CSV_BYTES)
+        submitted_job_id = submit_job(
+            file_path,
+            "sample_saas_orders.csv",
+            "csv",
+            enable_cleaning=enable_cleaning,
+            owner_id=owner_id,
+        )
+        if is_guest:
+            grant_guest_demo_job(submitted_job_id)
+        logger.info("demo_analysis_submitted", job_id=submitted_job_id, guest=is_guest)
+        return jsonify({"job_id": submitted_job_id, "demo": True}), 202
+    except Exception as e:
+        logger.error("demo_submit_failed", error=str(e))
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        return jsonify({"error": "Unable to start demo analysis. Please try again."}), 500
 
 
 @app.route("/submit", methods=["POST"])

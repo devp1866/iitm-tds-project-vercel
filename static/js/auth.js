@@ -57,12 +57,12 @@
     }
     if (config.requireAuth && !user) {
       document.body.classList.add('auth-required');
-      try {
-        sessionStorage.removeItem('autolysis_result');
-        Object.keys(sessionStorage).filter(key => key.startsWith('chat_')).forEach(key => sessionStorage.removeItem(key));
-      } catch {}
     } else {
       document.body.classList.remove('auth-required');
+    }
+    const guestBanner = document.getElementById('guest-auth-banner');
+    if (guestBanner) {
+      guestBanner.classList.toggle('hidden', !config.requireAuth || Boolean(user));
     }
   }
 
@@ -138,15 +138,16 @@
       if (event.target.id === 'auth-modal-overlay') modal(false);
     });
     updateControls();
-    if (config.requireAuth && !user) {
-      setTimeout(() => modal(true), 250);
-    }
   });
 
   window.AuthModule = {
     authenticatedFetch,
     getUser: () => user,
     ready,
-    open: () => modal(true),
+    open: (promptMsg = '') => {
+      setMode(false);
+      if (promptMsg) message(promptMsg, false);
+      modal(true);
+    },
   };
 })();

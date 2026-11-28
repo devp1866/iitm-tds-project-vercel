@@ -1494,6 +1494,79 @@ a:hover { color: var(--clr-mint); }
 [dir="rtl"] .modal-header,
 [dir="rtl"] .results-header { text-align: right; }
 
+/* ─── Guest Banner, Mode Guide & Share Actions ──────────────────────────── */
+.guest-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  max-width: 580px;
+  margin: 0 auto 18px;
+  padding: 10px 16px;
+  background: rgba(186, 223, 255, 0.08);
+  border: 1px solid rgba(186, 223, 255, 0.28);
+  border-radius: var(--radius-md);
+  font-size: 0.82rem;
+  color: var(--clr-text);
+  text-align: left;
+}
+
+.chat-mode-guide {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--clr-border);
+  background: rgba(10, 21, 32, 0.55);
+  font-size: 0.74rem;
+}
+.mode-guide-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+.mode-guide-card {
+  background: rgba(73, 101, 128, 0.16);
+  border: 1px solid var(--clr-border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+.mode-guide-card.active {
+  border-color: var(--clr-sky);
+  background: rgba(186, 223, 255, 0.1);
+}
+.mode-guide-title {
+  font-weight: 700;
+  color: var(--clr-text);
+  margin-bottom: 3px;
+}
+.mode-guide-desc {
+  color: var(--clr-text-muted);
+  line-height: 1.35;
+  margin-bottom: 6px;
+}
+.mode-try-btn {
+  width: 100%;
+  text-align: left;
+  background: rgba(186, 223, 255, 0.08);
+  border: 1px solid rgba(186, 223, 255, 0.22);
+  color: var(--clr-sky);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 0.69rem;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.mode-try-btn:hover { background: rgba(186, 223, 255, 0.18); }
+.mode-suggest-bar {
+  font-size: 0.71rem;
+  color: var(--clr-text-muted);
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 /* ─── Accessibility (WCAG 2.2 AA) ─────────────────────────────────────────── */
 :focus-visible {
   outline: 2px solid var(--clr-sky);

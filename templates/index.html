@@ -37,6 +37,12 @@
         interactive charts, ML anomaly detection, and AI-generated insights in seconds.
       </p>
 
+      <!-- Guest Demo Notice (visible when auth is enabled and user is not signed in) -->
+      <div id="guest-auth-banner" class="guest-banner hidden" role="status">
+        <span>🔒 <strong>Guest Demo Mode:</strong> Sign in to upload your own datasets — or try the Demo CSV below without signing in.</span>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="AuthModule.open('Sign in to upload your own datasets.')">Sign in</button>
+      </div>
+
       <!-- Upload Zone -->
       <div id="upload-zone" class="upload-zone" role="button" aria-label="Upload dataset file" tabindex="0">
         <input type="file" id="file-input" class="hidden" accept=".csv,.tsv,.json,.parquet,.xlsx">
@@ -198,12 +204,17 @@
           <p class="results-meta" id="result-meta"></p>
         </div>
         <div class="results-actions">
-          <!-- Share URL bar -->
+          <!-- Share URL bar & Share actions -->
           <div class="share-bar">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--clr-sky)" stroke-width="2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
             <input class="share-url" id="share-url-input" readonly placeholder="Share link loading..." aria-label="Share URL">
             <button class="btn btn-secondary btn-sm" onclick="copyShareLink()" aria-label="Copy share link" data-i18n="btn_copy">Copy</button>
+            <a id="open-share-link" class="btn btn-ghost btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer" aria-label="Open shareable report page" title="Open shareable report link">↗ Open</a>
           </div>
+          <button class="btn btn-secondary btn-sm" id="share-report-btn" onclick="shareReport()" aria-label="Share report link">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            Share
+          </button>
           <button class="btn btn-secondary btn-sm hidden" id="download-cleaned-btn" onclick="downloadCleanedCSV()" aria-label="Download cleaned CSV">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span data-i18n="btn_cleaned_csv">Cleaned CSV</span>
@@ -328,10 +339,12 @@
     </div>
     <div class="chat-header-actions">
       <!-- Model badge / mode toggle -->
-      <div class="chat-model-badge" id="chat-model-badge" onclick="ChatModule.toggleAgentMode()" title="Click to switch mode">
+      <div class="chat-model-badge" id="chat-model-badge" onclick="ChatModule.toggleAgentMode()" title="Click to switch between Fast & Agent modes">
         <span class="chat-model-dot" id="chat-model-dot"></span>
         <span id="chat-mode-label">⚡ Fast</span>
       </div>
+      <!-- Mode Guide Toggle -->
+      <button class="chat-icon-btn" onclick="ChatModule.toggleModeGuide()" title="Fast vs Agent mode guide" aria-label="Compare Fast and Agent modes">?</button>
       <!-- Clear history -->
       <button class="chat-icon-btn" onclick="ChatModule.clearHistory()" title="Clear conversation" aria-label="Clear conversation">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
@@ -340,6 +353,26 @@
       <button class="chat-icon-btn" onclick="ChatModule.closeDrawer()" aria-label="Close chat">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
+    </div>
+  </div>
+
+  <!-- Fast vs Agent Mode Guide -->
+  <div id="chat-mode-guide" class="chat-mode-guide" aria-label="AI chat mode comparison">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <strong style="color:var(--clr-sky);font-size:0.74rem;">Choose your reply style</strong>
+      <button type="button" onclick="ChatModule.toggleModeGuide()" style="background:none;border:none;color:var(--clr-text-muted);cursor:pointer;font-size:0.7rem;" aria-label="Hide mode guide">Hide</button>
+    </div>
+    <div class="mode-guide-grid">
+      <div class="mode-guide-card active" id="guide-card-fast">
+        <div class="mode-guide-title">⚡ Fast Mode</div>
+        <div class="mode-guide-desc">1–2s streaming insights from stats, trends &amp; anomalies.</div>
+        <button type="button" class="mode-try-btn" onclick="ChatModule.runModeSuggestion(false, 'Explain the key patterns and anomalies in plain language')">Try: Trends &amp; why →</button>
+      </div>
+      <div class="mode-guide-card" id="guide-card-agent">
+        <div class="mode-guide-title">🤖 Agent Mode <span id="agent-server-status" style="font-weight:400;font-size:0.65rem;color:var(--clr-mint);"></span></div>
+        <div class="mode-guide-desc">Executes Python/Pandas on rows for exact filtering &amp; totals.</div>
+        <button type="button" class="mode-try-btn" onclick="ChatModule.runModeSuggestion(true, 'Calculate exact row counts and average metrics grouped by category')">Try: Exact math →</button>
+      </div>
     </div>
   </div>
 
@@ -363,6 +396,9 @@
 
   <!-- Input area -->
   <div class="chat-input-area">
+    <div class="mode-suggest-bar" id="chat-mode-suggest">
+      <span id="chat-mode-suggest-text">⚡ Fast: Best for summaries, trends, chart meaning &amp; recommendations</span>
+    </div>
     <div class="chat-input-row">
       <textarea
         id="chat-input"

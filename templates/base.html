@@ -40,6 +40,9 @@
     window.AUTOLYSIS_CONFIG = {
       firebase: {{ firebase_web_config|tojson }},
       requireAuth: {{ require_auth|tojson }},
+      allowGuestDemo: {{ allow_guest_demo|default(true)|tojson }},
+      agentModeEnabled: {{ agent_mode_enabled|default(false)|tojson }},
+      reportSharingEnabled: {{ report_sharing_enabled|default(false)|tojson }},
       requireVerifiedEmail: {{ (config_require_verified_email|default(true))|tojson }}
     };
   </script>

@@ -95,18 +95,25 @@
 
   function setAgentMode(enabled) {
     _agentMode = !!enabled;
+    const toggle = document.getElementById('agent-mode-toggle');
+    if (toggle) toggle.checked = _agentMode;
+    const label = document.getElementById('agent-mode-label');
+    if (label) label.textContent = _agentMode ? '🤖 Agent mode' : '⚡ Fast mode';
     _updateModeBadge();
   }
 
   function toggleAgentMode() {
-    const toggle = document.getElementById('agent-mode-toggle');
-    if (toggle) {
-      toggle.checked = !toggle.checked;
-      setAgentMode(toggle.checked);
-      // Sync footer label
-      const label = document.getElementById('agent-mode-label');
-      if (label) label.textContent = toggle.checked ? '🤖 Agent mode' : '⚡ Fast mode';
-    }
+    setAgentMode(!_agentMode);
+  }
+
+  function toggleModeGuide() {
+    const el = document.getElementById('chat-mode-guide');
+    if (el) el.classList.toggle('hidden');
+  }
+
+  function runModeSuggestion(useAgent, promptText) {
+    setAgentMode(useAgent);
+    sendMessage(promptText);
   }
 
   // ─── Sending ───────────────────────────────────────────────────────────────
@@ -135,7 +142,9 @@
     try {
       let fullReply = '';
 
-      if (_agentMode) {
+      const serverAgentEnabled = window.AUTOLYSIS_CONFIG?.agentModeEnabled === true;
+
+      if (_agentMode && serverAgentEnabled) {
         // ── Agent Mode ──────────────────────────────────────────────────────
         const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/chat/agent', {
           method: 'POST',
@@ -156,6 +165,9 @@
         _appendAssistantRow(fullReply, replyTs, modeNote);
 
       } else {
+        if (_agentMode && !serverAgentEnabled) {
+          _showToast('Python Agent disabled on server — answering via ⚡ Fast stats mode', 'info');
+        }
         // ── Stream Mode (SSE) ───────────────────────────────────────────────
         const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/chat/stream', {
           method: 'POST',
@@ -443,8 +455,27 @@
   function _updateModeBadge() {
     const dot = document.getElementById('chat-model-dot');
     const label = document.getElementById('chat-mode-label');
+    const suggest = document.getElementById('chat-mode-suggest-text');
+    const fastCard = document.getElementById('guide-card-fast');
+    const agentCard = document.getElementById('guide-card-agent');
+    const serverAgentEnabled = window.AUTOLYSIS_CONFIG?.agentModeEnabled === true;
+    const statusBadge = document.getElementById('agent-server-status');
+
     if (dot) dot.className = 'chat-model-dot' + (_agentMode ? ' agent' : '');
     if (label) label.textContent = _agentMode ? '🤖 Agent' : '⚡ Fast';
+    if (fastCard) fastCard.classList.toggle('active', !_agentMode);
+    if (agentCard) agentCard.classList.toggle('active', _agentMode);
+    if (statusBadge) {
+      statusBadge.textContent = serverAgentEnabled ? '(Active)' : '(Stats fallback)';
+      statusBadge.style.color = serverAgentEnabled ? 'var(--clr-mint)' : 'var(--clr-peach)';
+    }
+    if (suggest) {
+      suggest.textContent = _agentMode
+        ? (serverAgentEnabled
+          ? '🤖 Agent: Executes Python/Pandas on rows — great for exact filters, sums & ratios'
+          : '🤖 Agent (Stats fallback on server): Best for calculated metrics & grouped breakdowns')
+        : '⚡ Fast: Streams ~1–2s answers — best for summaries, trends, why-questions & chart advice';
+    }
   }
 
   function _setSendDisabled(disabled) {
@@ -541,15 +572,14 @@
       });
     }
 
-    // Sync agent mode toggle label
+    // Sync agent mode toggle label & initial guide status
     const agentToggle = document.getElementById('agent-mode-toggle');
     if (agentToggle) {
       agentToggle.addEventListener('change', function () {
-        const label = document.getElementById('agent-mode-label');
-        if (label) label.textContent = this.checked ? '🤖 Agent mode' : '⚡ Fast mode';
-        _updateModeBadge();
+        setAgentMode(this.checked);
       });
     }
+    _updateModeBadge();
   });
 
   // ─── Public exports ────────────────────────────────────────────────────────
@@ -562,6 +592,8 @@
     sendMessage,
     setAgentMode,
     toggleAgentMode,
+    toggleModeGuide,
+    runModeSuggestion,
     _copyText,   // exposed for inline onclick handlers
   };
 })();

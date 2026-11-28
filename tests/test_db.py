@@ -3,7 +3,9 @@ from models import db
 
 def test_save_report_uses_transient_state_without_dataset_payload(monkeypatch):
     monkeypatch.setattr(db, "_get_db", lambda: None)
+    monkeypatch.setattr(db, "_get_transient_redis", lambda: None)
     monkeypatch.setattr(db, "_get_postgres_pool", lambda: None)
+    monkeypatch.setenv("REPORT_SHARING_ENABLED", "false")
     db._mock_store.clear()
 
     token = db.save_report(
