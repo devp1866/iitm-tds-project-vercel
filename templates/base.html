@@ -47,9 +47,11 @@
     };
   </script>
 
-  <!-- Fonts -->
+  <!-- Fonts & Auth Preconnects -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
 
   <!-- Styles -->
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -115,7 +117,35 @@
       </select>
       <div id="auth-controls" class="auth-controls">
         <button id="auth-open-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="nav_signin">Sign in</button>
-        <button id="auth-user-btn" class="btn btn-ghost btn-sm hidden" type="button"></button>
+        <div id="auth-signed-in" class="auth-signed-in hidden">
+          <button
+            id="auth-user-btn"
+            class="btn btn-ghost btn-sm auth-user-pill"
+            type="button"
+            aria-haspopup="true"
+            aria-expanded="false"
+            aria-controls="auth-user-menu"
+            title="Account menu"
+          >
+            <span id="auth-avatar" class="auth-avatar" aria-hidden="true">U</span>
+            <span id="auth-user-email" class="auth-user-email"></span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <button id="auth-signout-btn" class="btn btn-ghost btn-sm auth-signout-btn" type="button" title="Sign out of Autolysis" aria-label="Sign out">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span data-i18n="nav_signout">Sign out</span>
+          </button>
+          <div id="auth-user-menu" class="auth-user-menu hidden" role="menu" aria-labelledby="auth-user-btn">
+            <div class="auth-menu-header">
+              <div id="auth-menu-email" class="auth-menu-email"></div>
+              <div id="auth-menu-status" class="auth-menu-status">Verified account</div>
+            </div>
+            <button id="auth-signout-menu-btn" class="auth-menu-item auth-menu-danger" type="button" role="menuitem">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              <span data-i18n="nav_signout">Sign out</span>
+            </button>
+          </div>
+        </div>
       </div>
       <button id="new-session-btn" onclick="startNewSession()" class="btn btn-ghost btn-sm" style="display:none" aria-label="Start new analysis session">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.41"/></svg>
@@ -137,7 +167,10 @@
         <label class="form-label" for="auth-email">Email</label>
         <input id="auth-email" class="form-input" type="email" autocomplete="email" required>
         <label class="form-label" for="auth-password">Password</label>
-        <input id="auth-password" class="form-input" type="password" minlength="8" autocomplete="current-password" required>
+        <div class="pw-field">
+          <input id="auth-password" class="form-input" type="password" minlength="8" autocomplete="current-password" required>
+          <button id="auth-pw-toggle" class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false">Show</button>
+        </div>
         <button id="auth-submit-btn" class="btn btn-primary w-full" type="submit">Sign in</button>
       </form>
       <button id="auth-mode-btn" class="btn btn-ghost w-full" type="button">Create an account</button>

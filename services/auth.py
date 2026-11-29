@@ -1,7 +1,10 @@
 """Firebase Authentication helpers for protected Flask API routes."""
 
+import hashlib
 import os
 import secrets
+import threading
+import time
 from functools import wraps
 
 from flask import g, jsonify, request, session
@@ -61,9 +64,27 @@ def _resolve_guest_demo_user(view_kwargs: dict) -> dict | None:
     return None
 
 
-def _verify_token(token: str) -> dict | None:
+_TOKEN_CACHE: dict[str, tuple[float, dict]] = {}
+_TOKEN_CACHE_LOCK = threading.Lock()
+_TOKEN_CACHE_MAX = 512
+
+
+def _verify_token(token: str, check_revoked: bool | None = None) -> dict | None:
     if not token:
         return None
+    if check_revoked is None:
+        check_revoked = os.getenv("FIREBASE_CHECK_REVOKED", "false").lower() == "true"
+
+    cache_key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now = time.time()
+    if not check_revoked:
+        with _TOKEN_CACHE_LOCK:
+            cached = _TOKEN_CACHE.get(cache_key)
+            if cached and cached[0] > now:
+                return dict(cached[1])
+            if cached:
+                _TOKEN_CACHE.pop(cache_key, None)
+
     try:
         # _get_db initializes the Firebase Admin app from the configured
         # service-account credentials. Auth verification does not use
@@ -72,15 +93,24 @@ def _verify_token(token: str) -> dict | None:
             return None
         from firebase_admin import auth
 
-        claims = auth.verify_id_token(token, check_revoked=True)
+        claims = auth.verify_id_token(token, check_revoked=check_revoked)
         if os.getenv("REQUIRE_VERIFIED_EMAIL", "true").lower() == "true" \
                 and not claims.get("email_verified", False):
             return None
-        return {
+        resolved = {
             "uid": claims.get("uid"),
             "email": claims.get("email", ""),
             "email_verified": claims.get("email_verified", False),
         }
+        if not check_revoked:
+            exp = float(claims.get("exp") or (now + 60))
+            ttl = min(60.0, max(0.0, exp - now))
+            if ttl > 1.0:
+                with _TOKEN_CACHE_LOCK:
+                    if len(_TOKEN_CACHE) >= _TOKEN_CACHE_MAX:
+                        _TOKEN_CACHE.clear()
+                    _TOKEN_CACHE[cache_key] = (now + ttl, dict(resolved))
+        return resolved
     except Exception as exc:
         logger.info("firebase_token_rejected", reason=str(exc)[:120])
         return None

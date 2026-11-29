@@ -56,6 +56,8 @@ services:
         value: "true"
       - key: REQUIRE_VERIFIED_EMAIL
         value: "true"
+      - key: FIREBASE_CHECK_REVOKED
+        value: "false"
       - key: JOB_QUEUE_MODE
         value: "auto"
       - key: TRANSIENT_TTL_SECONDS

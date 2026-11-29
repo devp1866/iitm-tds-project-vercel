@@ -24,6 +24,14 @@ jobs:
         pip install pytest pytest-cov
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
         
+    - name: Verify Python bytecode & Render deployment config
+      run: |
+        python -m compileall -q app.py jobs models services migrations
+        test -f Dockerfile
+        test -f .dockerignore
+        test -f render.yaml
+        sh -n docker-entrypoint.sh
+
     - name: Verify frontend JavaScript syntax
       run: |
         node --check static/js/i18n.js

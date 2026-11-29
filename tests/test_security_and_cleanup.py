@@ -120,3 +120,57 @@ def test_worker_handles_redis_timeout_without_crashing(monkeypatch):
 
     worker.main()
     assert calls["n"] >= 2
+
+
+def test_auth_ui_profile_menu_and_signout_button_present():
+    """Navbar exposes profile dropdown trigger and dedicated Sign out controls."""
+    res = app.test_client().get("/")
+    assert res.status_code == 200
+    html = res.get_data(as_text=True)
+    assert 'id="auth-user-btn"' in html
+    assert 'aria-haspopup="true"' in html
+    assert 'id="auth-signout-btn"' in html
+    assert 'id="auth-user-menu"' in html
+    assert 'id="auth-signout-menu-btn"' in html
+    assert 'id="auth-pw-toggle"' in html
+
+
+def test_verify_token_fast_cache_and_revocation_override(monkeypatch):
+    """Token verification uses bounded cache in fast mode and honors live check_revoked."""
+    import sys
+    import time
+    import types
+    import services.auth as auth_svc
+
+    auth_svc._TOKEN_CACHE.clear()
+    monkeypatch.setattr(auth_svc, "_get_db", lambda: object())
+    monkeypatch.setenv("REQUIRE_VERIFIED_EMAIL", "true")
+    monkeypatch.setenv("FIREBASE_CHECK_REVOKED", "false")
+
+    calls = []
+
+    def fake_verify(token, check_revoked=False):
+        calls.append((token, check_revoked))
+        return {
+            "uid": "user-fast-1",
+            "email": "user@example.com",
+            "email_verified": token != "unverified-tok",
+            "exp": int(time.time()) + 300,
+        }
+
+    fake_fb_auth = types.SimpleNamespace(verify_id_token=fake_verify)
+    monkeypatch.setitem(sys.modules, "firebase_admin", types.SimpleNamespace(auth=fake_fb_auth))
+    monkeypatch.setitem(sys.modules, "firebase_admin.auth", fake_fb_auth)
+
+    u1 = auth_svc._verify_token("good-tok")
+    u2 = auth_svc._verify_token("good-tok")
+    assert u1 and u1["uid"] == "user-fast-1"
+    assert u2 == u1
+    assert calls == [("good-tok", False)]
+
+    assert auth_svc._verify_token("unverified-tok") is None
+
+    monkeypatch.setenv("FIREBASE_CHECK_REVOKED", "true")
+    u3 = auth_svc._verify_token("good-tok")
+    assert u3 and u3["uid"] == "user-fast-1"
+    assert calls[-1] == ("good-tok", True)

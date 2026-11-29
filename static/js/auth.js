@@ -15,6 +15,10 @@
     return Boolean(config.requireAuth && config.requireVerifiedEmail !== false);
   }
 
+  function emitAuthChanged(nextUser) {
+    window.dispatchEvent(new CustomEvent('autolysis:auth-changed', { detail: { user: nextUser || null } }));
+  }
+
   const ready = new Promise(resolve => {
     if (!config.firebase?.apiKey || !window.firebase) {
       resolve(null);
@@ -25,12 +29,19 @@
       auth = firebase.auth();
       auth.onAuthStateChanged(next => {
         const effectiveNext = next && (!needsVerifiedEmail() || next.emailVerified) ? next : null;
+        const prevUid = user?.uid || null;
+        const nextUid = effectiveNext?.uid || null;
         const signedOut = initialized && user && !effectiveNext && !suppressReload;
         suppressReload = false;
         user = effectiveNext;
         initialized = true;
         updateControls();
-        if (signedOut) window.location.reload();
+        if (prevUid !== nextUid) emitAuthChanged(effectiveNext);
+        if (signedOut) {
+          try { sessionStorage.removeItem('autolysis_result'); } catch {}
+          if (window.history?.replaceState) window.history.replaceState(null, '', '/');
+          window.location.reload();
+        }
         resolve(effectiveNext);
       });
     } catch (error) {
@@ -39,8 +50,34 @@
     }
   });
 
+  function setMenuOpen(open) {
+    const menu = document.getElementById('auth-user-menu');
+    const trigger = document.getElementById('auth-user-btn');
+    if (!menu || !trigger) return;
+    menu.classList.toggle('hidden', !open);
+    trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function resetPasswordVisibility() {
+    const pw = document.getElementById('auth-password');
+    const toggle = document.getElementById('auth-pw-toggle');
+    if (pw) pw.type = 'password';
+    if (toggle) {
+      toggle.textContent = 'Show';
+      toggle.setAttribute('aria-label', 'Show password');
+      toggle.setAttribute('aria-pressed', 'false');
+    }
+  }
+
   function modal(open) {
-    document.getElementById('auth-modal-overlay')?.classList.toggle('open', open);
+    const overlay = document.getElementById('auth-modal-overlay');
+    overlay?.classList.toggle('open', open);
+    if (open) {
+      setMenuOpen(false);
+      setTimeout(() => document.getElementById('auth-email')?.focus(), 40);
+    } else {
+      resetPasswordVisibility();
+    }
   }
 
   function message(text, tone = 'info') {
@@ -106,19 +143,44 @@
     suppressReload = false;
   }
 
+  async function performSignOut() {
+    setMenuOpen(false);
+    try { sessionStorage.removeItem('autolysis_result'); } catch {}
+    if (window.ChatModule?.reset) window.ChatModule.reset();
+    if (window.history?.replaceState) window.history.replaceState(null, '', '/');
+    if (auth) {
+      suppressReload = false;
+      await auth.signOut().catch(() => {});
+    } else {
+      user = null;
+      updateControls();
+      emitAuthChanged(null);
+    }
+  }
+
   function updateControls() {
     const openBtn = document.getElementById('auth-open-btn');
-    const userBtn = document.getElementById('auth-user-btn');
-    if (!openBtn || !userBtn) return;
+    const signedInWrap = document.getElementById('auth-signed-in');
+    const emailPill = document.getElementById('auth-user-email');
+    const avatar = document.getElementById('auth-avatar');
+    const menuEmail = document.getElementById('auth-menu-email');
+    const menuStatus = document.getElementById('auth-menu-status');
+    if (!openBtn || !signedInWrap) return;
+
     if (user) {
+      const email = user.email || 'Account';
       openBtn.classList.add('hidden');
-      userBtn.classList.remove('hidden');
-      userBtn.textContent = user.email || 'Account';
-      userBtn.title = 'Sign out';
+      signedInWrap.classList.remove('hidden');
+      if (emailPill) emailPill.textContent = email;
+      if (avatar) avatar.textContent = (email.trim()[0] || 'U').toUpperCase();
+      if (menuEmail) menuEmail.textContent = email;
+      if (menuStatus) menuStatus.textContent = user.emailVerified ? 'Verified account' : 'Signed in';
     } else {
       openBtn.classList.remove('hidden');
-      userBtn.classList.add('hidden');
-      userBtn.textContent = '';
+      signedInWrap.classList.add('hidden');
+      setMenuOpen(false);
+      if (emailPill) emailPill.textContent = '';
+      if (menuEmail) menuEmail.textContent = '';
     }
     if (config.requireAuth && !user) {
       document.body.classList.add('auth-required');
@@ -140,6 +202,7 @@
     document.getElementById('auth-resend-btn')?.classList.toggle('hidden', !opts.showResend);
     const pwInput = document.getElementById('auth-password');
     if (pwInput) pwInput.setAttribute('autocomplete', signUpMode ? 'new-password' : 'current-password');
+    resetPasswordVisibility();
     if (!opts.preserveMessage) message('');
   }
 
@@ -189,6 +252,7 @@
       }
       user = auth.currentUser || credential.user;
       updateControls();
+      emitAuthChanged(user);
       document.getElementById('auth-resend-btn')?.classList.add('hidden');
       modal(false);
     } catch (error) {
@@ -216,6 +280,7 @@
       if (current.emailVerified) {
         user = current;
         updateControls();
+        emitAuthChanged(user);
         btn?.classList.add('hidden');
         modal(false);
         return;
@@ -246,18 +311,44 @@
 
   async function authenticatedFetch(input, options = {}) {
     await ready;
-    const next = { ...options, headers: new Headers(options.headers || {}) };
-    if (user) next.headers.set('Authorization', `Bearer ${await user.getIdToken()}`);
-    return fetch(input, next);
+    const buildInit = token => {
+      const headers = new Headers(options.headers || {});
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      return { ...options, headers };
+    };
+    if (!user) return fetch(input, buildInit(''));
+
+    const token = await user.getIdToken();
+    const res = await fetch(input, buildInit(token));
+    if (res.status === 401) {
+      try {
+        const freshToken = await user.getIdToken(true);
+        if (freshToken && freshToken !== token) {
+          return fetch(input, buildInit(freshToken));
+        }
+      } catch {}
+    }
+    return res;
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('auth-open-btn')?.addEventListener('click', () => { setMode(false); modal(true); });
-    document.getElementById('auth-user-btn')?.addEventListener('click', async () => {
-      if (auth) {
-        suppressReload = false;
-        await auth.signOut();
-      }
+    document.getElementById('auth-user-btn')?.addEventListener('click', event => {
+      event.stopPropagation();
+      const menu = document.getElementById('auth-user-menu');
+      setMenuOpen(Boolean(menu && menu.classList.contains('hidden')));
+    });
+    document.getElementById('auth-signout-btn')?.addEventListener('click', performSignOut);
+    document.getElementById('auth-signout-menu-btn')?.addEventListener('click', performSignOut);
+    document.getElementById('auth-pw-toggle')?.addEventListener('click', () => {
+      const pw = document.getElementById('auth-password');
+      const toggle = document.getElementById('auth-pw-toggle');
+      if (!pw || !toggle) return;
+      const reveal = pw.type === 'password';
+      pw.type = reveal ? 'text' : 'password';
+      toggle.textContent = reveal ? 'Hide' : 'Show';
+      toggle.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+      toggle.setAttribute('aria-pressed', reveal ? 'true' : 'false');
     });
     document.getElementById('auth-close-btn')?.addEventListener('click', () => modal(false));
     document.getElementById('auth-mode-btn')?.addEventListener('click', () => setMode(!signUpMode));
@@ -267,12 +358,23 @@
     document.getElementById('auth-modal-overlay')?.addEventListener('click', event => {
       if (event.target.id === 'auth-modal-overlay') modal(false);
     });
+    document.addEventListener('click', event => {
+      const wrap = document.getElementById('auth-signed-in');
+      if (wrap && !wrap.contains(event.target)) setMenuOpen(false);
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+        modal(false);
+      }
+    });
     updateControls();
   });
 
   window.AuthModule = {
     authenticatedFetch,
     getUser: () => user,
+    signOut: performSignOut,
     ready,
     open: (promptMsg = '') => {
       setMode(false);

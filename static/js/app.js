@@ -52,9 +52,12 @@ function _promptSignInForCustomUpload() {
   }
 }
 
+let _lastAuthUid = null;
+
 // ─── Init ─────────────────────────────────────────────────────────────────────
 window.addEventListener('DOMContentLoaded', async () => {
   if (window.AuthModule?.ready) await AuthModule.ready;
+  _lastAuthUid = window.AuthModule?.getUser?.()?.uid || null;
   const params = new URLSearchParams(window.location.search);
   const urlJobId = params.get('job');
   const saved = sessionStorage.getItem('autolysis_result');
@@ -84,6 +87,30 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
   initUploadZone();
   initTabs();
+});
+
+window.addEventListener('autolysis:auth-changed', event => {
+  const nextUid = event.detail?.user?.uid || null;
+  if (_lastAuthUid === nextUid) return;
+  const hadPreviousUser = _lastAuthUid !== null;
+  _lastAuthUid = nextUid;
+  if (hadPreviousUser || currentResults) {
+    try { sessionStorage.removeItem('autolysis_result'); } catch {}
+    clearInterval(pollInterval);
+    currentJobId = null;
+    window.currentJobId = null;
+    currentShareToken = null;
+    currentResults = null;
+    if (window.ChatModule?.reset) window.ChatModule.reset();
+    document.getElementById('chat-fab')?.classList.add('hidden');
+    const newSessBtn = document.getElementById('new-session-btn');
+    if (newSessBtn) newSessBtn.style.display = 'none';
+    if (window.history?.replaceState) window.history.replaceState(null, '', '/');
+    setSection('hero');
+  }
+  if (nextUid && event.detail?.user?.email) {
+    toast('success', 'Signed in', `Welcome, ${event.detail.user.email}`);
+  }
 });
 
 // ─── Upload Zone ──────────────────────────────────────────────────────────────

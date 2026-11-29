@@ -23,6 +23,7 @@
       nav_home: 'Home',
       nav_about: 'About',
       nav_signin: 'Sign in',
+      nav_signout: 'Sign out',
       nav_new_session: 'New Session',
       hero_eyebrow: 'AI-Powered Analysis',
       hero_sub: 'Upload your dataset and let Autolysis do the rest — statistical analysis, interactive charts, ML anomaly detection, and AI-generated insights in seconds.',
