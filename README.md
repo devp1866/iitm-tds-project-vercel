@@ -82,12 +82,19 @@ cp .env.example .env
 ### Firebase Authentication setup
 
 1. Open Firebase Console → Authentication → Sign-in method.
-2. Enable **Email/Password** only.
+2. Enable **Email/Password** and (optionally) **Google**.
 3. Create a Firebase Web App and copy its public configuration into the
    `FIREBASE_WEB_API_KEY`, `FIREBASE_WEB_AUTH_DOMAIN`,
    `FIREBASE_WEB_PROJECT_ID`, and `FIREBASE_WEB_APP_ID` variables.
-4. Set `REQUIRE_AUTH=true` in Render after verifying the login flow.
-5. Configure the Firebase Admin service-account JSON as
+4. Add your Render domain (e.g. `autolysis.onrender.com`) and `localhost` under
+   Firebase Console → Authentication → Settings → **Authorized domains**.
+5. Google OAuth uses **`signInWithRedirect` + `getRedirectResult()`** (safe for
+   future COOP/COEP headers). Note: on modern browsers with third-party storage
+   partitioning, cross-origin `signInWithRedirect` between `*.onrender.com` and
+   `*.firebaseapp.com` may return `null` unless you configure a custom domain or
+   reverse-proxy `/__/auth/*` to your Firebase `authDomain`.
+6. Set `REQUIRE_AUTH=true` in Render after verifying the login flow.
+7. Configure the Firebase Admin service-account JSON as
    `FIREBASE_CREDENTIALS_BASE64` for server-side token verification.
 
 ### Firebase Admin setup
