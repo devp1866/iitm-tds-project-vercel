@@ -144,6 +144,15 @@
             </label>
           </div>
 
+          <!-- Multi-file join trigger (lazy DuckDB-WASM, 0 KB on page load) -->
+          <div class="workbench-join-row">
+            <button type="button" id="open-join-assistant-btn" class="btn btn-ghost btn-sm workbench-join-btn" onclick="window.JoinAssistant?.open?.()">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2" aria-hidden="true"><circle cx="8" cy="12" r="5"/><circle cx="16" cy="12" r="5"/></svg>
+              <span data-i18n="join_trigger_btn">Join multiple files (2–3) locally</span>
+            </button>
+            <span class="workbench-join-meta" data-i18n="join_trigger_meta">In-browser · 0 raw rows uploaded</span>
+          </div>
+
           <!-- Sample dataset CTA -->
           <div class="sample-row">
             <span class="sample-prompt" data-i18n="sample_prompt">No file handy?</span>
@@ -382,9 +391,91 @@
       </button>
     </div>
     <div class="modal-body">
-      <div id="cleaning-checklist-panel" class="cleaning-checklist hidden"></div>
-      <div id="schema-preview-body">
-        <!-- Filled by JS -->
+      <!-- Mode switcher: Single File vs Join Tables (2–3) -->
+      <div id="preview-mode-tabs" class="preview-mode-tabs" role="tablist" aria-label="Preview mode">
+        <button type="button" id="preview-tab-single" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="preview-single-pane" onclick="window.JoinAssistant?.setPreviewTab?.('single')">
+          <span data-i18n="join_tab_single">Single File</span>
+        </button>
+        <button type="button" id="preview-tab-join" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="join-assistant-panel" onclick="window.JoinAssistant?.setPreviewTab?.('join')">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="12" r="5"/><circle cx="16" cy="12" r="5"/></svg>
+          <span data-i18n="join_tab_multi">Join Tables (2–3)</span>
+        </button>
+      </div>
+
+      <div id="preview-single-pane" role="tabpanel" aria-labelledby="preview-tab-single">
+        <div id="preflight-issues-panel" class="preflight-panel hidden" role="region" aria-label="Spreadsheet preflight checks"></div>
+        <div id="cleaning-checklist-panel" class="cleaning-checklist hidden"></div>
+        <div id="schema-preview-body">
+          <!-- Filled by JS -->
+        </div>
+      </div>
+
+      <!-- Multi-File Join Assistant Mount (wired by static/js/join_assistant.js) -->
+      <div id="join-assistant-panel" class="join-panel hidden" role="tabpanel" aria-labelledby="preview-tab-join">
+        <div id="join-wasm-notice" class="wasm-notice hidden" role="status" aria-live="polite"></div>
+
+        <div class="join-dropzone" id="join-files-drop" role="button" tabindex="0" aria-label="Add CSV, TSV, JSON, or Parquet files to join">
+          <input type="file" id="join-file-input" class="hidden" multiple accept=".csv,.tsv,.json,.parquet">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span data-i18n="join_drop_label">Add 2–3 files to join (CSV, TSV, JSON, Parquet)</span>
+          <span class="join-drop-sub" data-i18n="join_drop_sub">Processed locally in DuckDB-WASM · 0 raw rows leave your device until you analyze</span>
+        </div>
+
+        <div id="join-files-list" class="join-files-list" aria-live="polite"></div>
+
+        <div id="join-controls" class="join-controls hidden">
+          <div class="join-grid-2">
+            <div class="form-group">
+              <label class="form-label" for="join-left-table" data-i18n="join_left_table">Left table</label>
+              <select id="join-left-table" class="form-input join-select"></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="join-right-table" data-i18n="join_right_table">Right table</label>
+              <select id="join-right-table" class="form-input join-select"></select>
+            </div>
+          </div>
+
+          <div id="join-candidates-wrap" class="join-candidates-wrap hidden">
+            <div class="join-sub-label" data-i18n="join_candidates_label">Detected join key candidates</div>
+            <div id="join-candidates-list" class="join-candidates-list"></div>
+          </div>
+
+          <div class="join-grid-3">
+            <div class="form-group">
+              <label class="form-label" for="join-left-key" data-i18n="join_left_key">Left key</label>
+              <select id="join-left-key" class="form-input join-select"></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="join-right-key" data-i18n="join_right_key">Right key</label>
+              <select id="join-right-key" class="form-input join-select"></select>
+            </div>
+            <div class="form-group">
+              <span class="form-label" id="join-type-label" data-i18n="join_type_label">Join type</span>
+              <div class="join-type-seg" role="radiogroup" aria-labelledby="join-type-label">
+                <button type="button" class="join-type-btn active" role="radio" aria-checked="true" data-join-type="LEFT">LEFT</button>
+                <button type="button" class="join-type-btn" role="radio" aria-checked="false" data-join-type="INNER">INNER</button>
+                <button type="button" class="join-type-btn" role="radio" aria-checked="false" data-join-type="FULL">FULL</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="join-fanout-alert" class="join-fanout-alert hidden" role="alert"></div>
+
+          <div id="join-preview-kpis" class="join-kpi-strip hidden" aria-live="polite"></div>
+
+          <div id="join-preview-table-wrap" class="join-preview-table-wrap hidden"></div>
+
+          <div class="join-actions-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="join-query-sql-btn" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              <span data-i18n="join_query_sql_btn">Query in Local SQL</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="join-analyze-btn" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+              <span data-i18n="join_analyze_btn">Analyze Joined Data</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="modal-footer">
@@ -473,25 +564,28 @@
     </div>
   </div>
 
-  <!-- Fast vs Agent Mode Guide -->
+  <!-- Fast vs Local SQL Agent Mode Guide -->
   <div id="chat-mode-guide" class="chat-mode-guide" aria-label="AI chat mode comparison">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-      <strong style="color:var(--accent-sky);font-size:0.75rem;">Choose your reply style</strong>
+      <strong style="color:var(--accent-sky);font-size:0.75rem;" data-i18n="chat_choose_style">Choose your reply style</strong>
       <button type="button" onclick="ChatModule.toggleModeGuide()" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:0.72rem;" aria-label="Hide mode guide">Hide</button>
     </div>
     <div class="mode-guide-grid">
       <div class="mode-guide-card active" id="guide-card-fast">
-        <div class="mode-guide-title">Fast Mode</div>
-        <div class="mode-guide-desc">1–2s streaming insights from stats, trends &amp; anomalies.</div>
-        <button type="button" class="mode-try-btn" onclick="ChatModule.runModeSuggestion(false, 'Explain the key patterns and anomalies in plain language')">Try: Trends &amp; why →</button>
+        <div class="mode-guide-title" data-i18n="chat_fast_title">Fast Mode</div>
+        <div class="mode-guide-desc" data-i18n="chat_fast_desc">1–2s streaming insights from aggregate stats &amp; anomalies (0 MB download).</div>
+        <button type="button" class="mode-try-btn" onclick="ChatModule.runModeSuggestion(false, 'Explain the key patterns and anomalies in plain language')" data-i18n="chat_fast_try">Try: Patterns &amp; why →</button>
       </div>
       <div class="mode-guide-card" id="guide-card-agent">
-        <div class="mode-guide-title">Agent Mode <span id="agent-server-status" style="font-weight:400;font-size:0.68rem;color:var(--accent-mint);"></span></div>
-        <div class="mode-guide-desc">Executes Python/Pandas on rows for exact filtering &amp; totals.</div>
-        <button type="button" class="mode-try-btn" onclick="ChatModule.runModeSuggestion(true, 'Calculate exact row counts and average metrics grouped by category')">Try: Exact math →</button>
+        <div class="mode-guide-title"><span data-i18n="chat_sql_title">Local SQL Agent</span> <span id="agent-server-status" class="sql-status-inline"></span></div>
+        <div class="mode-guide-desc" data-i18n="chat_sql_desc">Runs read-only DuckDB-WASM SQL in your browser. 0 raw rows sent to AI.</div>
+        <button type="button" class="mode-try-btn" onclick="ChatModule.runModeSuggestion(true, 'Calculate exact row counts and average metrics grouped by category')" data-i18n="chat_sql_try">Try: Exact SQL math →</button>
       </div>
     </div>
   </div>
+
+  <!-- DuckDB-WASM download / constrained-device / local file attach notice -->
+  <div id="chat-wasm-notice" class="wasm-notice hidden" role="status" aria-live="polite"></div>
 
   <!-- Message list -->
   <div class="chat-messages" id="chat-messages" role="log" aria-label="Chat messages">
@@ -534,7 +628,7 @@
           <input type="checkbox" id="agent-mode-toggle" onchange="ChatModule.setAgentMode(this.checked)">
           <span class="toggle-slider"></span>
         </label>
-        <span id="agent-mode-label" style="white-space:nowrap;">Fast mode</span>
+        <span id="agent-mode-label" style="white-space:nowrap;" data-i18n="chat_mode_fast_label">Fast mode</span>
       </div>
       <span class="chat-hint" data-i18n="chat_hint">Enter to send · Shift+Enter for newline</span>
     </div>

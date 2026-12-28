@@ -145,6 +145,7 @@ def main():
                     payload.get("sheet_name"),
                     False,
                     payload.get("cleaning_recipe"),
+                    payload.get("preflight_fixes"),
                 )
                 if upload_key:
                     queue.delete(upload_key)

@@ -23,6 +23,117 @@
   let _isLoading = false;
   let _agentMode = false;
 
+  let _previewOnlyTable = false;
+  let _manualLocalFile = null;
+
+  function _ct(key, fallback) {
+    if (window.I18N?.t) {
+      const v = I18N.t(key);
+      if (v && v !== key) return v;
+    }
+    return fallback;
+  }
+
+  function _safeTableName(name) {
+    const stem = String(name || 'dataset').replace(/\.[^/.]+$/, '').toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+    return (!stem || /^\d/.test(stem) ? 't_' + (stem || 'dataset') : stem).slice(0, 36);
+  }
+
+  function _renderWasmNotice(kind, text, opts = {}) {
+    const el = document.getElementById('chat-wasm-notice');
+    if (!el) return;
+    if (!text) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    el.className = `wasm-notice wasm-notice-${kind}`;
+    el.innerHTML = '';
+    const msg = document.createElement('div');
+    msg.className = 'wasm-notice-text';
+    msg.textContent = text;
+    el.appendChild(msg);
+
+    const actions = document.createElement('div');
+    actions.className = 'wasm-notice-actions';
+    if (opts.showAttach) {
+      const attachBtn = document.createElement('button');
+      attachBtn.type = 'button';
+      attachBtn.className = 'btn btn-secondary btn-sm';
+      attachBtn.textContent = _ct('sql_attach_file_btn', 'Attach local file');
+      const fileInput = document.createElement('input');
+      fileInput.type = 'file';
+      fileInput.accept = '.csv,.tsv,.json,.parquet';
+      fileInput.className = 'hidden';
+      attachBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const f = fileInput.files?.[0];
+        fileInput.value = '';
+        if (f) await attachLocalFile(f);
+      });
+      actions.appendChild(attachBtn);
+      actions.appendChild(fileInput);
+    }
+    if (opts.showFastSwitch) {
+      const fastBtn = document.createElement('button');
+      fastBtn.type = 'button';
+      fastBtn.className = 'btn btn-ghost btn-sm';
+      fastBtn.textContent = _ct('sql_switch_fast_btn', 'Use Fast mode');
+      fastBtn.addEventListener('click', () => setAgentMode(false));
+      actions.appendChild(fastBtn);
+    }
+    if (actions.childNodes.length) el.appendChild(actions);
+    el.classList.remove('hidden');
+  }
+
+  async function attachLocalFile(file) {
+    if (!file || !window.DuckDBClient) return;
+    try {
+      _renderWasmNotice('info', _ct('sql_wasm_loading', 'Loading DuckDB-WASM locally (~5.0 MB, cached)…'));
+      await DuckDBClient.ensureReady(msg => _renderWasmNotice('info', String(msg)));
+      const tbl = _safeTableName(file.name);
+      await DuckDBClient.registerFile(tbl, file);
+      _manualLocalFile = file;
+      _previewOnlyTable = false;
+      _renderWasmNotice('ok', `Ready: ${file.name} loaded locally as "${tbl}". 0 raw rows uploaded.`);
+    } catch (err) {
+      _renderWasmNotice('warn', `Could not load local file: ${err.message || err}`);
+    }
+  }
+
+  async function _ensureLocalTables() {
+    if (!window.DuckDBClient) throw new Error('Local SQL engine is not available.');
+    const support = DuckDBClient.checkSupport();
+    if (!support.supported) {
+      throw new Error(_ct('sql_wasm_unsupported', 'WebAssembly is unavailable in this browser. Use Fast mode instead.'));
+    }
+    await DuckDBClient.ensureReady(msg => _renderWasmNotice('info', String(msg)));
+
+    let tables = DuckDBClient.getRegisteredTables?.() || [];
+    if (tables.length) return { tables, previewOnly: _previewOnlyTable };
+
+    const localFile = _manualLocalFile || window.AutolysisLocalData?.getLocalFile?.();
+    if (localFile && /\.(csv|tsv|json|parquet)$/i.test(localFile.name)) {
+      const tbl = _safeTableName(localFile.name);
+      await DuckDBClient.registerFile(tbl, localFile);
+      _previewOnlyTable = false;
+      tables = DuckDBClient.getRegisteredTables?.() || [];
+      return { tables, previewOnly: false };
+    }
+
+    const preview = window.AutolysisLocalData?.getPreviewSnapshot?.();
+    if (preview?.rows?.length && preview?.fields?.length) {
+      const tbl = _safeTableName(preview.filename || _filename);
+      await DuckDBClient.registerRows(tbl, preview.rows, preview.fields);
+      _previewOnlyTable = true;
+      tables = DuckDBClient.getRegisteredTables?.() || [];
+      return { tables, previewOnly: true };
+    }
+
+    return { tables: [], needsFile: true };
+  }
+
   const STARTER_CHIPS = [
     '🔍 What are the main patterns?',
     '📊 Which columns have outliers?',
@@ -57,6 +168,9 @@
   function reset() {
     _jobId = null;
     _messages = [];
+    _manualLocalFile = null;
+    _previewOnlyTable = false;
+    _renderWasmNotice('', '');
     const msgList = document.getElementById('chat-messages');
     if (msgList) {
       msgList.innerHTML = '';
@@ -94,11 +208,46 @@
   }
 
   function setAgentMode(enabled) {
-    _agentMode = !!enabled;
     const toggle = document.getElementById('agent-mode-toggle');
+    if (enabled && window.DuckDBClient?.checkSupport) {
+      const support = DuckDBClient.checkSupport();
+      if (!support.supported) {
+        _agentMode = false;
+        if (toggle) {
+          toggle.checked = false;
+          toggle.disabled = true;
+          toggle.title = _ct('sql_wasm_unsupported', 'WebAssembly unsupported — Fast mode stays active.');
+        }
+        _renderWasmNotice('warn', `${_ct('sql_wasm_unsupported', 'WebAssembly unsupported in this browser.')} (${(support.reasons || []).join(', ')})`);
+        _updateModeBadge();
+        return;
+      }
+      if (support.constrained) {
+        _renderWasmNotice(
+          'warn',
+          `${_ct('sql_constrained_warn', 'Low-memory or slow network detected')}: ${(support.reasons || []).join(', ')}. First run downloads ${support.wasmSizeNote || '~5.0 MB (cached)'}.`,
+          { showFastSwitch: true, showAttach: !window.AutolysisLocalData?.getLocalFile?.() }
+        );
+      } else {
+        const hasLocal = Boolean(_manualLocalFile || window.AutolysisLocalData?.getLocalFile?.() || DuckDBClient.getRegisteredTables?.().length);
+        _renderWasmNotice(
+          'info',
+          _ct('sql_wasm_size_note', 'Local SQL loads ~5.0 MB DuckDB-WASM once (cached). 0 raw rows sent to AI.'),
+          { showAttach: !hasLocal }
+        );
+      }
+    } else if (!enabled) {
+      _renderWasmNotice('', '');
+    }
+
+    _agentMode = !!enabled;
     if (toggle) toggle.checked = _agentMode;
     const label = document.getElementById('agent-mode-label');
-    if (label) label.textContent = _agentMode ? '🤖 Agent mode' : '⚡ Fast mode';
+    if (label) {
+      label.textContent = _agentMode
+        ? _ct('chat_mode_sql_label', 'Local SQL')
+        : _ct('chat_mode_fast_label', 'Fast mode');
+    }
     _updateModeBadge();
   }
 
@@ -119,7 +268,8 @@
   // ─── Sending ───────────────────────────────────────────────────────────────
 
   async function sendMessage(content = null) {
-    if (_isLoading || !_jobId) return;
+    const hasLocalTables = Boolean(window.DuckDBClient?.getRegisteredTables?.().length);
+    if (_isLoading || (!_jobId && !(_agentMode && hasLocalTables))) return;
 
     const inputEl = document.getElementById('chat-input');
     const text = content || (inputEl ? inputEl.value.trim() : '');
@@ -142,32 +292,84 @@
     try {
       let fullReply = '';
 
-      const serverAgentEnabled = window.AUTOLYSIS_CONFIG?.agentModeEnabled === true;
-
-      if (_agentMode && serverAgentEnabled) {
-        // ── Agent Mode ──────────────────────────────────────────────────────
-        const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/chat/agent', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: _jobId, question: text }),
-        }) : fetch('/chat/agent', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: _jobId, question: text }),
-        }));
-        const data = await res.json();
-        typingEl.remove();
-        if (!res.ok || data.error) throw new Error(data.error || `Server error ${res.status}`);
-        fullReply = data.answer || '';
-        const modeNote = data.mode === 'agent'
-          ? '\n\n<span class="msg-mode-tag">🤖 Computed by agent</span>'
-          : '\n\n<span class="msg-mode-tag">📊 Stats mode</span>';
-        const replyTs = _timestamp();
-        _appendAssistantRow(fullReply, replyTs, modeNote);
-
-      } else {
-        if (_agentMode && !serverAgentEnabled) {
-          _showToast('Python Agent disabled on server — answering via ⚡ Fast stats mode', 'info');
+      if (_agentMode) {
+        const reg = await _ensureLocalTables();
+        if (reg.needsFile) {
+          typingEl.remove();
+          _renderWasmNotice('warn', _ct('sql_needs_file', 'Attach your local CSV, TSV, JSON, or Parquet file to run queries on-device.'), { showAttach: true, showFastSwitch: true });
+          _appendSqlFallbackRow(text, _ct('sql_needs_file_card', 'No local dataset is loaded in this tab (e.g., opened from a URL). Attach the file above or switch to Fast mode.'));
+          return;
         }
+        const tablesSchema = reg.tables.map(t => ({ name: t.name, columns: (t.columns || []).map(c => ({ name: c.name, type: String(c.type || '') })) }));
+        const fetcher = window.AuthModule ? AuthModule.authenticatedFetch : fetch;
+
+        const callSqlApi = async (prevSql = null, prevErr = null) => {
+          const payload = { question: text, tables_schema: tablesSchema };
+          if (_jobId) payload.job_id = _jobId;
+          if (prevSql && prevErr) { payload.previous_sql = prevSql; payload.previous_error = String(prevErr).slice(0, 400); }
+          const r = await fetcher('/chat/sql', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || d.error) throw new Error(d.error || `SQL API error (${r.status})`);
+          return d;
+        };
+
+        const runSqlLocal = async sqlText => {
+          const check = DuckDBClient.validateReadonlySql(sqlText);
+          if (!check.valid) {
+            const secErr = new Error(check.error || 'Blocked non-read-only SQL.');
+            secErr.noRetry = true;
+            throw secErr;
+          }
+          return await DuckDBClient.query(check.sql, { timeoutMs: 10000, maxRows: 1000 });
+        };
+
+        let apiRes = await callSqlApi();
+        let execRes;
+        let retried = false;
+        try {
+          execRes = await runSqlLocal(apiRes.sql);
+        } catch (firstErr) {
+          if (firstErr.noRetry || /timeout/i.test(String(firstErr.message))) {
+            typingEl.remove();
+            _appendSqlFallbackRow(text, `Local SQL stopped: ${firstErr.message}`);
+            return;
+          }
+          retried = true;
+          try {
+            apiRes = await callSqlApi(apiRes.sql, firstErr.message || String(firstErr));
+            execRes = await runSqlLocal(apiRes.sql);
+          } catch (retryErr) {
+            typingEl.remove();
+            _appendSqlFallbackRow(text, `Could not run SQL locally after 1 retry (${retryErr.message}).`);
+            return;
+          }
+        }
+
+        typingEl.remove();
+        _renderWasmNotice('', '');
+        _appendSqlResultRow({
+          explanation: apiRes.explanation || '',
+          sql: execRes.sql || apiRes.sql,
+          columns: execRes.columns || [],
+          rows: execRes.rows || [],
+          rowCount: execRes.rowCount ?? (execRes.rows || []).length,
+          truncated: Boolean(execRes.truncated),
+          durationMs: execRes.durationMs ?? 0,
+          suggestedChart: apiRes.suggested_chart || null,
+          previewOnly: Boolean(reg.previewOnly),
+          retried,
+        });
+        // Zero-leakage invariant: never push raw table rows into _messages sent to /chat/stream!
+        _messages.push({
+          role: 'assistant',
+          content: `${apiRes.explanation || 'Local SQL executed.'} (Executed locally: ${execRes.rowCount ?? 0} rows returned; 0 raw rows sent to AI.)`,
+          ts: _timestamp(),
+        });
+        _saveHistory();
+        return;
+      } else {
         // ── Stream Mode (SSE) ───────────────────────────────────────────────
         const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/chat/stream', {
           method: 'POST',
@@ -245,6 +447,87 @@
   }
 
   // ─── Rendering helpers ─────────────────────────────────────────────────────
+
+  function _appendSqlResultRow(res) {
+    const container = document.getElementById('chat-messages');
+    if (!container) return;
+    const row = document.createElement('div');
+    row.className = 'msg-row assistant';
+
+    const expHtml = res.explanation
+      ? (window.safeMarkdown ? safeMarkdown(res.explanation) : _escapeHtml(res.explanation))
+      : '';
+    const badges = [
+      `<span class="sql-privacy-badge">${_escapeHtml(_ct('sql_executed_local_badge', 'Executed locally — 0 raw rows sent to AI'))}</span>`,
+      `<span class="sql-meta-pill">${_escapeHtml(String(res.rowCount))} rows · ${_escapeHtml(String(Math.round(res.durationMs)))}ms</span>`,
+    ];
+    if (res.previewOnly) badges.push(`<span class="sql-meta-pill sql-pill-warn">Preview rows only</span>`);
+    if (res.truncated) badges.push(`<span class="sql-meta-pill sql-pill-warn">Capped at 1,000 rows</span>`);
+    if (res.retried) badges.push(`<span class="sql-meta-pill">Auto-corrected once</span>`);
+
+    const ths = res.columns.map(c => `<th>${_escapeHtml(String(c))}</th>`).join('');
+    const trs = res.rows.slice(0, 1000).map(r =>
+      `<tr>${res.columns.map(c => `<td>${_escapeHtml(r[c] === null || r[c] === undefined ? '—' : String(r[c]))}</td>`).join('')}</tr>`
+    ).join('');
+    const tableHtml = res.rows.length
+      ? `<div class="sql-table-wrap"><table class="sql-result-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`
+      : `<div class="sql-empty-note">${_escapeHtml(_ct('sql_zero_rows', 'Query returned 0 rows.'))}</div>`;
+
+    row.innerHTML = `
+      <div class="msg-avatar" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#081119" stroke-width="2.5"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
+      <div class="msg-col sql-msg-col">
+        <div class="msg-bubble msg-assistant markdown-body sql-bubble">
+          ${expHtml ? `<div class="sql-explanation">${expHtml}</div>` : ''}
+          <div class="sql-badges-row">${badges.join('')}</div>
+          <details class="sql-details">
+            <summary>${_escapeHtml(_ct('sql_view_executed', 'View SQL executed'))}</summary>
+            <div class="sql-code-wrap">
+              <button type="button" class="sql-copy-btn" aria-label="Copy SQL">${_escapeHtml(_ct('btn_copy', 'Copy'))}</button>
+              <pre class="sql-code-pre" dir="ltr"><code></code></pre>
+            </div>
+          </details>
+          <div class="sql-inline-chart hidden"></div>
+          ${tableHtml}
+        </div>
+        <div class="msg-meta"><span class="msg-time">${_timestamp()}</span></div>
+      </div>`;
+
+    const codeEl = row.querySelector('.sql-code-pre code');
+    if (codeEl) codeEl.textContent = res.sql || '';
+    const copyBtn = row.querySelector('.sql-copy-btn');
+    if (copyBtn) copyBtn.addEventListener('click', () => _copyText(copyBtn, res.sql || ''));
+    container.appendChild(row);
+
+    const chartMount = row.querySelector('.sql-inline-chart');
+    if (chartMount && res.suggestedChart && window.ChartsModule?.renderInlineSqlChart) {
+      if (ChartsModule.renderInlineSqlChart(chartMount, res.suggestedChart, res.columns, res.rows)) {
+        chartMount.classList.remove('hidden');
+      }
+    }
+    _scrollToBottom(container);
+  }
+
+  function _appendSqlFallbackRow(originalQuestion, reason) {
+    const container = document.getElementById('chat-messages');
+    if (!container) return;
+    const row = document.createElement('div');
+    row.className = 'msg-row assistant';
+    row.innerHTML = `
+      <div class="msg-avatar" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#081119" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div>
+      <div class="msg-col">
+        <div class="msg-bubble msg-assistant sql-fallback-bubble">
+          <p class="sql-fallback-text"></p>
+          <button type="button" class="btn btn-secondary btn-sm sql-fallback-btn">${_escapeHtml(_ct('sql_answer_fast_btn', 'Answer in Fast mode'))}</button>
+        </div>
+      </div>`;
+    row.querySelector('.sql-fallback-text').textContent = reason;
+    row.querySelector('.sql-fallback-btn').addEventListener('click', () => {
+      setAgentMode(false);
+      sendMessage(originalQuestion);
+    });
+    container.appendChild(row);
+    _scrollToBottom(container);
+  }
 
   function _appendWelcome() {
     const container = document.getElementById('chat-messages');
@@ -458,23 +741,26 @@
     const suggest = document.getElementById('chat-mode-suggest-text');
     const fastCard = document.getElementById('guide-card-fast');
     const agentCard = document.getElementById('guide-card-agent');
-    const serverAgentEnabled = window.AUTOLYSIS_CONFIG?.agentModeEnabled === true;
     const statusBadge = document.getElementById('agent-server-status');
+    const support = window.DuckDBClient?.checkSupport?.();
 
     if (dot) dot.className = 'chat-model-dot' + (_agentMode ? ' agent' : '');
-    if (label) label.textContent = _agentMode ? '🤖 Agent' : '⚡ Fast';
+    if (label) label.textContent = _agentMode ? _ct('chat_mode_sql_short', 'SQL') : _ct('chat_mode_fast_short', 'Fast');
     if (fastCard) fastCard.classList.toggle('active', !_agentMode);
     if (agentCard) agentCard.classList.toggle('active', _agentMode);
     if (statusBadge) {
-      statusBadge.textContent = serverAgentEnabled ? '(Active)' : '(Stats fallback)';
-      statusBadge.style.color = serverAgentEnabled ? 'var(--clr-mint)' : 'var(--clr-peach)';
+      if (support && !support.supported) {
+        statusBadge.textContent = '(Unavailable)';
+        statusBadge.style.color = 'var(--accent-peach)';
+      } else {
+        statusBadge.textContent = '(On-device)';
+        statusBadge.style.color = 'var(--accent-mint)';
+      }
     }
     if (suggest) {
       suggest.textContent = _agentMode
-        ? (serverAgentEnabled
-          ? '🤖 Agent: Executes Python/Pandas on rows — great for exact filters, sums & ratios'
-          : '🤖 Agent (Stats fallback on server): Best for calculated metrics & grouped breakdowns')
-        : '⚡ Fast: Streams ~1–2s answers — best for summaries, trends, why-questions & chart advice';
+        ? _ct('chat_suggest_sql', 'Local SQL: Gemini writes SQL from schema only; DuckDB-WASM runs on your device (0 raw rows sent).')
+        : _ct('chat_suggest_fast', 'Fast: Streams ~1–2s answers from aggregate stats (0 MB download).');
     }
   }
 
@@ -575,6 +861,10 @@
     // Sync agent mode toggle label & initial guide status
     const agentToggle = document.getElementById('agent-mode-toggle');
     if (agentToggle) {
+      if (window.DuckDBClient?.checkSupport && !DuckDBClient.checkSupport().supported) {
+        agentToggle.disabled = true;
+        agentToggle.title = _ct('sql_wasm_unsupported', 'WebAssembly unsupported — Fast mode stays active.');
+      }
       agentToggle.addEventListener('change', function () {
         setAgentMode(this.checked);
       });
@@ -594,6 +884,7 @@
     toggleAgentMode,
     toggleModeGuide,
     runModeSuggestion,
+    attachLocalFile,
     _copyText,   // exposed for inline onclick handlers
   };
 })();

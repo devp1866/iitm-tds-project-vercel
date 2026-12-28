@@ -220,13 +220,15 @@
   </div>
 </footer>
 
-<!-- Scripts (order matters: sanitize → i18n → auth → charts → chat → export → app) -->
+<!-- Scripts (order matters: sanitize → i18n → auth → charts → duckdb → join → chat → export → app) -->
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="{{ url_for('static', filename='js/sanitize.js') }}"></script>
 <script src="{{ url_for('static', filename='js/i18n.js') }}"></script>
 <script src="{{ url_for('static', filename='js/auth.js') }}"></script>
 <script src="{{ url_for('static', filename='js/charts.js') }}"></script>
+<script src="{{ url_for('static', filename='js/duckdb_worker_client.js') }}"></script>
+<script src="{{ url_for('static', filename='js/join_assistant.js') }}"></script>
 <script src="{{ url_for('static', filename='js/chat.js') }}"></script>
 <script src="{{ url_for('static', filename='js/export.js') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>

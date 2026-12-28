@@ -31,6 +31,8 @@ _METRICS = {
         "errors": 0,
         "prompt_tokens": 0,
         "output_tokens": 0,
+        "numeric_retries": 0,
+        "numeric_unverified": 0,
     },
 }
 

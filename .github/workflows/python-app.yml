@@ -41,6 +41,8 @@ jobs:
         node --check static/js/auth.js
         node --check static/js/sanitize.js
         node --check static/js/export.js
+        node --check static/js/duckdb_worker_client.js
+        node --check static/js/join_assistant.js
 
     - name: Basic static security & secret check
       run: |

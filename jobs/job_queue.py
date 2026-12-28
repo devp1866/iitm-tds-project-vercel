@@ -123,6 +123,7 @@ def submit_job(
     owner_id: str = "local-dev",
     sheet_name: str | None = None,
     cleaning_recipe: dict | None = None,
+    preflight_fixes: dict | None = None,
 ) -> str:
     """
     Submit a new analysis job. Returns job_id immediately.
@@ -139,6 +140,7 @@ def submit_job(
         "owner_id": owner_id,
         "sheet_name": sheet_name,
         "cleaning_recipe": cleaning_recipe,
+        "preflight_fixes": preflight_fixes,
     }
     queue = _get_redis()
     queue_mode = os.getenv("JOB_QUEUE_MODE", "thread").lower()
@@ -198,7 +200,7 @@ def submit_job(
         record_job_event("submitted")
         thread = threading.Thread(
             target=_run_analysis_job,
-            args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id, sheet_name, True, cleaning_recipe),
+            args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id, sheet_name, True, cleaning_recipe, preflight_fixes),
             daemon=True,
         )
         thread.start()
@@ -223,6 +225,7 @@ def _run_analysis_job(
     sheet_name: str | None = None,
     slot_held: bool = False,
     cleaning_recipe: dict | None = None,
+    preflight_fixes: dict | None = None,
 ):
     """Full analysis pipeline. Runs in a background daemon thread or worker."""
     started = time.perf_counter()
@@ -238,7 +241,12 @@ def _run_analysis_job(
     try:
         # ── Stage 1: Read dataset ──────────────────────────────────────────
         _progress(job_id, 5, "Reading dataset...")
-        df: pl.DataFrame = read_dataset(file_path, file_ext, sheet_name=sheet_name) if sheet_name else read_dataset(file_path, file_ext)
+        read_kwargs: dict = {}
+        if sheet_name:
+            read_kwargs["sheet_name"] = sheet_name
+        if preflight_fixes is not None:
+            read_kwargs["preflight_fixes"] = preflight_fixes
+        df: pl.DataFrame = read_dataset(file_path, file_ext, **read_kwargs)
 
         # ── Stage 1b: Optional auto-cleaning ──────────────────────────────
         cleaning_report: dict = {}

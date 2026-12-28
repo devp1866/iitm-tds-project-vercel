@@ -136,18 +136,29 @@ def preview_excel_sheet(
         padded = list(raw[:len(columns)]) + [None] * max(0, len(columns) - len(raw))
         rows.append({col: _json_safe_cell(val) for col, val in zip(columns, padded)})
 
-    return {
+    messiness = None
+    try:
+        from services.messy_preflight import detect_xlsx_messiness
+        messiness = detect_xlsx_messiness(file_path, sheet_name=active_sheet)
+    except Exception as exc:
+        logger.warning("xlsx_messiness_scan_skipped", error=str(exc)[:120])
+
+    result = {
         "sheets": sheets,
         "selected_sheet": active_sheet,
         "columns": columns,
         "rows": rows,
     }
+    if messiness is not None:
+        result["messiness_issues"] = messiness
+    return result
 
 
 def read_dataset(
     file_path: str,
     file_type: str = None,
     sheet_name: str | None = None,
+    preflight_fixes: dict[str, bool] | None = None,
 ) -> pl.DataFrame:
     """
     Read a CSV, TSV, JSON/NDJSON, Parquet, or XLSX file into a Polars DataFrame.
@@ -170,7 +181,7 @@ def read_dataset(
                 encoding=encoding,
                 separator=separator,
                 infer_schema_length=2000,
-                try_parse_dates=True,
+                try_parse_dates=(preflight_fixes is None),
                 ignore_errors=True,
                 truncate_ragged_lines=True,
                 n_rows=MAX_ROWS,
@@ -184,14 +195,23 @@ def read_dataset(
             if df.height > MAX_ROWS:
                 df = df.head(MAX_ROWS)
         elif ext == "xlsx":
-            kwargs = {"engine": "openpyxl"}
-            if sheet_name:
-                kwargs["sheet_name"] = sheet_name
+            if preflight_fixes is not None:
+                from services.messy_preflight import apply_xlsx_preflight_fixes
+                df, _ = apply_xlsx_preflight_fixes(
+                    file_path,
+                    sheet_name=sheet_name,
+                    fixes=preflight_fixes,
+                    max_rows=MAX_ROWS,
+                )
             else:
-                kwargs["sheet_id"] = 1
-            df = pl.read_excel(file_path, **kwargs)
-            if df.height > MAX_ROWS:
-                df = df.head(MAX_ROWS)
+                kwargs = {"engine": "openpyxl"}
+                if sheet_name:
+                    kwargs["sheet_name"] = sheet_name
+                else:
+                    kwargs["sheet_id"] = 1
+                df = pl.read_excel(file_path, **kwargs)
+                if df.height > MAX_ROWS:
+                    df = df.head(MAX_ROWS)
         else:  # parquet
             df = pl.read_parquet(file_path, n_rows=MAX_ROWS)
     except Exception as e:
@@ -202,6 +222,9 @@ def read_dataset(
         raise ValueError(f"{ext.upper()} must contain columns and at least one data row.")
 
     df = _clean_column_names(df)
+    if preflight_fixes is not None and ext != "xlsx":
+        from services.messy_preflight import apply_frame_preflight_fixes
+        df, _ = apply_frame_preflight_fixes(df, fixes=preflight_fixes)
     logger.info("dataset_read", ext=ext, rows=df.height, cols=df.width, encoding=encoding)
     return df
 

@@ -96,8 +96,8 @@ Plus: Docker build check when `Dockerfile`/`requirements.txt`/`docker-entrypoint
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1** | Trust, Privacy Audit & Zero-Leakage Transparency | In progress | Code/tests/RSS/audit pass; browser QA pending | `v2.1-phase1-trust` |
 | **Phase 2** | Rich Deliverables, Reproducible Code & Frictionless Auth | In progress | Code/tests/parity/XSS pass; browser QA & Firebase Console Google provider pending | `v2.2-phase2-exports` |
-| **Phase 3** | Safe Local Agent Mode (DuckDB-WASM) & Multi-File Joins | Not started | Pending | `v2.3-phase3-duckdb` |
-| **Phase 4** | Messy Spreadsheet Preflight, Numeric Verification & RTL/i18n Polish | Not started | Pending | `v2.4-phase4-quality` |
+| **Phase 3** | Safe Local Agent Mode (DuckDB-WASM) & Multi-File Joins | In progress | Code/CSP/SQL-validator/tests/parity pass; live browser WASM QA & 20-Q benchmark pending | `v2.3-phase3-duckdb` |
+| **Phase 4** | Messy Spreadsheet Preflight, Numeric Verification & RTL/i18n Polish | In progress | Code/eval(--dry-run 100%)/parity/tests pass; live browser RTL/Hindi visual QA & --live eval pending | `v2.4-phase4-quality` |
 | **Phase 5** | Opt-In Persistent Workspaces, Connectors, Pricing & Trust Badges | Not started | Pending | `v2.5-phase5-saas` |
 
 Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with verified command output, commit, or user confirmation.
@@ -293,13 +293,13 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
 #### Tasks
 
 **Milestone 3.1 — CSP Update & Lazy-Loaded Single-Threaded DuckDB-WASM Worker**
-- [ ] **P3.M1.T1** Update CSP in `app.py` with `'wasm-unsafe-eval'` (NOT `'unsafe-eval'`)  
+- [x] **P3.M1.T1** Update CSP in `app.py` with `'wasm-unsafe-eval'` (NOT `'unsafe-eval'`)  
   - *Goal:* Update `Content-Security-Policy` in `app.py` `add_security_headers()` to add `'wasm-unsafe-eval'` to `script-src`, add `worker-src 'self' blob:`, and allowlist the exact pinned DuckDB-WASM CDN origin (e.g., jsDelivr pinned version) or self-hosted static assets under `static/wasm/` (verify bundle size against `.dockerignore`/Render image budget). **Do NOT add broad `'unsafe-eval'`, and do NOT enable global COOP/COEP** so single-threaded WASM works everywhere without breaking Firebase/Plotly/CDNs.
   - *Files:* `app.py`, `tests/test_security_headers.py` (new).
   - *Dependencies:* None.
   - *Agent:* main agent.
   - *Acceptance Criteria:* Response CSP contains `'wasm-unsafe-eval'` and `worker-src 'self' blob:`, and strictly does **not** contain `'unsafe-eval'`.
-- [ ] **P3.M1.T2** Build lazy-loaded DuckDB-WASM Web Worker engine  
+- [x] **P3.M1.T2** Build lazy-loaded DuckDB-WASM Web Worker engine  
   - *Goal:* Create `static/js/duckdb_worker_client.js` (new) that loads DuckDB-WASM **only when the user enables Local Agent Mode or Multi-File Join** (never on initial landing page load!). Force single-threaded MVP bundle (`eh`/`mvp` auto-selected without `SharedArrayBuffer`), register uploaded `File` objects directly in-browser (`CSV`, `TSV`, `JSON`, `Parquet`; convert `XLSX` sheets via SheetJS/server-parsed preview as needed), enforce read-only SQL allowlist validation (`SELECT` / `WITH` only — block `COPY`, `ATTACH`, `INSTALL`, `LOAD`, `CREATE`, `DROP`, `INSERT`, `UPDATE`, `DELETE`, `PRAGMA`, `httpfs`, external URLs), and enforce a **query timeout (10 s)** and **row output cap (1,000 rows)**.
   - *Files:* `static/js/duckdb_worker_client.js` (new), `static/js/chat.js`, `templates/index.html`, `.github/workflows/python-app.yml`.
   - *Dependencies:* P3.M1.T1.
@@ -307,13 +307,13 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
   - *Acceptance Criteria:* Initial page load downloads `0 KB` of `.wasm`; enabling Local Agent initializes DuckDB-WASM in worker without blocking UI; destructive/network SQL statements are rejected before execution; worker terminates/recovers cleanly on timeout.
 
 **Milestone 3.2 — Read-Only SQL Generation Endpoint & Visible SQL/Result UI**
-- [ ] **P3.M2.T1** Add `/chat/sql` endpoint returning validated read-only DuckDB SQL  
+- [x] **P3.M2.T1** Add `/chat/sql` endpoint returning validated read-only DuckDB SQL  
   - *Goal:* Add `POST /chat/sql` in `app.py` + `generate_sql_query(context, question, tables_schema)` in `services/llm.py`. Gemini receives **only** table names, column names/dtypes, sample summary stats (via `build_safe_llm_payload()`), and the user's question — **0 raw rows**. Return structured JSON `{ "sql": "...", "explanation": "...", "suggested_chart": { "type": "bar|line|scatter|table", "x": "...", "y": "..." } }`. Validate SQL server-side (single statement, starts with `SELECT` or `WITH`, block forbidden keywords/URLs/comments tricks) before returning.
   - *Files:* `app.py`, `services/llm.py`, `services/sql_validator.py` (new), `tests/test_sql_validator.py` (new).
   - *Dependencies:* P1.M1.T2.
   - *Agent:* main agent.
   - *Acceptance Criteria:* Adversarial SQL injection/exfiltration tests (`COPY TO`, `read_csv_auto('http://...')`, `SELECT 1; DROP TABLE t`, `PRAGMA`) are rejected with `400`; Gemini receives zero raw rows; rate-limited cleanly (`@limiter.limit("30 per hour")`).
-- [ ] **P3.M2.T2** Wire Local Agent Mode into Chat Drawer with visible SQL, result table & chart  
+- [x] **P3.M2.T2** Wire Local Agent Mode into Chat Drawer with visible SQL, result table & chart  
   - *Goal:* Update `static/js/chat.js` and `templates/index.html` so *"Local SQL Agent"* replaces the disabled Python agent toggle when compatible browser is detected. Show: (a) collapsible **exact SQL executed** with copy button, (b) **scrollable result table** (escaped via `escapeHtml`), (c) optional **inline Plotly mini-chart** rendered from result rows, and (d) explicit **"Executed locally — 0 raw rows sent to AI"** badge. Handle SQL runtime error with 1 automatic bounded self-correction retry (sending **only** the DuckDB error message + schema, never rows!).
   - *Files:* `static/js/chat.js`, `static/js/charts.js`, `templates/index.html`, `static/css/style.css`, `static/js/i18n.js`.
   - *Dependencies:* P3.M1.T2, P3.M2.T1.
@@ -321,7 +321,7 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
   - *Acceptance Criteria:* Exact ad-hoc queries (e.g., *"sum mrr_usd by region where seats > 10"*) return exact computed answers; Network tab confirms **0 raw rows** leave the browser; SQL syntax error retries once and falls back gracefully to Fast mode with clear explanation.
 
 **Milestone 3.3 — Multi-File CSV & Multi-Sheet XLSX Joins**
-- [ ] **P3.M3.T1** Build in-browser multi-file / multi-sheet join assistant  
+- [x] **P3.M3.T1** Build in-browser multi-file / multi-sheet join assistant  
   - *Goal:* Allow attaching **2–3 CSV/TSV/Parquet files** (or multiple XLSX sheets) in `#schema-preview-overlay`. Auto-detect candidate join keys (exact/normalized column name match + high value overlap % computed locally in DuckDB-WASM). Let user pick join type (`LEFT`, `INNER`, `FULL`), preview joined row count **before** running, and display a clear **fan-out / duplicate-key warning** if `joined_rows > max(left_rows, right_rows) * 1.05` or duplicate keys exist. Let user analyze the joined dataset in Fast mode (exported cleaned CSV) or query it directly in Local SQL Agent.
   - *Files:* `static/js/join_assistant.js` (new), `static/js/duckdb_worker_client.js`, `static/js/app.js`, `templates/index.html`, `static/css/style.css`, `.github/workflows/python-app.yml`.
   - *Dependencies:* P3.M1.T2.
@@ -329,7 +329,7 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
   - *Acceptance Criteria:* Joining 2 CSVs with unique keys yields exact expected rows; joining 2 CSVs with duplicate keys triggers visible fan-out warning with exact duplicate count & multiplier; works cleanly without uploading raw files to Render unless user clicks *"Analyze Joined Data"*.
 
 **Milestone 3.4 — Mobile / Low-Bandwidth Progressive Fallback**
-- [ ] **P3.M4.T1** Auto-detect constrained devices and keep Fast mode as safe default  
+- [x] **P3.M4.T1** Auto-detect constrained devices and keep Fast mode as safe default  
   - *Goal:* Guard DuckDB-WASM initialization with `navigator.deviceMemory` (`<= 2 GB` warning), `navigator.connection?.saveData`, `effectiveType === '2g'|'3g'`, WebAssembly support check, and file-size cap (`> 50 MB` browser warning). Keep Fast mode as default on mobile; show clear size disclosure before downloading the WASM binary (~4–20 MB+ cached by browser).
   - *Files:* `static/js/duckdb_worker_client.js`, `static/js/chat.js`, `static/js/i18n.js`.
   - *Dependencies:* P3.M1.T2.
@@ -372,7 +372,7 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
 #### Tasks
 
 **Milestone 4.1 — Messy Spreadsheet Preflight Detector & 1-Click Fixes**
-- [ ] **P4.M1.T1** Build `services/messy_preflight.py` (new) detector & repair helpers  
+- [x] **P4.M1.T1** Build `services/messy_preflight.py` (new) detector & repair helpers  
   - *Goal:* Detect and offer reversible 1-click fixes for:
     1. **Merged headers** (openpyxl merged cell ranges unmerged + forward-filled or combined `Group__Metric`)
     2. **Title/metadata rows above headers** (auto-detect true header row within first 15 rows by string/density heuristic)
@@ -384,7 +384,7 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
   - *Dependencies:* None.
   - *Agent:* main agent.
   - *Acceptance Criteria:* Correctly detects all 6 messiness classes on a fixed suite of 15 messy test fixtures; applying 1-click fix converts cleanly to typed Polars columns without silently dropping valid rows.
-- [ ] **P4.M1.T2** Surface messiness warnings & 1-click fixes in `#schema-preview-overlay`  
+- [x] **P4.M1.T2** Surface messiness warnings & 1-click fixes in `#schema-preview-overlay`  
   - *Goal:* Mirror lightweight CSV/TSV detectors client-side in `static/js/app.js` (header offset, blank separator rows, currency strings, locale decimals) and render server-returned XLSX issues inside `#schema-preview-overlay` with a toggleable *"Apply recommended fixes"* bar integrated with the Phase 2 cleaning recipe JSON.
   - *Files:* `static/js/app.js`, `templates/index.html`, `static/css/style.css`, `static/js/i18n.js`.
   - *Dependencies:* P4.M1.T1, P2.M3.T2.
@@ -392,26 +392,26 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
   - *Acceptance Criteria:* User sees plain-language issue badges (e.g., *"Title rows detected (skip top 3 rows)"*, *"Locale decimals `1.234,56` detected in `revenue`"*), can toggle each fix on/off, and passes the chosen spec into `/submit`.
 
 **Milestone 4.2 — Deterministic Numeric Verification Guardrail**
-- [ ] **P4.M2.T1** Implement post-check verifier matching Gemini numeric claims to Polars stats  
+- [x] **P4.M2.T1** Implement post-check verifier matching Gemini numeric claims to Polars stats  
   - *Goal:* Create `services/numeric_verifier.py` (new) extracting numeric claims from `generate_story()` markdown (inline `[col: mean=..., n=..., nulls=...]` citations + column/metric pairs like `mean`, `median`, `max`, `min`, `std`, `correlation`, `rows`, `anomalies`). Compare each value against `build_safe_llm_payload(context)` within `±1%` or rounding precision. On mismatch: run **at most 1** strict regeneration pass with mismatched claims + ground-truth stats; if still unverified, mark *"⚠ unverified — check Stats tab"* and increment a counter in `services/metrics.py`.
   - *Files:* `services/numeric_verifier.py` (new), `services/llm.py`, `services/metrics.py`, `jobs/job_queue.py`, `tests/test_numeric_verifier.py` (new).
   - *Dependencies:* P1.M1.T2. | *Agent:* main agent.
   - *Acceptance Criteria:* Synthetic hallucinations caught 100%; valid rounded numbers (`1,500,000` vs `1500000.2`) pass; locale decimals handled; max 1 retry.
 
 **Milestone 4.3 — Fixed 15–20 Dataset Accuracy & Hallucination Eval Harness**
-- [ ] **P4.M3.T1** Build offline reproducible eval harness (`evals/`)  
+- [x] **P4.M3.T1** Build offline reproducible eval harness (`evals/`)  
   - *Goal:* Create `evals/run_eval.py` (new) + `evals/datasets_manifest.json` (new) with **18 fixed datasets** (clean SaaS, currencies, European decimals, multi-header XLSX, high-null, skewed outliers, time series, Arabic/Hindi headers, categorical-only, `<10` rows). Fix seeds, version `PROMPT_VERSION`, log model ID, latency, tokens, EDA pass rate, numeric hallucination rate, and DuckDB-WASM score (no PII).
   - *Files:* `evals/run_eval.py` (new), `evals/datasets_manifest.json` (new), `evals/README.md` (new).
   - *Dependencies:* P4.M1.T1, P4.M2.T1. | *Agent:* qa-tester + main agent.
   - *Acceptance Criteria:* `python evals/run_eval.py --dry-run` passes offline in CI (0 API calls); live mode exits non-zero if hallucination rate `>= 2%` or messy-file crash rate regresses.
 
 **Milestone 4.4 — Full Arabic RTL & Hindi Chart/Legend/Axis/PDF Bidi Polish**
-- [ ] **P4.M4.T1** Mirror Plotly charts & localize labels/numerals across all 7 locales  
+- [x] **P4.M4.T1** Mirror Plotly charts & localize labels/numerals across all 7 locales  
   - *Goal:* Add missing Phase 1–4 translation keys across all 7 locales (`en`, `es`, `hi`, `fr`, `de`, `pt`, `ar`) in `static/js/i18n.js` and localize `TYPE_LABELS` in `static/js/charts.js`. For `ar`, mirror Plotly layout (`yaxis.side='right'`, `legend.x=1`, `legend.xanchor='right'`, `hoverlabel.align='right'`, reverse categorical axis where appropriate) and re-render on language change. For `hi`, verify Devanagari rendering and `Intl.NumberFormat('hi-IN')` grouping.
   - *Files:* `static/js/charts.js`, `static/js/i18n.js`, `static/css/style.css`.
   - *Dependencies:* None. | *Agent:* ui-ux-designer + main agent.
   - *Acceptance Criteria:* Dynamic RTL flip on charts, modals, tables, and chat drawer with zero clipped text; `hi-IN` digit grouping works; all 7 locales have 100% key parity with `en`.
-- [ ] **P4.M4.T2** Fix Arabic RTL + Hindi mixed-script rendering in client PDF & HTML exports  
+- [x] **P4.M4.T2** Fix Arabic RTL + Hindi mixed-script rendering in client PDF & HTML exports  
   - *Goal:* Update `static/js/export.js` to set `dir="rtl"` and load/embed Arabic & Devanagari font fallback (e.g., `Noto Sans Arabic` / `Noto Sans Devanagari` or canvas-rendered blocks since `jsPDF` built-in Helvetica breaks Arabic shaping/Devanagari) with `<bdi>`/`dir="ltr"` isolation for numbers/code. Inherit `dir`/`lang` in standalone `.html` export.
   - *Files:* `static/js/export.js`, `templates/base.html`.
   - *Dependencies:* P2.M1.T1, P4.M4.T1. | *Agent:* ui-ux-designer + qa-tester.

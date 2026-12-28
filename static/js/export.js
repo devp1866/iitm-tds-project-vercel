@@ -527,8 +527,132 @@
     return blocks;
   }
 
-  function _buildLightLayout(srcLayout) {
+  // ─── Bidi / Indic Canvas Text Rasterizer (Arabic shaping + Devanagari ligatures) ───
+  const BIDI_OR_INDIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0900-\u097F]/;
+  const RTL_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+  const PDF_BIDI_FONT = '"Noto Sans Arabic", "Noto Sans Devanagari", "Inter", system-ui, sans-serif';
+  const RTL_REVERSED_CHART_TYPES = new Set(['bar', 'boxplot', 'corr_bar', 'histogram']);
+
+  function _needsBidiRaster(text) {
+    const lang = document.documentElement.lang || '';
+    return lang === 'ar' || lang === 'hi' || BIDI_OR_INDIC_RE.test(String(text || ''));
+  }
+
+  async function _waitFontsSafe(timeoutMs = 1500) {
+    if (!document.fonts?.ready) return;
+    await Promise.race([
+      document.fonts.ready.catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, timeoutMs)),
+    ]);
+  }
+
+  function _wrapCanvasLines(ctx, text, maxPx) {
+    const words = String(text || '').split(/\s+/).filter(Boolean);
+    if (!words.length) return [''];
+    const lines = [];
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxPx) {
+        current = candidate;
+      } else {
+        if (current) lines.push(current);
+        if (ctx.measureText(word).width <= maxPx) {
+          current = word;
+        } else {
+          let chunk = '';
+          for (const ch of word) {
+            if (ctx.measureText(chunk + ch).width > maxPx && chunk) {
+              lines.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          current = chunk;
+        }
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  }
+
+  function _renderBidiTextBlockPng(text, opts = {}) {
+    const fontSize = opts.fontSize || 10;
+    const bold = Boolean(opts.bold);
+    const color = opts.color || '#334155';
+    const widthPt = Math.max(40, opts.widthPt || 511);
+    const lineHeight = opts.lineHeight || 1.44;
+    const isRtl = opts.dir === 'rtl' || (opts.dir !== 'ltr' && (document.documentElement.dir === 'rtl' || RTL_SCRIPT_RE.test(String(text || ''))));
+    const align = opts.align || (isRtl ? 'right' : 'left');
+    const scale = 2;
+    const padPx = 2;
+    const widthPx = Math.ceil(widthPt);
+
+    const canvas = document.createElement('canvas');
+    canvas.dir = isRtl ? 'rtl' : 'ltr';
+    const ctx = canvas.getContext('2d');
+    const fontSpec = `${bold ? '700' : '400'} ${fontSize}px ${PDF_BIDI_FONT}`;
+    ctx.font = fontSpec;
+
+    const lines = _wrapCanvasLines(ctx, text, Math.max(20, widthPx - padPx * 2));
+    const linePx = Math.ceil(fontSize * lineHeight);
+    const heightPx = Math.max(linePx, lines.length * linePx) + padPx * 2;
+
+    canvas.width = widthPx * scale;
+    canvas.height = heightPx * scale;
+    ctx.scale(scale, scale);
+    ctx.clearRect(0, 0, widthPx, heightPx);
+    ctx.font = fontSpec;
+    ctx.fillStyle = color;
+    ctx.textBaseline = 'top';
+    ctx.direction = isRtl ? 'rtl' : 'ltr';
+    ctx.textAlign = align === 'right' ? 'right' : (align === 'center' ? 'center' : 'left');
+
+    const drawX = align === 'right' ? widthPx - padPx : (align === 'center' ? widthPx / 2 : padPx);
+    lines.forEach((ln, idx) => {
+      ctx.fillText(ln, drawX, padPx + idx * linePx);
+    });
+    return { dataUrl: canvas.toDataURL('image/png'), widthPt: widthPx, heightPt: heightPx };
+  }
+
+  function _preparePdfText(doc, text, opts = {}) {
+    const str = String(text ?? '');
+    if (_needsBidiRaster(str) && typeof document.createElement === 'function') {
+      try {
+        const img = _renderBidiTextBlockPng(str, opts);
+        return { raster: true, img, heightPt: img.heightPt };
+      } catch {
+        // Fall through cleanly to vector text if Canvas is unavailable
+      }
+    }
+    const fontSize = opts.fontSize || 9.5;
+    const step = opts.stepPt || Math.round(fontSize * 1.35 * 10) / 10;
+    const safe = _pdfSafeText(str);
+    doc.setFont(opts.mono ? 'courier' : 'helvetica', opts.bold ? 'bold' : 'normal');
+    doc.setFontSize(fontSize);
+    const lines = doc.splitTextToSize(safe, opts.widthPt || 511);
+    return { raster: false, lines, step, heightPt: Math.max(step, lines.length * step) };
+  }
+
+  function _drawPreparedText(doc, prep, x, y, opts = {}) {
+    if (prep.raster) {
+      const offsetTop = (opts.fontSize || 10) * 0.82;
+      doc.addImage(prep.img.dataUrl, 'PNG', x, y - offsetTop, prep.img.widthPt, prep.img.heightPt, undefined, 'FAST');
+      return;
+    }
+    const rgb = opts.rgb || [51, 65, 85];
+    doc.setFont(opts.mono ? 'courier' : 'helvetica', opts.bold ? 'bold' : 'normal');
+    doc.setFontSize(opts.fontSize || 9.5);
+    doc.setTextColor(rgb[0], rgb[1], rgb[2]);
+    const textOpts = opts.align ? { align: opts.align } : undefined;
+    doc.text(prep.lines, x, y, textOpts);
+  }
+
+  function _buildLightLayout(srcLayout, chartType = null, traces = null) {
     const base = srcLayout ? JSON.parse(JSON.stringify(srcLayout)) : {};
+    const isRtl = document.documentElement.dir === 'rtl';
+    const isHorizBar = Array.isArray(traces) && traces.some(tr => tr?.type === 'bar' && tr?.orientation === 'h');
     const axisStyle = {
       gridcolor: '#e2e8f0',
       zerolinecolor: '#cbd5e1',
@@ -543,12 +667,17 @@
       paper_bgcolor: '#ffffff',
       plot_bgcolor: '#f8fafc',
       title: undefined,
-      font: { family: 'Helvetica, Arial, sans-serif', color: '#0f172a', size: 12 },
+      font: { family: PDF_BIDI_FONT, color: '#0f172a', size: 12 },
       colorway: ['#0284c7', '#0d9488', '#d97706', '#475569', '#2563eb', '#059669', '#dc2626'],
-      margin: { l: 64, r: 28, t: 24, b: 64 },
-      legend: Object.assign({}, base.legend || {}, { font: { color: '#334155', size: 11 }, orientation: 'h', y: -0.22 }),
-      xaxis: Object.assign({}, base.xaxis || {}, axisStyle),
-      yaxis: Object.assign({}, base.yaxis || {}, axisStyle),
+      margin: isRtl ? { l: 28, r: 68, t: 24, b: 64 } : { l: 64, r: 28, t: 24, b: 64 },
+      legend: Object.assign({}, base.legend || {}, {
+        font: { color: '#334155', size: 11 },
+        orientation: 'h',
+        y: -0.22,
+        ...(isRtl ? { x: 1, xanchor: 'right' } : {}),
+      }),
+      xaxis: Object.assign({}, base.xaxis || {}, axisStyle, (isRtl && RTL_REVERSED_CHART_TYPES.has(chartType) && !isHorizBar) ? { autorange: 'reversed' } : {}),
+      yaxis: Object.assign({}, base.yaxis || {}, axisStyle, isRtl ? { side: 'right' } : {}),
     });
     if (merged.xaxis?.title && typeof merged.xaxis.title === 'object') {
       merged.xaxis.title = Object.assign({}, merged.xaxis.title, { font: { color: '#0f172a', size: 12 } });
@@ -580,7 +709,7 @@
     document.body.appendChild(div);
     try {
       const data = _cloneLightTraces(chart.figure.data);
-      const layout = _buildLightLayout(chart.figure.layout);
+      const layout = _buildLightLayout(chart.figure.layout, chart.type, data);
       await window.Plotly.newPlot(div, data, layout, { staticPlot: true, responsive: false });
       return await window.Plotly.toImage(div, { format: 'png', scale: 2, width: 800, height: 420 });
     } finally {
@@ -610,6 +739,11 @@
     }
 
     const { jsPDF } = window.jspdf;
+    if (_needsBidiRaster(results?.filename || '') || _needsBidiRaster(results?.readme || '')) {
+      await _waitFontsSafe(1500);
+    }
+    const isRtl = document.documentElement.dir === 'rtl';
+    const textAlign = isRtl ? 'right' : 'left';
     const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
     const pageW = doc.internal.pageSize.getWidth();
     const pageH = doc.internal.pageSize.getHeight();
@@ -636,7 +770,8 @@
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(11);
     doc.setTextColor(168, 195, 216);
-    doc.text(_pdfSafeText(results?.filename || 'Dataset Report'), margin, 66);
+    const fnPrep = _preparePdfText(doc, results?.filename || 'Dataset Report', { fontSize: 11, color: '#a8c3d8', rgb: [168, 195, 216], widthPt: contentW, align: textAlign });
+    _drawPreparedText(doc, fnPrep, margin, 66, { fontSize: 11, rgb: [168, 195, 216] });
     doc.text('Aggregate-only AI insights | Generated client-side', margin, 82);
 
     y = 122;
@@ -711,20 +846,17 @@
           y += 10;
           continue;
         }
-        const safe = _pdfSafeText(b.text);
-        if (!safe) continue;
-        if (b.type === 'h1') { doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(15, 23, 42); }
-        else if (b.type === 'h2') { doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5); doc.setTextColor(2, 132, 199); }
-        else if (b.type === 'h3') { doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5); doc.setTextColor(13, 148, 136); }
-        else if (b.type === 'code') { doc.setFont('courier', 'normal'); doc.setFontSize(8); doc.setTextColor(30, 41, 59); }
-        else { doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(51, 65, 85); }
-
+        const bStyle = b.type === 'h1' ? { fontSize: 13, bold: true, color: '#0f172a', rgb: [15, 23, 42], stepPt: 16 }
+          : b.type === 'h2' ? { fontSize: 11.5, bold: true, color: '#0284c7', rgb: [2, 132, 199], stepPt: 15 }
+          : b.type === 'h3' ? { fontSize: 10.5, bold: true, color: '#0d9488', rgb: [13, 148, 136], stepPt: 15 }
+          : b.type === 'code' ? { fontSize: 8, bold: false, mono: true, color: '#1e293b', rgb: [30, 41, 59], stepPt: 10.5 }
+          : { fontSize: 9.5, bold: false, color: '#334155', rgb: [51, 65, 85], stepPt: 13 };
         const indent = b.type === 'li' ? 10 : 0;
-        const wrapped = doc.splitTextToSize(safe, contentW - indent);
-        const step = b.type === 'code' ? 10.5 : (b.type.startsWith('h') ? 15 : 13);
-        ensureSpace(wrapped.length * step + 6);
-        doc.text(wrapped, margin + indent, y);
-        y += wrapped.length * step + (b.type.startsWith('h') ? 6 : 4);
+        const prep = _preparePdfText(doc, b.text, { ...bStyle, widthPt: contentW - indent, align: textAlign });
+        if (!prep.raster && !prep.lines.length) continue;
+        ensureSpace(prep.heightPt + 6);
+        _drawPreparedText(doc, prep, margin + (isRtl ? 0 : indent), y, bStyle);
+        y += prep.heightPt + (b.type.startsWith('h') ? 6 : 4);
       }
     }
 
@@ -759,21 +891,28 @@
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.2);
       colEntries.forEach(([name, info], idx) => {
-        if (y + 18 > pageH - 48) { doc.addPage(); y = margin; drawHeader(); }
-        if (idx % 2 === 1) { doc.setFillColor(248, 250, 252); doc.rect(margin, y, contentW, 18, 'F'); }
+        const useBidiName = _needsBidiRaster(name);
+        const namePrep = useBidiName ? _preparePdfText(doc, String(name).slice(0, 28), { fontSize: 8.2, color: '#0f172a', rgb: [15, 23, 42], widthPt: cols[0].w - 6, align: 'left' }) : null;
+        const rowH = namePrep?.raster ? Math.max(18, namePrep.heightPt + 6) : 18;
+        if (y + rowH > pageH - 48) { doc.addPage(); y = margin; drawHeader(); }
+        if (idx % 2 === 1) { doc.setFillColor(248, 250, 252); doc.rect(margin, y, contentW, rowH, 'F'); }
         const dtype = String(info?.dtype || '').replace('datetime64[ns]', 'datetime').replace('object', 'text').replace('float64', 'float').replace('int64', 'int');
         const miss = info?.n_missing ? `${info.n_missing} (${info.pct_missing ?? 0}%)` : '0';
         const summary = info?.is_numeric
           ? `mean=${Number(info.mean).toFixed(2)} med=${Number(info.median).toFixed(2)} std=${Number(info.std).toFixed(2)}`
           : Object.keys(info?.top_values || {}).slice(0, 2).join(', ');
-        doc.setTextColor(15, 23, 42);
-        doc.text(_pdfSafeText(name).slice(0, 28), cols[0].x + 4, y + 12);
+        if (namePrep) {
+          _drawPreparedText(doc, namePrep, cols[0].x + 4, y + 12, { fontSize: 8.2, rgb: [15, 23, 42] });
+        } else {
+          doc.setTextColor(15, 23, 42);
+          doc.text(_pdfSafeText(name).slice(0, 28), cols[0].x + 4, y + 12);
+        }
         doc.setTextColor(71, 85, 105);
         doc.text(_pdfSafeText(dtype).slice(0, 12), cols[1].x + 4, y + 12);
         doc.text(String(info?.n_unique ?? 0), cols[2].x + 4, y + 12);
         doc.text(_pdfSafeText(miss).slice(0, 14), cols[3].x + 4, y + 12);
         doc.text(_pdfSafeText(summary).slice(0, 28), cols[4].x + 4, y + 12);
-        y += 18;
+        y += rowH;
       });
     }
 
@@ -797,10 +936,8 @@
         doc.setDrawColor(203, 213, 225);
         doc.setFillColor(255, 255, 255);
         doc.roundedRect(margin, y, contentW, imgH + 22, 4, 4, 'FD');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(9.5);
-        doc.setTextColor(15, 23, 42);
-        doc.text(_pdfSafeText(ch?.title || `Chart ${i + 1}`).slice(0, 78), margin + 10, y + 14);
+        const titlePrep = _preparePdfText(doc, ch?.title || `Chart ${i + 1}`, { fontSize: 9.5, bold: true, color: '#0f172a', rgb: [15, 23, 42], widthPt: contentW - 20, align: textAlign });
+        _drawPreparedText(doc, titlePrep, margin + 10, y + 14, { fontSize: 9.5, bold: true, rgb: [15, 23, 42] });
         try {
           const dataUrl = await _renderChartLightPng(ch);
           doc.addImage(dataUrl, 'PNG', margin + 8, y + 20, contentW - 16, imgH - 4, undefined, 'FAST');
@@ -846,17 +983,32 @@
     const out = [];
     let inList = false;
     let inCode = false;
+    let quoteBuf = [];
     const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
+    const flushQuote = () => {
+      if (!quoteBuf.length) return;
+      const joined = quoteBuf.join(' ');
+      const isUnverified = /unverified\s*[—–-]\s*check stats|unverified numeric claims/i.test(joined);
+      out.push(`<blockquote${isUnverified ? ' class="callout-unverified"' : ''}>${_formatInlineSafe(_esc(joined))}</blockquote>`);
+      quoteBuf = [];
+    };
     for (const raw of lines) {
       const t = raw.trim();
       if (t.startsWith('```')) {
         closeList();
+        flushQuote();
         if (!inCode) { out.push('<pre><code>'); inCode = true; }
         else { out.push('</code></pre>'); inCode = false; }
         continue;
       }
       if (inCode) { out.push(_esc(raw)); continue; }
-      if (!t) { closeList(); continue; }
+      if (!t) { closeList(); flushQuote(); continue; }
+      if (t.startsWith('> ')) {
+        closeList();
+        quoteBuf.push(t.slice(2));
+        continue;
+      }
+      flushQuote();
       if (/^---+$/.test(t)) { closeList(); out.push('<hr>'); continue; }
       if (t.startsWith('### ')) { closeList(); out.push(`<h3>${_formatInlineSafe(_esc(t.slice(4)))}</h3>`); continue; }
       if (t.startsWith('## ')) { closeList(); out.push(`<h2>${_formatInlineSafe(_esc(t.slice(3)))}</h2>`); continue; }
@@ -870,6 +1022,7 @@
       out.push(`<p>${_formatInlineSafe(_esc(t))}</p>`);
     }
     closeList();
+    flushQuote();
     if (inCode) out.push('</code></pre>');
     return out.join('\n');
   }
@@ -884,12 +1037,12 @@
       const stats = info?.is_numeric
         ? `mean=${Number(info.mean).toFixed(3)}, std=${Number(info.std).toFixed(3)}, median=${Number(info.median).toFixed(3)}`
         : Object.keys(info?.top_values || {}).slice(0, 3).join(', ');
-      return `<tr><td><code>${_esc(col)}</code></td><td>${_esc(info?.dtype || '')}</td><td>${_esc(info?.n_unique ?? 0)}</td><td>${_esc(info?.n_missing ?? 0)} (${_esc(info?.pct_missing ?? 0)}%)</td><td>${_esc(stats)}</td></tr>`;
+      return `<tr><td><code><bdi dir="ltr">${_esc(col)}</bdi></code></td><td><bdi dir="ltr">${_esc(info?.dtype || '')}</bdi></td><td><bdi dir="ltr">${_esc(info?.n_unique ?? 0)}</bdi></td><td><bdi dir="ltr">${_esc(info?.n_missing ?? 0)} (${_esc(info?.pct_missing ?? 0)}%)</bdi></td><td><bdi dir="ltr">${_esc(stats)}</bdi></td></tr>`;
     }).join('');
     const cr = results.cleaning_report;
-    const cleanHtml = cr ? `<section class="card"><h2>Cleaning Recipe &amp; Results</h2><p>Rows: ${_esc(cr.rows_before)} &rarr; ${_esc(cr.rows_after)} &middot; Cols: ${_esc(cr.cols_before)} &rarr; ${_esc(cr.cols_after)}</p>${(cr.rule_results || []).length ? `<ul>${cr.rule_results.map(r => `<li><strong>${_esc(r.rule)}</strong> (${r.enabled ? 'enabled' : 'skipped'}): ${_esc(r.summary)}</li>`).join('')}</ul>` : ''}<pre><code>${_esc(JSON.stringify(cr.recipe || {}, null, 2))}</code></pre></section>` : '';
+    const cleanHtml = cr ? `<section class="card"><h2>Cleaning Recipe &amp; Results</h2><p>Rows: <bdi dir="ltr">${_esc(cr.rows_before)} &rarr; ${_esc(cr.rows_after)}</bdi> &middot; Cols: <bdi dir="ltr">${_esc(cr.cols_before)} &rarr; ${_esc(cr.cols_after)}</bdi></p>${(cr.rule_results || []).length ? `<ul>${cr.rule_results.map(r => `<li><strong><bdi dir="ltr">${_esc(r.rule)}</bdi></strong> (${r.enabled ? 'enabled' : 'skipped'}): ${_esc(r.summary)}</li>`).join('')}</ul>` : ''}<pre><code>${_esc(JSON.stringify(cr.recipe || {}, null, 2))}</code></pre></section>` : '';
     const anom = results.anomaly_data;
-    const anomHtml = anom && !anom.error ? `<section class="card"><h2>Anomaly Detection (Isolation Forest)</h2><p><strong>${_esc(anom.anomaly_count ?? 0)}</strong> anomalies (${_esc(anom.anomaly_pct ?? 0)}%) &middot; contamination: <code>${_esc(anom.contamination_used ?? '--')}</code></p></section>` : '';
+    const anomHtml = anom && !anom.error ? `<section class="card"><h2>Anomaly Detection (Isolation Forest)</h2><p><strong><bdi dir="ltr">${_esc(anom.anomaly_count ?? 0)}</bdi></strong> anomalies (<bdi dir="ltr">${_esc(anom.anomaly_pct ?? 0)}%</bdi>) &middot; contamination: <code><bdi dir="ltr">${_esc(anom.contamination_used ?? '--')}</bdi></code></p></section>` : '';
     const charts = Array.isArray(results.charts) ? results.charts : [];
     const safeChartsJson = safeJsonForScript(charts);
     const chartSlots = charts.map((ch, i) => `<article class="chart-card"><h3>${_esc(ch?.title || `Chart ${i + 1}`)}</h3><div id="c-${i}" class="chart-box"></div></article>`).join('');
@@ -900,9 +1053,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${_esc(filename)} — Autolysis Report</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap">
 <script src="https://cdn.plot.ly/plotly-2.32.0.min.js" defer></script>
 <style>
-body{margin:0;padding:24px;background:#081119;color:#eaf3fa;font:15px/1.6 system-ui,-apple-system,sans-serif}
+body{margin:0;padding:24px;background:#081119;color:#eaf3fa;font:15px/1.6 'Inter','Noto Sans Arabic','Noto Sans Devanagari',system-ui,sans-serif}
+blockquote{border-inline-start:3px solid #8ecaff;padding:8px 14px;margin:12px 0;background:#142333;border-radius:6px}blockquote.callout-unverified{border-inline-start-color:#ffcf9e;background:#2c1e12;color:#ffe1c2}bdi{unicode-bidi:isolate}
 .wrap{max-width:1120px;margin:0 auto}
 .hero,.card,.chart-card{background:#0e1a26;border:1px solid rgba(148,184,212,.2);border-radius:12px;padding:20px;margin-bottom:18px}
 h1,h2,h3{margin:0 0 10px;line-height:1.25}h1{font-size:1.7rem}h2{color:#8ecaff;font-size:1.2rem;border-bottom:1px solid rgba(148,184,212,.14);padding-bottom:6px}h3{color:#7ef2e0;font-size:1rem}
@@ -931,10 +1086,14 @@ window.addEventListener('DOMContentLoaded',function(){
   try{charts=JSON.parse(el?el.textContent:'[]');}catch(e){charts=[];}
   if(!charts.length)return;
   if(!window.Plotly){var n=document.getElementById('charts-offline-note');if(n)n.hidden=false;return;}
+  var isRtl=document.documentElement.dir==='rtl';
+  var revTypes={bar:1,boxplot:1,corr_bar:1,histogram:1};
   charts.forEach(function(ch,i){
     var target=document.getElementById('c-'+i);
     if(!target||!ch||!ch.figure)return;
-    var layout=Object.assign({},ch.figure.layout||{},{paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',font:{color:'#eaf3fa',size:11},height:320,margin:{l:48,r:20,t:16,b:48}});
+    var isHoriz=(ch.figure.data||[]).some(function(t){return t&&t.type==='bar'&&t.orientation==='h';});
+    var layout=Object.assign({},ch.figure.layout||{},{paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',font:{family:'Inter,"Noto Sans Arabic","Noto Sans Devanagari",system-ui,sans-serif',color:'#eaf3fa',size:11},height:320,margin:isRtl?{l:20,r:56,t:16,b:48}:{l:48,r:20,t:16,b:48}});
+    if(isRtl){layout.yaxis=Object.assign({},layout.yaxis||{},{side:'right',automargin:true});layout.legend=Object.assign({},layout.legend||{},{x:1,xanchor:'right',orientation:'h'});layout.hoverlabel=Object.assign({},layout.hoverlabel||{},{align:'right'});if(revTypes[ch.type]&&!isHoriz){layout.xaxis=Object.assign({},layout.xaxis||{},{autorange:'reversed'});}}
     Plotly.newPlot(target,ch.figure.data||[],layout,{responsive:true,displaylogo:false}).catch(function(){});
   });
 });

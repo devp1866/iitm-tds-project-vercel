@@ -1,0 +1,30 @@
+{
+  "version": "1.0.0",
+  "seed": 42,
+  "prompt_version": "v2.4-verified-1",
+  "thresholds": {
+    "max_hallucination_rate": 0.02,
+    "min_synthetic_catch_rate": 1.0,
+    "min_eda_pass_rate": 1.0
+  },
+  "datasets": [
+    {"id": "01_clean_saas", "format": "csv", "category": "clean", "expected_issues": []},
+    {"id": "02_currency_usd_inr", "format": "csv", "category": "messy_currency", "expected_issues": ["currency_columns"]},
+    {"id": "03_currency_eur_aed", "format": "csv", "category": "messy_currency", "expected_issues": ["currency_columns"]},
+    {"id": "04_european_decimals", "format": "csv", "category": "locale_decimal", "expected_issues": ["locale_decimal_columns"]},
+    {"id": "05_indian_grouping", "format": "csv", "category": "locale_currency", "expected_issues": ["currency_columns"]},
+    {"id": "06_merged_header_xlsx", "format": "xlsx", "category": "messy_xlsx", "expected_issues": ["merged_headers"]},
+    {"id": "07_title_rows_xlsx", "format": "xlsx", "category": "messy_xlsx", "expected_issues": ["title_rows"]},
+    {"id": "08_blank_and_footer_xlsx", "format": "xlsx", "category": "messy_xlsx", "expected_issues": ["blank_or_footer_rows"]},
+    {"id": "09_mixed_dates_dmy_iso", "format": "csv", "category": "messy_dates", "expected_issues": ["mixed_date_columns"]},
+    {"id": "10_ambiguous_dates", "format": "csv", "category": "messy_dates", "expected_issues": ["mixed_date_columns"]},
+    {"id": "11_high_null_column", "format": "csv", "category": "quality", "expected_issues": []},
+    {"id": "12_skewed_outliers", "format": "csv", "category": "stats", "expected_issues": []},
+    {"id": "13_time_series_daily", "format": "csv", "category": "timeseries", "expected_issues": []},
+    {"id": "14_arabic_headers", "format": "csv", "category": "i18n_rtl", "expected_issues": []},
+    {"id": "15_hindi_headers", "format": "csv", "category": "i18n_devanagari", "expected_issues": []},
+    {"id": "16_categorical_only", "format": "csv", "category": "edge", "expected_issues": []},
+    {"id": "17_tiny_under_10_rows", "format": "csv", "category": "edge", "expected_issues": []},
+    {"id": "18_wide_25_cols", "format": "csv", "category": "scale", "expected_issues": []}
+  ]
+}

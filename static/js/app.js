@@ -165,6 +165,21 @@ let _cleaningRecipe = null;
 let _cleaningChecklistExpanded = true;
 let _cleaningRecipeError = '';
 let _lastSubmittedPreview = null;
+let _lastSubmittedFile = null;
+
+// Phase 4 Messy spreadsheet preflight state
+const PREFLIGHT_FIX_KEYS = Object.freeze([
+  'unmerge_headers',
+  'skip_title_rows',
+  'drop_blank_and_footer_rows',
+  'strip_currency_symbols',
+  'parse_locale_decimals',
+  'parse_mixed_dates',
+]);
+let _preflightIssues = null;
+let _preflightFixes = {};
+let _preflightExpanded = true;
+let _preflightFromServer = false;
 let _previewInitialCleanEnabled = false;
 let _previewLabelNote = '';
 
@@ -261,6 +276,7 @@ window.addEventListener('autolysis:auth-changed', event => {
     currentShareToken = null;
     currentResults = null;
     _lastSubmittedPreview = null;
+    _lastSubmittedFile = null;
     if (window.ChatModule?.reset) window.ChatModule.reset();
     document.getElementById('chat-fab')?.classList.add('hidden');
     const newSessBtn = document.getElementById('new-session-btn');
@@ -279,6 +295,7 @@ window.addEventListener('autolysis:lang-changed', () => {
   const panel = document.getElementById('cleaning-checklist-panel');
   if (panel && !panel.classList.contains('hidden')) _renderCleaningChecklist();
   if (currentResults?.cleaning_report) _renderCleaningSummaryBanner(currentResults.cleaning_report);
+  if (_preflightIssues?.issues?.length) _renderPreflightPanel(_preflightIssues);
 });
 
 function initModalHandlers() {
@@ -659,6 +676,9 @@ function _renderPreviewTable(body, fields, rowsData, labelNote = '') {
     cleanEnabled && diff ? `${_previewLabelNote ? _previewLabelNote + ' · ' : ''}cleaned preview` : _previewLabelNote
   );
   _renderCleaningChecklist(diff);
+  if (!_preflightFromServer) {
+    _renderPreflightPanel(_detectClientMessiness(_previewOriginalRows, _previewOriginalFields));
+  }
 }
 
 function _refreshPreviewAndDiff(rebuildChecklist = false) {
@@ -868,6 +888,247 @@ function _renderCleaningChecklist(precomputedDiff = null) {
   });
 }
 
+function _preflightFixLabel(fixKey) {
+  const map = {
+    unmerge_headers: ['pf_fix_unmerge', 'Unmerge grouped header cells'],
+    skip_title_rows: ['pf_fix_skip_titles', 'Skip top title / metadata rows'],
+    drop_blank_and_footer_rows: ['pf_fix_drop_footers', 'Drop blank separator & footer total rows'],
+    strip_currency_symbols: ['pf_fix_currency', 'Strip currency symbols ($, ₹, €, £, AED…)'],
+    parse_locale_decimals: ['pf_fix_locale_dec', 'Parse European decimals (1.234,56)'],
+    parse_mixed_dates: ['pf_fix_mixed_dates', 'Normalize mixed / ambiguous date formats'],
+  };
+  const e = map[fixKey];
+  return e ? _t(e[0], e[1]) : fixKey;
+}
+
+function _detectClientMessiness(rows, fields) {
+  const issues = [];
+  if (!Array.isArray(rows) || !rows.length || !Array.isArray(fields) || !fields.length) {
+    return { has_issues: false, recommended_header_row: null, issues };
+  }
+
+  const genericHeaderRe = /^(unnamed:|column_\d+$|__parsed_extra$|\s*$)/i;
+  const genericCount = fields.filter(f => genericHeaderRe.test(String(f))).length;
+  let sparseTopRows = 0;
+  for (let i = 0; i < Math.min(3, rows.length); i++) {
+    const nonEmpty = fields.filter(f => String(rows[i]?.[f] ?? '').trim() !== '').length;
+    if (fields.length >= 3 && nonEmpty > 0 && nonEmpty / fields.length <= 0.4) {
+      sparseTopRows += 1;
+    } else {
+      break;
+    }
+  }
+  if ((fields.length >= 2 && genericCount / fields.length >= 0.5) || sparseTopRows >= 1) {
+    const headerIdx = Math.max(1, sparseTopRows);
+    issues.push({
+      id: 'title_rows',
+      kind: 'title_rows',
+      severity: 'warn',
+      label: _t('pf_issue_titles_label', 'Title / metadata rows detected'),
+      detail: _t('pf_issue_titles_detail', `Skip top ${headerIdx} sparse or unnamed row(s) above the header.`),
+      columns: [],
+      fix_key: 'skip_title_rows',
+      recommended: true,
+      meta: { header_row_idx: headerIdx },
+    });
+  }
+
+  const footerRe = /^(grand\s+)?(sub)?total\b|^sum\b|^overall\b|^summary\b/i;
+  let blankRows = 0;
+  let footerRows = 0;
+  rows.forEach(r => {
+    const vals = fields.map(f => String(r?.[f] ?? '').trim()).filter(Boolean);
+    if (!vals.length) blankRows += 1;
+    else if (footerRe.test(vals[0])) footerRows += 1;
+  });
+  if (blankRows > 0 || footerRows > 0) {
+    issues.push({
+      id: 'blank_footer_rows',
+      kind: 'blank_footer_rows',
+      severity: 'warn',
+      label: _t('pf_issue_footers_label', 'Blank or footer total rows detected'),
+      detail: `${blankRows} blank row(s), ${footerRows} summary/total row(s) found in preview.`,
+      columns: [],
+      fix_key: 'drop_blank_and_footer_rows',
+      recommended: true,
+      meta: { blank_rows: blankRows, footer_rows: footerRows },
+    });
+  }
+
+  const currencyRe = /^\s*(?:[$₹€£¥]|(?:USD|EUR|GBP|INR|AED|SAR|JPY)\s+)[-+]?\d[\d.,\s]*$|^\s*[-+]?\d[\d.,\s]*\s+(?:USD|EUR|GBP|INR|AED|SAR|JPY)\s*$/i;
+  const euDecimalRe = /^\s*[+-]?\d{1,3}(?:\.\d{3})*,\d{1,4}\s*$/;
+  const isoRe = /^\d{4}-\d{2}-\d{2}/;
+  const slashDateRe = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/;
+
+  const currencyCols = [];
+  const euDecCols = [];
+  const mixedDateCols = [];
+
+  for (const col of fields) {
+    const sample = rows.map(r => r?.[col]).filter(v => v !== null && v !== undefined && String(v).trim() !== '').slice(0, 80);
+    if (sample.length < 2) continue;
+
+    const currHits = sample.filter(v => currencyRe.test(String(v))).length;
+    if (currHits >= 2 && currHits / sample.length >= 0.4) currencyCols.push(col);
+
+    const euHits = sample.filter(v => euDecimalRe.test(String(v))).length;
+    if (euHits >= 2 && euHits / sample.length >= 0.4) euDecCols.push(col);
+
+    let isoCount = 0;
+    let dmyCount = 0;
+    let mdyCount = 0;
+    let ambigCount = 0;
+    for (const v of sample) {
+      const s = String(v).trim();
+      if (isoRe.test(s)) { isoCount += 1; continue; }
+      const m = slashDateRe.exec(s);
+      if (!m) continue;
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      if (a > 12 && b <= 12) dmyCount += 1;
+      else if (b > 12 && a <= 12) mdyCount += 1;
+      else if (a <= 12 && b <= 12) ambigCount += 1;
+    }
+    const fmtKinds = (isoCount > 0 ? 1 : 0) + ((dmyCount > 0 || ambigCount > 0) && mdyCount > 0 ? 2 : (dmyCount > 0 || mdyCount > 0 || ambigCount > 0 ? 1 : 0));
+    if (fmtKinds >= 2 || (dmyCount > 0 && ambigCount > 0) || (isoCount > 0 && (dmyCount + mdyCount + ambigCount) > 0)) {
+      mixedDateCols.push(col);
+    }
+  }
+
+  if (currencyCols.length) {
+    issues.push({
+      id: 'currency_strings',
+      kind: 'currency_strings',
+      severity: 'info',
+      label: _t('pf_issue_currency_label', 'Currency text in numeric columns'),
+      detail: _t('pf_issue_currency_detail', 'Strip currency symbols/codes so values analyze as numbers.'),
+      columns: currencyCols,
+      fix_key: 'strip_currency_symbols',
+      recommended: true,
+      meta: {},
+    });
+  }
+  if (euDecCols.length) {
+    issues.push({
+      id: 'locale_decimals',
+      kind: 'locale_decimals',
+      severity: 'warn',
+      label: _t('pf_issue_eu_dec_label', 'European decimal formatting detected'),
+      detail: _t('pf_issue_eu_dec_detail', 'Convert 1.234,56 style numbers to standard floats.'),
+      columns: euDecCols,
+      fix_key: 'parse_locale_decimals',
+      recommended: true,
+      meta: {},
+    });
+  }
+  if (mixedDateCols.length) {
+    issues.push({
+      id: 'mixed_dates',
+      kind: 'mixed_dates',
+      severity: 'warn',
+      label: _t('pf_issue_dates_label', 'Mixed or ambiguous date formats'),
+      detail: _t('pf_issue_dates_detail', 'Standardize DD/MM, MM/DD, and ISO dates before charting.'),
+      columns: mixedDateCols,
+      fix_key: 'parse_mixed_dates',
+      recommended: true,
+      meta: {},
+    });
+  }
+
+  return {
+    has_issues: issues.length > 0,
+    recommended_header_row: issues.find(x => x.fix_key === 'skip_title_rows')?.meta?.header_row_idx ?? null,
+    issues,
+  };
+}
+
+function _renderPreflightPanel(messiness) {
+  const panel = document.getElementById('preflight-issues-panel');
+  if (!panel) return;
+  const issues = Array.isArray(messiness?.issues)
+    ? messiness.issues.filter(i => i && PREFLIGHT_FIX_KEYS.includes(i.fix_key))
+    : [];
+  if (!issues.length) {
+    _preflightIssues = null;
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
+
+  _preflightIssues = { ...messiness, issues };
+  issues.forEach(issue => {
+    if (!Object.prototype.hasOwnProperty.call(_preflightFixes, issue.fix_key)) {
+      _preflightFixes[issue.fix_key] = Boolean(issue.recommended);
+    }
+  });
+  const allRecommendedChecked = issues
+    .filter(i => i.recommended)
+    .every(i => Boolean(_preflightFixes[i.fix_key]));
+
+  const itemsHtml = issues.map(issue => {
+    const sevClass = issue.severity === 'warn' ? 'preflight-sev-warn' : 'preflight-sev-info';
+    const checked = _preflightFixes[issue.fix_key] ? 'checked' : '';
+    const colChips = (issue.columns || []).slice(0, 6)
+      .map(c => `<span class="preflight-col-chip"><bdi dir="ltr">${_esc(c)}</bdi></span>`)
+      .join('');
+    return `
+      <label class="preflight-item ${sevClass}">
+        <input type="checkbox" data-preflight-fix="${_esc(issue.fix_key)}" ${checked}>
+        <div class="preflight-item-body">
+          <div class="preflight-item-head">
+            <span class="preflight-item-title">${_esc(issue.label || _preflightFixLabel(issue.fix_key))}</span>
+            <span class="preflight-sev-pill">${issue.severity === 'warn' ? 'WARN' : 'INFO'}</span>
+          </div>
+          <div class="preflight-item-detail">${_esc(issue.detail || _preflightFixLabel(issue.fix_key))}</div>
+          ${colChips ? `<div class="preflight-cols">${colChips}</div>` : ''}
+        </div>
+      </label>`;
+  }).join('');
+
+  panel.dataset.expanded = String(_preflightExpanded);
+  panel.innerHTML = `
+    <div class="preflight-head">
+      <button type="button" class="preflight-toggle" id="preflight-expand-btn" aria-expanded="${_preflightExpanded}">
+        <svg class="preflight-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-peach)" stroke-width="2.2" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>${_esc(_t('pf_title', 'Preflight Issues'))}</span>
+        <span class="preflight-count">${issues.length}</span>
+      </button>
+      <label class="preflight-master-toggle">
+        <input type="checkbox" id="preflight-master-toggle" ${allRecommendedChecked ? 'checked' : ''}>
+        <span>${_esc(_t('pf_apply_recommended', 'Apply recommended fixes'))}</span>
+      </label>
+    </div>
+    <div class="preflight-list">${itemsHtml}</div>`;
+  panel.classList.remove('hidden');
+
+  panel.querySelector('#preflight-expand-btn')?.addEventListener('click', () => {
+    _preflightExpanded = !_preflightExpanded;
+    panel.dataset.expanded = String(_preflightExpanded);
+    panel.querySelector('#preflight-expand-btn')?.setAttribute('aria-expanded', String(_preflightExpanded));
+  });
+
+  panel.querySelector('#preflight-master-toggle')?.addEventListener('change', e => {
+    const on = Boolean(e.target.checked);
+    issues.filter(i => i.recommended).forEach(i => { _preflightFixes[i.fix_key] = on; });
+    panel.querySelectorAll('[data-preflight-fix]').forEach(cb => {
+      const k = cb.dataset.preflightFix;
+      if (issues.some(i => i.fix_key === k && i.recommended)) cb.checked = on;
+    });
+  });
+
+  panel.querySelectorAll('[data-preflight-fix]').forEach(cb => {
+    cb.addEventListener('change', e => {
+      const key = e.target.dataset.preflightFix;
+      if (PREFLIGHT_FIX_KEYS.includes(key)) _preflightFixes[key] = Boolean(e.target.checked);
+      const master = panel.querySelector('#preflight-master-toggle');
+      if (master) {
+        master.checked = issues.filter(i => i.recommended).every(i => Boolean(_preflightFixes[i.fix_key]));
+      }
+    });
+  });
+}
+
 function _renderGuestBinaryNotice(body, ext) {
   const msg = _esc(_t(
     'preview_binary_guest',
@@ -897,6 +1158,11 @@ function _showSchemaPreview(file) {
   _previewInitialCleanEnabled = Boolean(document.getElementById('clean-toggle')?.checked);
   _cleaningRecipe = _getDefaultRecipe();
   _cleaningRecipeError = '';
+  _preflightIssues = null;
+  _preflightFixes = {};
+  _preflightFromServer = false;
+  const pfPanel = document.getElementById('preflight-issues-panel');
+  if (pfPanel) { pfPanel.classList.add('hidden'); pfPanel.innerHTML = ''; }
   const checklistPanel = document.getElementById('cleaning-checklist-panel');
   if (checklistPanel) { checklistPanel.classList.add('hidden'); checklistPanel.innerHTML = ''; }
 
@@ -1029,7 +1295,9 @@ async function _loadXlsxPreview(file, body, requestedSheet = null) {
       : '';
 
     const tableHolder = document.createElement('div');
+    _preflightFromServer = Boolean(data.messiness_issues);
     _renderPreviewTable(tableHolder, data.columns || [], data.rows || [], _selectedSheet ? `Sheet: ${_selectedSheet}` : '');
+    _renderPreflightPanel(data.messiness_issues || null);
     body.innerHTML = sheetBar;
     body.appendChild(tableHolder);
 
@@ -1046,6 +1314,11 @@ function dismissSchemaPreview() {
   _previewOriginalRows = [];
   _previewOriginalFields = [];
   _cleaningRecipeError = '';
+  _preflightIssues = null;
+  _preflightFixes = {};
+  _preflightFromServer = false;
+  const pfPanel = document.getElementById('preflight-issues-panel');
+  if (pfPanel) { pfPanel.classList.add('hidden'); pfPanel.innerHTML = ''; }
   const checklistPanel = document.getElementById('cleaning-checklist-panel');
   if (checklistPanel) { checklistPanel.classList.add('hidden'); checklistPanel.innerHTML = ''; }
   _selectedSheet = null;
@@ -1070,6 +1343,9 @@ function confirmSchemaAndSubmit() {
   const wasGuestCustom = _isGuestCustomPreview;
   const fileToSend = _selectedFile;
   const activeRecipe = _cleaningRecipe ? { ..._cleaningRecipe } : _getDefaultRecipe();
+  if (!wasGuestCustom && fileToSend) {
+    _lastSubmittedFile = fileToSend;
+  }
   if (!wasGuestCustom && _previewOriginalRows.length) {
     _lastSubmittedPreview = {
       rows: _previewOriginalRows.map(r => ({ ...r })),
@@ -1180,6 +1456,9 @@ async function handleFile(file, sheetName = null, isDemo = false) {
       formData.append('file', file);
       formData.append('enable_cleaning', String(enableCleaning));
       if (enableCleaning) formData.append('cleaning_recipe', JSON.stringify(activeRecipe));
+      if (Object.keys(_preflightFixes).length > 0) {
+        formData.append('preflight_fixes', JSON.stringify(_preflightFixes));
+      }
       if (sheetName) formData.append('sheet_name', sheetName);
       res = await _authFetch('/submit', { method: 'POST', body: formData });
     }
@@ -1407,6 +1686,11 @@ function showResults(data) {
   const reportEl = document.getElementById('tab-report-content');
   if (reportEl && data.readme) {
     reportEl.innerHTML = window.safeMarkdown ? safeMarkdown(data.readme) : _esc(data.readme);
+    reportEl.querySelectorAll('blockquote').forEach(bq => {
+      if (/unverified\s*[—–-]\s*check stats|unverified numeric claims/i.test(bq.textContent || '')) {
+        bq.classList.add('callout-unverified');
+      }
+    });
   }
 
   if (window.ChartsModule && data.charts) {
@@ -1564,6 +1848,7 @@ function startNewSession() {
   currentShareToken = null;
   currentResults = null;
   _lastSubmittedPreview = null;
+  _lastSubmittedFile = null;
   _setExportMenuOpen(false);
   clearInterval(pollInterval);
   document.getElementById('chat-fab')?.classList.add('hidden');
@@ -1903,3 +2188,14 @@ window.confirmSchemaAndSubmit = confirmSchemaAndSubmit;
 window.openPayloadModal = openPayloadModal;
 window.closePayloadModal = closePayloadModal;
 window.copyPayloadJson = copyPayloadJson;
+window.AutolysisLocalData = {
+  getLocalFile: () => _lastSubmittedFile || _selectedFile || null,
+  getPreviewSnapshot: () => _lastSubmittedPreview || null,
+  getColumnInfo: () => currentResults?.column_info || {},
+  getFilename: () => currentResults?.filename || _lastSubmittedFile?.name || '',
+  submitJoinedFile: file => {
+    if (!file) return;
+    dismissSchemaPreview();
+    _previewFile(file, false);
+  },
+};

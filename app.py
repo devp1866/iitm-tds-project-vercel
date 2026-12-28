@@ -29,7 +29,9 @@ from services.llm import (
     analyze_column,
     build_safe_llm_payload,
     get_llm_config,
+    generate_sql_query,
 )
+from services.sql_validator import validate_readonly_sql
 from services.email_service import send_contact_email
 from services.visualizations import generate_column_charts
 from services.analysis import (
@@ -41,6 +43,7 @@ from services.analysis import (
     preview_excel_sheet,
 )
 from services.cleaning import parse_cleaning_recipe
+from services.messy_preflight import parse_preflight_fixes
 from services.recipe_export import generate_recipe
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required, allow_guest_demo, current_user, get_or_create_guest_uid, grant_guest_demo_job
@@ -182,11 +185,12 @@ def add_security_headers(response):
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://www.gstatic.com https://cdn.plot.ly https://cdnjs.cloudflare.com; "
+        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com https://cdn.plot.ly https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; "
+        "worker-src 'self' blob:; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob:; "
-        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com; "
+        "connect-src 'self' https://cdn.jsdelivr.net https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com; "
         "frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
     )
     if request.is_secure:
@@ -542,6 +546,18 @@ def submit():
                 except OSError:
                     pass
             return jsonify({"error": str(e)}), 400
+    raw_preflight = request.form.get("preflight_fixes")
+    preflight_fixes = None
+    if raw_preflight is not None and raw_preflight.strip() != "":
+        try:
+            preflight_fixes = parse_preflight_fixes(raw_preflight)
+        except ValueError as e:
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except OSError:
+                    pass
+            return jsonify({"error": str(e)}), 400
     try:
         submit_kwargs = {
             "enable_cleaning": enable_cleaning,
@@ -550,6 +566,8 @@ def submit():
         }
         if cleaning_recipe is not None:
             submit_kwargs["cleaning_recipe"] = cleaning_recipe
+        if preflight_fixes is not None:
+            submit_kwargs["preflight_fixes"] = preflight_fixes
         submitted_job_id = submit_job(file_path, filename, ext, **submit_kwargs)
         logger.info("analysis_submitted", job_id=submitted_job_id, filename=filename, cleaning=enable_cleaning)
         return jsonify({"job_id": submitted_job_id}), 202
@@ -867,6 +885,110 @@ def api_llm_payload(job_id: str):
         "llm_model": llm_cfg["primary_model"],
         "raw_rows_included": 0,
         "payload": safe_payload,
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+_SAFE_TABLE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def _validate_tables_schema(raw_schema) -> list[dict] | None:
+    """Validate optional schema-only table descriptors (never accepts raw row values)."""
+    if raw_schema is None:
+        return None
+    if not isinstance(raw_schema, list) or not (1 <= len(raw_schema) <= 5):
+        raise ValueError("tables_schema must contain between 1 and 5 tables.")
+    validated: list[dict] = []
+    for tbl in raw_schema:
+        if not isinstance(tbl, dict):
+            raise ValueError("Each table entry must be an object.")
+        name = tbl.get("name")
+        if not isinstance(name, str) or not _SAFE_TABLE_NAME_RE.match(name):
+            raise ValueError("Invalid table name in tables_schema.")
+        raw_cols = tbl.get("columns")
+        if not isinstance(raw_cols, list) or not (1 <= len(raw_cols) <= 200):
+            raise ValueError("Each table must specify between 1 and 200 columns.")
+        cols = []
+        for col in raw_cols:
+            if not isinstance(col, dict):
+                raise ValueError("Each column entry must be an object.")
+            c_name = col.get("name")
+            c_type = col.get("type", "VARCHAR")
+            if not isinstance(c_name, str) or not c_name.strip() or len(c_name) > 128:
+                raise ValueError("Invalid column name in tables_schema.")
+            if not isinstance(c_type, str) or len(c_type) > 64:
+                raise ValueError("Invalid column type in tables_schema.")
+            cols.append({"name": c_name, "type": c_type.strip() or "VARCHAR"})
+        validated.append({"name": name, "columns": cols})
+    return validated
+
+
+@app.route("/chat/sql", methods=["POST"])
+@limiter.limit("30 per hour")
+@require_auth
+def chat_sql():
+    """Generate a validated read-only DuckDB SQL query from schema + aggregate stats only.
+
+    Execution happens strictly client-side in DuckDB-WASM (0 raw rows leave the browser).
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON body."}), 400
+
+    question = str(data.get("question") or "").strip()
+    if not question or len(question) > 1_000:
+        return jsonify({"error": "question is required (max 1000 characters)."}), 400
+
+    job_id = data.get("job_id")
+    raw_schema = data.get("tables_schema")
+    try:
+        tables_schema = _validate_tables_schema(raw_schema)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    previous_sql = data.get("previous_sql")
+    previous_error = data.get("previous_error")
+    if previous_sql is not None and not isinstance(previous_sql, str):
+        return jsonify({"error": "previous_sql must be a string."}), 400
+    if previous_error is not None and not isinstance(previous_error, str):
+        return jsonify({"error": "previous_error must be a string."}), 400
+
+    context = None
+    if job_id:
+        if not isinstance(job_id, str):
+            return jsonify({"error": "Invalid job_id."}), 400
+        report = get_report_by_job(job_id, g.current_user["uid"])
+        if not report:
+            return jsonify({"error": "Analysis report not found. Run analysis first."}), 404
+        try:
+            context = json.loads(report.get("summary_context", "{}"))
+        except Exception:
+            context = {}
+    elif not tables_schema:
+        return jsonify({"error": "Either job_id or tables_schema is required."}), 400
+
+    try:
+        generated = generate_sql_query(
+            context=context,
+            question=question,
+            tables_schema=tables_schema,
+            previous_sql=previous_sql,
+            previous_error=previous_error,
+        )
+        safe_sql = validate_readonly_sql(generated["sql"])
+    except ValueError as exc:
+        logger.warning("sql_generation_rejected", error=str(exc)[:160])
+        return jsonify({"error": f"Generated SQL rejected by safety validator: {exc}"}), 400
+    except Exception as exc:
+        logger.error("sql_generation_failed", error=str(exc)[:160])
+        return jsonify({"error": "Could not generate SQL query. Try rephrasing or use Fast mode."}), 500
+
+    response = jsonify({
+        "sql": safe_sql,
+        "explanation": generated.get("explanation", ""),
+        "suggested_chart": generated.get("suggested_chart", {"type": "table", "x": None, "y": None}),
+        "raw_rows_sent": 0,
     })
     response.headers["Cache-Control"] = "no-store"
     return response
