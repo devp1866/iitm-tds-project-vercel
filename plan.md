@@ -98,7 +98,7 @@ Plus: Docker build check when `Dockerfile`/`requirements.txt`/`docker-entrypoint
 | **Phase 2** | Rich Deliverables, Reproducible Code & Frictionless Auth | In progress | Code/tests/parity/XSS pass; browser QA & Firebase Console Google provider pending | `v2.2-phase2-exports` |
 | **Phase 3** | Safe Local Agent Mode (DuckDB-WASM) & Multi-File Joins | In progress | Code/CSP/SQL-validator/tests/parity pass; live browser WASM QA & 20-Q benchmark pending | `v2.3-phase3-duckdb` |
 | **Phase 4** | Messy Spreadsheet Preflight, Numeric Verification & RTL/i18n Polish | In progress | Code/eval(--dry-run 100%)/parity/tests pass; live browser RTL/Hindi visual QA & --live eval pending | `v2.4-phase4-quality` |
-| **Phase 5** | Opt-In Persistent Workspaces, Connectors, Pricing & Trust Badges | Not started | Pending | `v2.5-phase5-saas` |
+| **Phase 5** | Opt-In Persistent Workspaces, Connectors, Pricing & Trust Badges | In progress | Code/168 tests/eval/routes/parity pass; live browser QA, Neon Alembic dry-run, `cryptography` approval & checkout decision pending | `v2.5-phase5-saas` |
 
 Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with verified command output, commit, or user confirmation.
 
@@ -447,33 +447,33 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
 #### Tasks
 
 **Milestone 5.1 — Opt-In Persistent Workspace UI (on Existing `/api/v1` Schema)**
-- [ ] **P5.M1.T1** Build `/workspace` UI on existing `services/api_v1.py` endpoints  
+- [x] **P5.M1.T1** Build `/workspace` UI on existing `services/api_v1.py` endpoints  
   - *Goal:* Add `templates/workspace.html` (new) + `static/js/workspace.js` (new) wired to `GET/POST /api/v1/workspaces`, `POST /api/v1/workspaces/{id}/members`, `PATCH /api/v1/workspaces/{id}/retention`, `GET/POST/DELETE /api/v1/api-keys`, `POST /api/v1/reports/{job_id}/revoke`, `GET /api/v1/usage`, `GET /api/v1/audit-logs`, `DELETE /api/v1/account/data`. Keep **2-hr ephemeral "Analyze & Forget"** as default on `/`; persistence requires explicit workspace opt-in showing `retention_days` & `region`. Require typed confirmation for account deletion.
   - *Files:* `app.py`, `templates/workspace.html` (new), `static/js/workspace.js` (new), `templates/base.html`, `static/css/style.css`, `static/js/i18n.js`, `.github/workflows/python-app.yml`.
   - *Dependencies:* Existing `models/repositories.py` + `alembic upgrade head` on Neon. | *Agent:* ui-ux-designer + main agent.
   - *Acceptance Criteria:* Users can create workspaces, manage RBAC (`viewer` gets `403` on writes), create/revoke API keys (secret shown once), view audit logs, revoke share links, and delete all account data.
 
 **Milestone 5.2 — Anti-Credit-Burn Pricing Wedge, PPP & Zero-Error-Penalty Metering**
-- [ ] **P5.M2.T1** Update `PLAN_LIMITS` & enforce zero quota debit on errored AI queries  
+- [x] **P5.M2.T1** Update `PLAN_LIMITS` & enforce zero quota debit on errored AI queries  
   - *Goal:* Update `PLAN_LIMITS` in `models/repositories.py`: `free` (**"Local & Ephemeral"**, `\$0`: DuckDB-WASM SQL, daily Fast cap, 2-hr TTL, watermarked PDF, 7 locales); `pro` (`~\$9/mo` or `\$7/mo` ann.; India PPP `~₹499–₹699/mo`: persistent history, unbranded exports, multi-file joins, scheduled refreshes, **0 penalty on errored AI queries**); `team` (`~\$29–\$49/mo` flat 5 seats: shared workspace, RBAC/audit logs, read-only connectors, Vertex AI ZDR option). Only call `usage_repo.record_job_usage()` / chat metering on successful responses (never 5xx/timeouts/429/503/failed SQL). Keep checkout behind `BILLING_ENABLED=false` until approved.
   - *Files:* `models/repositories.py`, `jobs/job_queue.py`, `app.py`, `templates/pricing.html` (new), `tests/test_api_v1_pricing.py` (new).
   - *Dependencies:* Open Question #4. | *Agent:* main agent.
   - *Acceptance Criteria:* Simulated Gemini 503/timeout debits **0** quota; `/api/v1/usage` exposes `zero_error_penalty: true` and tier matrix accurately.
 
 **Milestone 5.3 — Read-Only Connectors & External Scheduled Digests**
-- [ ] **P5.M3.T1** Add read-only connector package (`services/connectors/`) behind `ENABLE_CONNECTORS=false`  
+- [x] **P5.M3.T1** Add read-only connector package (`services/connectors/`) behind `ENABLE_CONNECTORS=false`  
   - *Goal:* Implement `base.py`, `postgres_ro.py`, `google_sheets.py`, `stripe_ro.py` (new). Enforce `SET TRANSACTION READ ONLY`, `10s` statement timeout, `MAX_ROWS=100_000`, SSRF denylist (block RFC1918, loopback, `169.254.169.254`), and encrypted credentials via `CONNECTOR_ENCRYPTION_KEY` (prefer existing packages/REST; get approval before adding `cryptography`).
   - *Files:* `services/connectors/` (new), `services/api_v1.py`, `models/repositories.py`, new Alembic migration (with `downgrade`), `tests/test_connectors.py` (new).
   - *Dependencies:* Dependency approval if adding `cryptography`. | *Agent:* main agent.
   - *Acceptance Criteria:* SSRF tests block private/metadata IPs; write SQL rejected; credentials never logged or returned.
-- [ ] **P5.M3.T2** Add external-trigger scheduled digest webhook  
+- [x] **P5.M3.T2** Add external-trigger scheduled digest webhook  
   - *Goal:* Add `POST /api/v1/schedules/<schedule_id>/trigger` verified via HMAC signature + replay window + idempotency key (works with external cron/GitHub Actions; document Render free-tier sleep limitation requiring Starter `~\$7+/mo` for SLA digests). Deliver via `services/email_service.py` signed link.
   - *Files:* `services/api_v1.py`, `services/email_service.py`, `docs/scheduling.md` (new).
   - *Dependencies:* P5.M3.T1, hosting decision. | *Agent:* main agent.
   - *Acceptance Criteria:* Bad/expired HMAC returns `401`; retried webhook sends only 1 digest.
 
 **Milestone 5.4 — Embeddable "Autolysis Verified EDA" Trust Badge**
-- [ ] **P5.M4.T1** Add signed audit receipt & embeddable SVG badge  
+- [x] **P5.M4.T1** Add signed audit receipt & embeddable SVG badge  
   - *Goal:* Add `GET /badge/<share_token>.svg` and `GET /receipt/<share_token>` (respecting `REPORT_SHARING_ENABLED` & revocation) listing rows analyzed, recipe hash, tests run, numeric verification rate, and **"0 raw rows sent to LLM"** (only when Fast/Local SQL mode ran). Add one-click Markdown/HTML embed snippet in results header.
   - *Files:* `app.py`, `services/badge.py` (new), `templates/receipt.html` (new), `templates/index.html`, `tests/test_badge.py` (new).
   - *Dependencies:* P4.M2.T1. | *Agent:* ui-ux-designer + main agent.

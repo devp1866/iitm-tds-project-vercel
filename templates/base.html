@@ -108,6 +108,8 @@
 
     <div class="nav-links">
       <a href="/" class="nav-link {% if request.path == '/' %}active{% endif %}" {% if request.path == '/' %}aria-current="page"{% endif %} data-i18n="nav_home">Home</a>
+      <a href="/workspace" class="nav-link {% if request.path == '/workspace' %}active{% endif %}" {% if request.path == '/workspace' %}aria-current="page"{% endif %} data-i18n="nav_workspace">Workspace</a>
+      <a href="/pricing" class="nav-link {% if request.path == '/pricing' %}active{% endif %}" {% if request.path == '/pricing' %}aria-current="page"{% endif %} data-i18n="nav_pricing">Pricing</a>
       <a href="/about" class="nav-link {% if request.path == '/about' %}active{% endif %}" {% if request.path == '/about' %}aria-current="page"{% endif %} data-i18n="nav_about">About</a>
       {% block nav_extra %}{% endblock %}
       <span class="nav-divider" aria-hidden="true"></span>

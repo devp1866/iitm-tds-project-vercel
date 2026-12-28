@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+
+{% block title %}Verification Receipt — {{ receipt.filename|default('Autolysis Report') }}{% endblock %}
+{% block description %}Auditable analysis verification receipt showing aggregate-only AI status, recipe hash, dataset dimensions, and embeddable trust badge.{% endblock %}
+{% block canonical_path %}/receipt/{{ receipt.share_token }}{% endblock %}
+
+{% block content %}
+<main id="main-content" class="section-padded">
+  <div class="container-prose">
+
+    <article class="card card-pad receipt-card">
+      <header class="receipt-header">
+        <div>
+          <div class="hero-eyebrow mb-sm">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span data-i18n="receipt_eyebrow">Analysis Verification Receipt</span>
+          </div>
+          <h1 class="receipt-title"><bdi dir="ltr">{{ receipt.filename }}</bdi></h1>
+          <p class="receipt-meta"><bdi dir="ltr">{{ receipt.created_at }}</bdi></p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm receipt-print-btn" onclick="window.print()" data-i18n="receipt_print">Print / Save PDF</button>
+      </header>
+
+      <div class="receipt-badge-box">
+        <img src="{{ receipt.badge_url }}" alt="{{ receipt.verification_label|default('Autolysis Verified Analysis') }}" class="receipt-badge-img">
+        <span class="badge {{ 'badge-zero-rows' if receipt.zero_raw_rows_sent else 'badge-peach' }}">
+          {{ '0 raw rows sent to AI' if receipt.zero_raw_rows_sent else 'Check execution mode' }}
+        </span>
+      </div>
+
+      <dl class="receipt-grid">
+        <div class="receipt-field">
+          <dt data-i18n="receipt_rows">Rows analyzed</dt>
+          <dd><bdi dir="ltr">{{ receipt.rows_analyzed }}</bdi></dd>
+        </div>
+        <div class="receipt-field">
+          <dt data-i18n="receipt_cols">Columns analyzed</dt>
+          <dd><bdi dir="ltr">{{ receipt.cols_analyzed }}</bdi></dd>
+        </div>
+        <div class="receipt-field">
+          <dt data-i18n="receipt_mode">Execution mode</dt>
+          <dd><bdi dir="ltr">{{ receipt.execution_mode }}</bdi></dd>
+        </div>
+        <div class="receipt-field">
+          <dt data-i18n="receipt_model">Model ID</dt>
+          <dd><code dir="ltr">{{ receipt.model_id }}</code></dd>
+        </div>
+        <div class="receipt-field receipt-field-full">
+          <dt data-i18n="receipt_verification">Verification status</dt>
+          <dd>{{ receipt.verification_label }}</dd>
+        </div>
+        <div class="receipt-field receipt-field-full">
+          <dt data-i18n="receipt_hash">Recipe SHA-256 hash</dt>
+          <dd class="receipt-hash-row">
+            <code id="receipt-hash-code" dir="ltr">{{ receipt.recipe_hash }}</code>
+            <button type="button" class="btn btn-secondary btn-sm" id="copy-hash-btn" data-copy-target="receipt-hash-code" data-i18n="btn_copy">Copy</button>
+          </dd>
+        </div>
+      </dl>
+
+      <section class="receipt-embed-section" aria-labelledby="receipt-embed-heading">
+        <h2 id="receipt-embed-heading" class="ws-section-title" data-i18n="receipt_embed_title">Embeddable Trust Badge</h2>
+        <div class="receipt-snippet">
+          <div class="receipt-snippet-head">
+            <span class="form-label">Markdown</span>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-target="receipt-embed-md" data-i18n="btn_copy">Copy</button>
+          </div>
+          <pre class="payload-json-pre receipt-pre" dir="ltr"><code id="receipt-embed-md">{{ receipt.embed_md }}</code></pre>
+        </div>
+        <div class="receipt-snippet">
+          <div class="receipt-snippet-head">
+            <span class="form-label">HTML</span>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-target="receipt-embed-html" data-i18n="btn_copy">Copy</button>
+          </div>
+          <pre class="payload-json-pre receipt-pre" dir="ltr"><code id="receipt-embed-html">{{ receipt.embed_html }}</code></pre>
+        </div>
+      </section>
+
+      <footer class="receipt-footer">
+        <a href="/report/{{ receipt.share_token }}" class="btn btn-primary btn-sm" data-i18n="receipt_view_report">Open Shared Report</a>
+        <a href="/" class="btn btn-ghost btn-sm" data-i18n="ws_back_analyze">Back to Analyzer</a>
+      </footer>
+    </article>
+
+  </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.querySelectorAll('[data-copy-target]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var el = document.getElementById(btn.dataset.copyTarget);
+    if (!el || !navigator.clipboard?.writeText) return;
+    var orig = btn.textContent;
+    navigator.clipboard.writeText(el.textContent || '').then(function () {
+      btn.textContent = 'Copied!';
+      setTimeout(function () { btn.textContent = orig; }, 1800);
+    }).catch(function () {});
+  });
+});
+</script>
+{% endblock %}

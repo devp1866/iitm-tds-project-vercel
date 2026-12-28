@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+
+{% block title %}Pricing — Autolysis{% endblock %}
+{% block description %}Simple, predictable pricing for privacy-first automated data analysis. Zero credit burn on errored AI queries, annual discount, India PPP, and flat 5-seat Team plans.{% endblock %}
+{% block canonical_path %}/pricing{% endblock %}
+
+{% block content %}
+<main id="main-content" class="section-padded">
+  <div class="container">
+
+    <header class="page-header pricing-header">
+      <div class="hero-eyebrow">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+        <span data-i18n="price_eyebrow">Transparent Plans</span>
+      </div>
+      <h1 class="page-title" data-i18n="price_title">Pricing built for analysts, not surprise bills</h1>
+      <p class="page-sub" data-i18n="price_sub">
+        Every plan keeps 2-hour ephemeral "Analyze &amp; Forget" as the default and includes zero-row local DuckDB-WASM SQL in your browser.
+      </p>
+
+      <!-- Anti-credit-burn guarantee banner -->
+      <div class="pricing-guarantee-banner" role="note">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2.2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+        <div>
+          <strong data-i18n="price_zero_burn_title">Zero credit burn on errored AI queries</strong>
+          <p data-i18n="price_zero_burn_desc">Failed uploads, timed-out jobs, invalid SQL retries, and upstream AI errors never count against your monthly quota.</p>
+        </div>
+      </div>
+
+      <!-- Billing cycle + India PPP toggles -->
+      <div class="pricing-controls">
+        <div class="pricing-seg" role="group" aria-label="Billing interval">
+          <button type="button" class="pricing-seg-btn active" id="bill-monthly-btn" data-cycle="monthly" aria-pressed="true" data-i18n="price_monthly">Monthly</button>
+          <button type="button" class="pricing-seg-btn" id="bill-annual-btn" data-cycle="annual" aria-pressed="false">
+            <span data-i18n="price_annual">Annual</span>
+            <span class="pricing-save-tag" data-i18n="price_save_badge">Save 22%</span>
+          </button>
+        </div>
+        <label class="pricing-ppp-toggle" for="pricing-india-toggle">
+          <input type="checkbox" id="pricing-india-toggle">
+          <span data-i18n="price_india_ppp">India PPP pricing (₹ INR)</span>
+        </label>
+      </div>
+    </header>
+
+    {% if not billing_enabled %}
+    <div class="pricing-waitlist-note" role="status">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      <span data-i18n="price_billing_off">Online checkout is not enabled yet. Free tier is live today; contact us to join early access for Pro, Team, or Enterprise.</span>
+    </div>
+    {% endif %}
+
+    {% set free_t = (tiers.free if tiers and tiers.free else {}) %}
+    {% set pro_t = (tiers.pro if tiers and tiers.pro else {}) %}
+    {% set team_t = (tiers.team if tiers and tiers.team else {}) %}
+
+    <section class="pricing-grid" aria-label="Subscription plans">
+      <!-- Free -->
+      <article class="pricing-card">
+        <div class="pricing-card-head">
+          <span class="badge badge-slate">FREE</span>
+          <h2>Free</h2>
+          <p class="pricing-desc">2-hour ephemeral EDA, local guest preview, and DuckDB-WASM SQL.</p>
+        </div>
+        <div class="pricing-price-block">
+          <span class="pricing-amount" dir="ltr">$0</span>
+          <span class="pricing-period">/ month</span>
+        </div>
+        <ul class="pricing-features">
+          <li>{{ free_t.monthly_jobs|default(25) }} analyses / month (errors free)</li>
+          <li>2-hour default ephemeral lifecycle</li>
+          <li>Local guest CSV/TSV/JSON preview</li>
+          <li>Chart-embedded PDF, HTML, .py/.ipynb/.sql</li>
+          <li>7 languages including Arabic RTL</li>
+        </ul>
+        <a href="/" class="btn btn-secondary w-full">Start analyzing free</a>
+      </article>
+
+      <!-- Pro -->
+      <article class="pricing-card pricing-card-featured">
+        <div class="pricing-card-head">
+          <span class="badge badge-mint">RECOMMENDED</span>
+          <h2>Pro</h2>
+          <p class="pricing-desc">For solo analysts who want longer retention &amp; API automation.</p>
+        </div>
+        <div class="pricing-price-block">
+          <span class="pricing-amount" id="pro-price" dir="ltr" data-monthly="$9" data-annual="$7" data-inr-monthly="₹699" data-inr-annual="₹499">$9</span>
+          <span class="pricing-period" id="pro-period">/ month</span>
+        </div>
+        <p class="pricing-alt-note" id="pro-note">Billed monthly · India PPP ₹499–₹699/mo available</p>
+        <ul class="pricing-features">
+          <li>{{ pro_t.monthly_jobs|default(250) }} analyses / month (zero error burn)</li>
+          <li>Opt-in {{ pro_t.retention_days|default(90) }}-day retention workspaces</li>
+          <li>Scoped API keys (<code dir="ltr">auto_...</code>)</li>
+          <li>Messy XLSX preflight auto-repair</li>
+          <li>Signed audit receipts &amp; trust badges</li>
+        </ul>
+        {% if billing_enabled %}
+        <button type="button" class="btn btn-primary w-full" data-plan="pro">Upgrade to Pro</button>
+        {% else %}
+        <button type="button" class="btn btn-primary w-full" disabled aria-disabled="true">Checkout coming soon</button>
+        <a href="/about#contact" class="btn btn-ghost btn-sm w-full">Join Pro waitlist</a>
+        {% endif %}
+      </article>
+
+      <!-- Team -->
+      <article class="pricing-card">
+        <div class="pricing-card-head">
+          <span class="badge badge-sky">5 SEATS FLAT</span>
+          <h2>Team</h2>
+          <p class="pricing-desc">Flat team pricing — no punitive per-seat surprise upgrades.</p>
+        </div>
+        <div class="pricing-price-block">
+          <span class="pricing-amount" id="team-price" dir="ltr" data-monthly="$39" data-annual="$29" data-inr-monthly="₹3,199" data-inr-annual="₹2,499">$39</span>
+          <span class="pricing-period" id="team-period">/ month · 5 seats</span>
+        </div>
+        <p class="pricing-alt-note" id="team-note">Flat $29–$49/mo for up to 5 members</p>
+        <ul class="pricing-features">
+          <li>{{ team_t.monthly_jobs|default(1000) }} analyses / month (zero error burn)</li>
+          <li>Shared workspaces with RBAC roles</li>
+          <li>{{ team_t.retention_days|default(365) }}-day retention &amp; region choice</li>
+          <li>Full audit trail &amp; instant link revocation</li>
+          <li>Priority email support</li>
+        </ul>
+        {% if billing_enabled %}
+        <button type="button" class="btn btn-secondary w-full" data-plan="team">Start Team plan</button>
+        {% else %}
+        <button type="button" class="btn btn-secondary w-full" disabled aria-disabled="true">Checkout coming soon</button>
+        <a href="/about#contact" class="btn btn-ghost btn-sm w-full">Request Team access</a>
+        {% endif %}
+      </article>
+
+      <!-- Enterprise -->
+      <article class="pricing-card">
+        <div class="pricing-card-head">
+          <span class="badge badge-peach">CUSTOM</span>
+          <h2>Enterprise</h2>
+          <p class="pricing-desc">Vertex AI zero-training isolation, custom retention &amp; SSO.</p>
+        </div>
+        <div class="pricing-price-block">
+          <span class="pricing-amount">Custom</span>
+          <span class="pricing-period">annual contract</span>
+        </div>
+        <ul class="pricing-features">
+          <li>Unlimited analyses &amp; custom concurrency</li>
+          <li>Dedicated Vertex AI / VPC deployment</li>
+          <li>Custom retention policies (up to 10 yrs)</li>
+          <li>Security review &amp; DPA documentation</li>
+          <li>Direct engineering support</li>
+        </ul>
+        <a href="/about#contact" class="btn btn-secondary w-full">Contact sales</a>
+      </article>
+    </section>
+
+    <p class="pricing-footnote text-muted text-sm">
+      Note: Live deployment pricing is subject to confirmation before online checkout launches. No credit card is required to use Autolysis Free.
+    </p>
+  </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var cycle = 'monthly';
+  var india = false;
+  function renderPrices() {
+    var proEl = document.getElementById('pro-price');
+    var teamEl = document.getElementById('team-price');
+    var proNote = document.getElementById('pro-note');
+    var teamNote = document.getElementById('team-note');
+    if (proEl) proEl.textContent = india ? (cycle === 'annual' ? proEl.dataset.inrAnnual : proEl.dataset.inrMonthly) : (cycle === 'annual' ? proEl.dataset.annual : proEl.dataset.monthly);
+    if (teamEl) teamEl.textContent = india ? (cycle === 'annual' ? teamEl.dataset.inrAnnual : teamEl.dataset.inrMonthly) : (cycle === 'annual' ? teamEl.dataset.annual : teamEl.dataset.monthly);
+    if (proNote) proNote.textContent = (cycle === 'annual' ? 'Billed annually' : 'Billed monthly') + (india ? ' · India PPP applied' : ' · India PPP ₹499–₹699/mo available');
+    if (teamNote) teamNote.textContent = (cycle === 'annual' ? 'Billed annually · 5 seats flat' : 'Flat $29–$49/mo for up to 5 members');
+    document.getElementById('bill-monthly-btn')?.classList.toggle('active', cycle === 'monthly');
+    document.getElementById('bill-monthly-btn')?.setAttribute('aria-pressed', String(cycle === 'monthly'));
+    document.getElementById('bill-annual-btn')?.classList.toggle('active', cycle === 'annual');
+    document.getElementById('bill-annual-btn')?.setAttribute('aria-pressed', String(cycle === 'annual'));
+  }
+  document.getElementById('bill-monthly-btn')?.addEventListener('click', function () { cycle = 'monthly'; renderPrices(); });
+  document.getElementById('bill-annual-btn')?.addEventListener('click', function () { cycle = 'annual'; renderPrices(); });
+  document.getElementById('pricing-india-toggle')?.addEventListener('change', function (e) { india = Boolean(e.target.checked); renderPrices(); });
+})();
+</script>
+{% endblock %}

@@ -45,6 +45,8 @@ from services.analysis import (
 from services.cleaning import parse_cleaning_recipe
 from services.messy_preflight import parse_preflight_fixes
 from services.recipe_export import generate_recipe
+from services.badge import build_receipt_data, render_verified_badge_svg
+from models.repositories import PLAN_LIMITS, usage_repo
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required, allow_guest_demo, current_user, get_or_create_guest_uid, grant_guest_demo_job
 from services.metrics import record_request, record_job_event, get_metrics_snapshot
@@ -285,6 +287,43 @@ def about():
 @app.route("/privacy")
 def privacy():
     return render_template("privacy.html")
+
+
+@app.route("/workspace")
+def workspace_page():
+    """Opt-in persistent workspace console (default `/` stays 2-hr ephemeral)."""
+    return render_template("workspace.html")
+
+
+@app.route("/pricing")
+def pricing_page():
+    """Transparent anti-credit-burn pricing tiers (checkout gated by BILLING_ENABLED)."""
+    billing_enabled = os.getenv("BILLING_ENABLED", "false").strip().lower() == "true"
+    return render_template("pricing.html", tiers=PLAN_LIMITS, billing_enabled=billing_enabled)
+
+
+@app.route("/receipt/<share_token>")
+def public_receipt(share_token: str):
+    """Public signed audit receipt for a shared report."""
+    report = get_report_by_token(share_token)
+    if not report:
+        abort(404)
+    receipt = build_receipt_data(report, share_token, os.getenv("SITE_URL", "https://autolysis.onrender.com"))
+    return render_template("receipt.html", receipt=receipt)
+
+
+@app.route("/badge/<share_token>.svg")
+@limiter.exempt
+def verified_badge_svg(share_token: str):
+    """Embeddable XML-escaped SVG badge for shared reports (404 when revoked/missing)."""
+    report = get_report_by_token(share_token)
+    if not report:
+        abort(404)
+    receipt = build_receipt_data(report, share_token, os.getenv("SITE_URL", "https://autolysis.onrender.com"))
+    svg = render_verified_badge_svg(receipt)
+    resp = Response(svg, mimetype="image/svg+xml; charset=utf-8")
+    resp.headers["Cache-Control"] = "public, max-age=300"
+    return resp
 
 
 @app.route("/report/<share_token>")
@@ -983,6 +1022,9 @@ def chat_sql():
     except Exception as exc:
         logger.error("sql_generation_failed", error=str(exc)[:160])
         return jsonify({"error": "Could not generate SQL query. Try rephrasing or use Fast mode."}), 500
+
+    # Zero-error-penalty metering: only record AI query on successful validated response
+    usage_repo.record_ai_query_outcome(g.current_user["uid"], success=True)
 
     response = jsonify({
         "sql": safe_sql,

@@ -259,6 +259,10 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
             Share
           </button>
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="open-badge-btn" onclick="openBadgeModal(this)" aria-label="Get embeddable trust badge and receipt">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span data-i18n="btn_badge">Badge</span>
+          </button>
           <div id="export-menu-wrap" class="export-menu-wrap">
             <button
               type="button"
@@ -529,6 +533,44 @@
     <div class="modal-footer">
       <button type="button" class="btn btn-ghost btn-sm" onclick="closePayloadModal()">Close</button>
       <a href="/privacy#gemini" class="text-xs" style="margin-inline-start:auto;" data-i18n="footer_privacy">Privacy &amp; Terms</a>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════ TRUST BADGE & RECEIPT MODAL (Phase 5) ══════════ -->
+<div id="badge-modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="badge-modal-title">
+  <div class="modal badge-modal">
+    <div class="modal-header">
+      <div>
+        <h3 class="modal-title" id="badge-modal-title" data-i18n="badge_modal_title">Verified Analysis Badge</h3>
+        <p class="modal-subtitle" data-i18n="badge_modal_sub">Embed a live SVG proof badge linking to your audit receipt.</p>
+      </div>
+      <button type="button" id="badge-close-btn" class="btn btn-ghost btn-sm" onclick="closeBadgeModal()" aria-label="Close badge dialog">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="receipt-badge-box">
+        <img id="badge-preview-img" src="" alt="Autolysis verified analysis badge" class="receipt-badge-img">
+        <a id="badge-receipt-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" data-i18n="badge_open_receipt">Open Receipt</a>
+      </div>
+      <div class="receipt-snippet">
+        <div class="receipt-snippet-head">
+          <span class="form-label">Markdown</span>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="copyBadgeSnippet('md')" data-i18n="btn_copy">Copy</button>
+        </div>
+        <pre class="payload-json-pre receipt-pre" dir="ltr"><code id="badge-embed-md"></code></pre>
+      </div>
+      <div class="receipt-snippet">
+        <div class="receipt-snippet-head">
+          <span class="form-label">HTML</span>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="copyBadgeSnippet('html')" data-i18n="btn_copy">Copy</button>
+        </div>
+        <pre class="payload-json-pre receipt-pre" dir="ltr"><code id="badge-embed-html"></code></pre>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="closeBadgeModal()">Close</button>
     </div>
   </div>
 </div>

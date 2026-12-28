@@ -8,6 +8,12 @@ and an OpenAPI 3.1 specification.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
+import threading
+import time
+
 from flask import Blueprint, g, jsonify, request
 import structlog
 
@@ -20,10 +26,45 @@ from models.repositories import (
     delete_user_data,
 )
 from services.auth import require_auth
+from services.connectors import connectors_enabled
+from services.email_service import send_contact_email
 
 logger = structlog.get_logger()
 
 api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
+
+_WEBHOOK_REPLAY_WINDOW_S = 300
+_IDEMPOTENCY_LOCK = threading.Lock()
+_SEEN_IDEMPOTENCY_KEYS: dict[str, float] = {}
+
+
+def reset_schedule_idempotency() -> None:
+    """Clear in-memory schedule webhook idempotency cache (used by tests)."""
+    with _IDEMPOTENCY_LOCK:
+        _SEEN_IDEMPOTENCY_KEYS.clear()
+
+
+def _verify_schedule_hmac(raw_body: bytes, timestamp_str: str, signature_header: str) -> tuple[bool, str]:
+    secret = os.getenv("SCHEDULE_WEBHOOK_SECRET", "").strip()
+    if not secret:
+        return False, "Scheduled digest webhook is not configured."
+    try:
+        ts = int((timestamp_str or "").strip())
+    except ValueError:
+        return False, "Invalid X-Autolysis-Timestamp header."
+    if abs(int(time.time()) - ts) > _WEBHOOK_REPLAY_WINDOW_S:
+        return False, "Webhook timestamp outside allowed 5-minute replay window."
+    expected_hex = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts}.".encode("utf-8") + raw_body,
+        hashlib.sha256,
+    ).hexdigest()
+    provided = (signature_header or "").strip()
+    if not provided.startswith("sha256="):
+        return False, "Invalid X-Autolysis-Signature format."
+    if not hmac.compare_digest(f"sha256={expected_hex}", provided):
+        return False, "Webhook signature verification failed."
+    return True, ""
 
 
 def _has_scope(required_scope: str) -> bool:
@@ -268,3 +309,76 @@ def delete_account_data():
         return jsonify({"error": "Full account deletion requires an authenticated user session."}), 403
     summary = delete_user_data(g.current_user["uid"])
     return jsonify({"status": "deleted", "summary": summary})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CONNECTORS & EXTERNAL SCHEDULED DIGEST WEBHOOK (Phase 5)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@api_v1_bp.route("/connectors", methods=["GET"])
+@require_auth
+def list_connectors():
+    if not connectors_enabled():
+        return jsonify({
+            "error": "Read-only connectors are currently disabled (ENABLE_CONNECTORS=false).",
+            "enabled": False,
+        }), 503
+    return jsonify({
+        "enabled": True,
+        "supported_kinds": ["postgres_ro", "google_sheets", "stripe_ro"],
+    })
+
+
+@api_v1_bp.route("/schedules/<schedule_id>/trigger", methods=["POST"])
+def trigger_scheduled_digest(schedule_id: str):
+    """Trigger a scheduled digest from an external cron/GitHub Actions caller.
+
+    Protected by HMAC-SHA256 signature, ±300s replay window, and idempotency key.
+    """
+    raw_body = request.get_data(cache=True) or b""
+    ok, err = _verify_schedule_hmac(
+        raw_body,
+        request.headers.get("X-Autolysis-Timestamp", ""),
+        request.headers.get("X-Autolysis-Signature", ""),
+    )
+    if not ok:
+        return jsonify({"error": err}), 401
+
+    idem_key = (request.headers.get("X-Autolysis-Idempotency-Key") or "").strip()
+    if not idem_key or len(idem_key) > 128:
+        return jsonify({"error": "X-Autolysis-Idempotency-Key header is required."}), 400
+
+    cache_key = f"{schedule_id}:{idem_key}"
+    now = time.time()
+    with _IDEMPOTENCY_LOCK:
+        # Prune stale keys older than 24h
+        stale = [k for k, ts in _SEEN_IDEMPOTENCY_KEYS.items() if now - ts > 86_400]
+        for k in stale:
+            _SEEN_IDEMPOTENCY_KEYS.pop(k, None)
+        if cache_key in _SEEN_IDEMPOTENCY_KEYS:
+            return jsonify({
+                "status": "duplicate",
+                "schedule_id": schedule_id,
+                "delivered": False,
+            }), 200
+        _SEEN_IDEMPOTENCY_KEYS[cache_key] = now
+
+    body = request.get_json(silent=True) or {}
+    recipient = str(body.get("recipient_email") or "digest@autolysis.local").strip()
+    title = str(body.get("report_title") or f"Scheduled Digest ({schedule_id})").strip()[:120]
+    summary = str(body.get("summary") or "Automated digest triggered successfully.").strip()[:1000]
+
+    sent, msg = send_contact_email(title, recipient, summary)
+    audit_repo.log_event(
+        actor_id=f"schedule:{schedule_id}",
+        action="schedule.triggered",
+        resource_type="schedule",
+        resource_id=schedule_id,
+        metadata={"delivered": sent, "idempotency_key": idem_key[:32]},
+    )
+    return jsonify({
+        "status": "triggered",
+        "schedule_id": schedule_id,
+        "delivered": sent,
+        "message": msg,
+    }), 200

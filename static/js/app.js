@@ -156,6 +156,7 @@ let _payloadTriggerEl = null;
 let _payloadRawJson = '';
 let _payloadAbort = null;
 let _payloadLastRawRows = 0;
+let _badgeTriggerEl = null;
 
 // Phase 2 cleaning checklist & preview cache
 let _previewOriginalRows = [];
@@ -263,6 +264,7 @@ window.addEventListener('autolysis:auth-changed', event => {
 
   // Close stale modals whose button/auth state changed
   closePayloadModal(false);
+  closeBadgeModal(false);
   const schemaOverlay = document.getElementById('schema-preview-overlay');
   if (schemaOverlay && !schemaOverlay.classList.contains('hidden')) {
     dismissSchemaPreview();
@@ -279,6 +281,7 @@ window.addEventListener('autolysis:auth-changed', event => {
     _lastSubmittedFile = null;
     if (window.ChatModule?.reset) window.ChatModule.reset();
     document.getElementById('chat-fab')?.classList.add('hidden');
+    document.getElementById('open-badge-btn')?.classList.add('hidden');
     const newSessBtn = document.getElementById('new-session-btn');
     if (newSessBtn) newSessBtn.style.display = 'none';
     if (window.history?.replaceState) window.history.replaceState(null, '', '/');
@@ -304,6 +307,11 @@ function initModalHandlers() {
     if (e.target === payloadOverlay) closePayloadModal();
   });
 
+  const badgeOverlay = document.getElementById('badge-modal-overlay');
+  badgeOverlay?.addEventListener('click', e => {
+    if (e.target === badgeOverlay) closeBadgeModal();
+  });
+
   const schemaOverlay = document.getElementById('schema-preview-overlay');
   schemaOverlay?.addEventListener('click', e => {
     if (e.target === schemaOverlay) dismissSchemaPreview();
@@ -317,6 +325,16 @@ function initModalHandlers() {
         return;
       }
       _trapFocusInOverlay(e, pOverlay);
+      return;
+    }
+
+    const bOverlay = document.getElementById('badge-modal-overlay');
+    if (bOverlay && !bOverlay.classList.contains('hidden')) {
+      if (e.key === 'Escape') {
+        closeBadgeModal();
+        return;
+      }
+      _trapFocusInOverlay(e, bOverlay);
       return;
     }
 
@@ -487,6 +505,56 @@ async function copyPayloadJson() {
   } else {
     toast('error', 'Copy failed', 'Select and copy the JSON manually.');
   }
+}
+
+function openBadgeModal(triggerEl = null) {
+  const token = currentShareToken || currentResults?.share_token || '';
+  if (!token) {
+    toast('info', 'Share token unavailable', 'Run analysis with sharing enabled to generate a badge.');
+    return;
+  }
+  const overlay = document.getElementById('badge-modal-overlay');
+  if (!overlay) return;
+  _badgeTriggerEl = triggerEl || document.activeElement;
+
+  const origin = window.location.origin;
+  const badgeUrl = `${origin}/badge/${encodeURIComponent(token)}.svg`;
+  const receiptUrl = `${origin}/receipt/${encodeURIComponent(token)}`;
+  const md = `[![Verified by Autolysis](${badgeUrl})](${receiptUrl})`;
+  const html = `<a href="${receiptUrl}" target="_blank" rel="noopener noreferrer"><img src="${badgeUrl}" alt="Verified by Autolysis"></a>`;
+
+  const img = document.getElementById('badge-preview-img');
+  const link = document.getElementById('badge-receipt-link');
+  const mdEl = document.getElementById('badge-embed-md');
+  const htmlEl = document.getElementById('badge-embed-html');
+  if (img) img.src = badgeUrl;
+  if (link) link.href = receiptUrl;
+  if (mdEl) mdEl.textContent = md;
+  if (htmlEl) htmlEl.textContent = html;
+
+  overlay.classList.remove('hidden');
+  overlay.classList.add('open');
+  overlay.setAttribute('aria-hidden', 'false');
+  setTimeout(() => document.getElementById('badge-close-btn')?.focus(), 25);
+}
+
+function closeBadgeModal(restoreFocus = true) {
+  const overlay = document.getElementById('badge-modal-overlay');
+  if (!overlay) return;
+  overlay.classList.remove('open');
+  overlay.classList.add('hidden');
+  overlay.setAttribute('aria-hidden', 'true');
+  if (restoreFocus && _badgeTriggerEl && typeof _badgeTriggerEl.focus === 'function') {
+    _badgeTriggerEl.focus();
+  }
+  _badgeTriggerEl = null;
+}
+
+async function copyBadgeSnippet(kind) {
+  const el = document.getElementById(kind === 'html' ? 'badge-embed-html' : 'badge-embed-md');
+  if (!el?.textContent) return;
+  const ok = await _copyString(el.textContent);
+  toast(ok ? 'success' : 'error', ok ? 'Snippet copied!' : 'Copy failed', ok ? `${kind.toUpperCase()} badge snippet copied.` : 'Select and copy manually.');
 }
 
 // ─── Upload Zone (P1.M4.T1: un-gated local preview for guests) ────────────────
@@ -1673,6 +1741,9 @@ function showResults(data) {
     openShareLink.classList.toggle('hidden', !data.share_token);
   }
 
+  const badgeBtn = document.getElementById('open-badge-btn');
+  if (badgeBtn) badgeBtn.classList.toggle('hidden', !data.share_token);
+
   const shareBar = document.querySelector('.share-bar');
   if (shareBar) shareBar.classList.remove('hidden');
 
@@ -1842,6 +1913,7 @@ function setSection(name) {
 function startNewSession() {
   if (!confirm('Clear current analysis and start fresh?')) return;
   closePayloadModal(false);
+  closeBadgeModal(false);
   sessionStorage.removeItem('autolysis_result');
   currentJobId = null;
   window.currentJobId = null;
@@ -1852,6 +1924,7 @@ function startNewSession() {
   _setExportMenuOpen(false);
   clearInterval(pollInterval);
   document.getElementById('chat-fab')?.classList.add('hidden');
+  document.getElementById('open-badge-btn')?.classList.add('hidden');
   const newSessBtn = document.getElementById('new-session-btn');
   if (newSessBtn) newSessBtn.style.display = 'none';
   if (window.ChatModule) window.ChatModule.reset();
@@ -2188,6 +2261,9 @@ window.confirmSchemaAndSubmit = confirmSchemaAndSubmit;
 window.openPayloadModal = openPayloadModal;
 window.closePayloadModal = closePayloadModal;
 window.copyPayloadJson = copyPayloadJson;
+window.openBadgeModal = openBadgeModal;
+window.closeBadgeModal = closeBadgeModal;
+window.copyBadgeSnippet = copyBadgeSnippet;
 window.AutolysisLocalData = {
   getLocalFile: () => _lastSubmittedFile || _selectedFile || null,
   getPreviewSnapshot: () => _lastSubmittedPreview || null,

@@ -43,6 +43,7 @@ jobs:
         node --check static/js/export.js
         node --check static/js/duckdb_worker_client.js
         node --check static/js/join_assistant.js
+        node --check static/js/workspace.js
 
     - name: Basic static security & secret check
       run: |

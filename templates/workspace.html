@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+
+{% block title %}Workspace Console — Autolysis{% endblock %}
+{% block description %}Opt-in persistent workspaces, retention controls, scoped API keys, usage quotas, and audit logs for Autolysis.{% endblock %}
+{% block canonical_path %}/workspace{% endblock %}
+
+{% block content %}
+<main id="main-content" class="section-padded">
+  <div class="container">
+
+    <header class="page-header ws-page-header">
+      <div class="hero-eyebrow">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        <span data-i18n="ws_eyebrow">Opt-In Persistence</span>
+      </div>
+      <h1 class="page-title" data-i18n="ws_title">Workspace Console</h1>
+      <p class="page-sub" data-i18n="ws_sub">
+        By default, analyses on Home run in 2-hour ephemeral "Analyze &amp; Forget" mode. Use this console when your team opts into persistent workspaces, RBAC roles, scoped API keys, and audit logs.
+      </p>
+      <div class="ws-ephemeral-callout" role="note">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2.2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+        <span data-i18n="ws_ephemeral_banner">Default mode on Home stays 2-hour ephemeral ("Analyze &amp; Forget"). Persistence is strictly opt-in per workspace.</span>
+        <a href="/" class="btn btn-ghost btn-sm" data-i18n="ws_back_analyze">Back to Analyzer</a>
+      </div>
+    </header>
+
+    <!-- Guest Sign-In Gate -->
+    <section id="ws-guest-state" class="card card-pad ws-guest-card hidden" aria-label="Sign in required">
+      <div class="ws-guest-icon" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </div>
+      <h2 data-i18n="ws_guest_title">Sign in to open your Workspace Console</h2>
+      <p class="text-muted" data-i18n="ws_guest_desc">
+        Manage team workspaces, retention windows, scoped API keys, report revocations, and audit logs. Guests can still run the Demo CSV and local previews without signing in.
+      </p>
+      <div class="ws-guest-actions">
+        <button type="button" class="btn btn-primary" onclick="AuthModule.open('Sign in to manage workspaces, API keys, and audit logs.')" data-i18n="nav_signin">Sign in</button>
+        <a href="/pricing" class="btn btn-secondary" data-i18n="nav_pricing">Pricing</a>
+      </div>
+    </section>
+
+    <!-- Signed-In Console -->
+    <div id="ws-app-state" class="ws-console hidden">
+
+      <!-- 1. Monthly Usage & Anti-Credit-Burn Quota -->
+      <section id="ws-usage-section" class="card card-pad" aria-labelledby="ws-usage-heading">
+        <div class="ws-section-head">
+          <div>
+            <h2 id="ws-usage-heading" class="ws-section-title" data-i18n="ws_usage_title">Usage &amp; Quotas</h2>
+            <p class="ws-section-sub" id="ws-usage-period">Loading current billing period…</p>
+          </div>
+          <div class="ws-section-actions">
+            <span class="badge badge-zero-rows" id="ws-zero-burn-pill">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+              <span data-i18n="ws_zero_error_burn">Zero credit burn on errored AI queries</span>
+            </span>
+            <select id="ws-usage-tier-select" class="lang-select" aria-label="Compare plan tier">
+              <option value="free">Free</option>
+              <option value="pro">Pro</option>
+              <option value="team">Team</option>
+              <option value="enterprise">Enterprise</option>
+            </select>
+          </div>
+        </div>
+        <div id="ws-usage-status" class="ws-status-line" role="status"></div>
+        <div id="ws-usage-kpis" class="ws-kpi-grid"></div>
+        <div class="ws-quota-bar-wrap" aria-hidden="true">
+          <div id="ws-quota-bar-fill" class="ws-quota-bar-fill" style="width:0%"></div>
+        </div>
+      </section>
+
+      <!-- 2. Workspaces, RBAC & Retention -->
+      <section id="ws-workspaces-section" class="card card-pad" aria-labelledby="ws-list-heading">
+        <div class="ws-section-head">
+          <div>
+            <h2 id="ws-list-heading" class="ws-section-title" data-i18n="ws_workspaces_title">Team Workspaces &amp; Retention</h2>
+            <p class="ws-section-sub" data-i18n="ws_workspaces_sub">Set data residency region, retention days, and member RBAC roles (admin, editor, viewer).</p>
+          </div>
+          <button type="button" id="ws-refresh-all-btn" class="btn btn-ghost btn-sm" data-i18n="ws_refresh">Refresh</button>
+        </div>
+
+        <form id="ws-create-form" class="ws-inline-form">
+          <div class="form-group ws-grow">
+            <label class="form-label" for="ws-new-name" data-i18n="ws_name_label">Workspace name</label>
+            <input id="ws-new-name" class="form-input" type="text" maxlength="100" required placeholder="e.g. Growth Analytics">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ws-new-region" data-i18n="ws_region_label">Region</label>
+            <select id="ws-new-region" class="form-input">
+              <option value="ap-southeast-1">ap-southeast-1 (Singapore)</option>
+              <option value="us-east-1">us-east-1 (US East)</option>
+              <option value="eu-central-1">eu-central-1 (Frankfurt)</option>
+            </select>
+          </div>
+          <div class="form-group ws-num-field">
+            <label class="form-label" for="ws-new-retention" data-i18n="ws_retention_label">Retention (days)</label>
+            <input id="ws-new-retention" class="form-input" type="number" min="1" max="3650" value="30" required>
+          </div>
+          <button type="submit" id="ws-create-btn" class="btn btn-primary" data-i18n="ws_create_btn">Create workspace</button>
+        </form>
+
+        <div id="ws-list-status" class="ws-status-line" role="status"></div>
+        <div id="ws-list-container" class="ws-cards-list"></div>
+      </section>
+
+      <!-- 3. Scoped API Keys -->
+      <section id="ws-apikeys-section" class="card card-pad" aria-labelledby="ws-keys-heading">
+        <div class="ws-section-head">
+          <div>
+            <h2 id="ws-keys-heading" class="ws-section-title" data-i18n="ws_keys_title">Scoped API Keys</h2>
+            <p class="ws-section-sub" data-i18n="ws_keys_sub">Use least-privilege keys (`auto_...`) for CI or backend automation. Secrets are shown once.</p>
+          </div>
+        </div>
+
+        <!-- One-time secret reveal panel -->
+        <div id="ws-secret-banner" class="ws-secret-banner hidden" role="alert">
+          <div>
+            <strong data-i18n="ws_secret_once_title">Copy your API key now — it will not be shown again</strong>
+            <p class="text-sm text-muted" data-i18n="ws_secret_once_desc">Store this secret in an environment variable or secret manager.</p>
+          </div>
+          <div class="ws-secret-row">
+            <code id="ws-secret-value" dir="ltr"></code>
+            <button type="button" id="ws-secret-copy-btn" class="btn btn-secondary btn-sm" data-i18n="btn_copy">Copy</button>
+            <button type="button" id="ws-secret-dismiss-btn" class="btn btn-ghost btn-sm" data-i18n="ws_dismiss">Dismiss</button>
+          </div>
+        </div>
+
+        <form id="ws-key-form" class="ws-key-form">
+          <div class="ws-inline-form">
+            <div class="form-group ws-grow">
+              <label class="form-label" for="ws-key-name" data-i18n="ws_key_name_label">Key label</label>
+              <input id="ws-key-name" class="form-input" type="text" maxlength="80" required placeholder="e.g. Nightly ETL Bot">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ws-key-workspace" data-i18n="ws_key_ws_label">Workspace (optional)</label>
+              <select id="ws-key-workspace" class="form-input">
+                <option value="">All accessible workspaces</option>
+              </select>
+            </div>
+            <button type="submit" id="ws-key-create-btn" class="btn btn-primary" data-i18n="ws_key_create_btn">Generate key</button>
+          </div>
+          <fieldset class="ws-scopes-fieldset">
+            <legend class="form-label" data-i18n="ws_scopes_label">Scopes</legend>
+            <label class="ws-scope-chip"><input type="checkbox" name="ws-scope" value="read:reports" checked> <bdi dir="ltr">read:reports</bdi></label>
+            <label class="ws-scope-chip"><input type="checkbox" name="ws-scope" value="write:jobs"> <bdi dir="ltr">write:jobs</bdi></label>
+            <label class="ws-scope-chip"><input type="checkbox" name="ws-scope" value="admin:workspaces"> <bdi dir="ltr">admin:workspaces</bdi></label>
+          </fieldset>
+        </form>
+
+        <div id="ws-keys-status" class="ws-status-line" role="status"></div>
+        <div class="stats-table-wrap">
+          <table class="stats-table">
+            <thead>
+              <tr>
+                <th>Label</th>
+                <th>Prefix</th>
+                <th>Scopes</th>
+                <th>Created</th>
+                <th>Status</th>
+                <th style="text-align:end;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="ws-keys-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 4. Revoke Shared Report Link -->
+      <section id="ws-revoke-report-section" class="card card-pad" aria-labelledby="ws-revoke-heading">
+        <h2 id="ws-revoke-heading" class="ws-section-title" data-i18n="ws_revoke_title">Revoke Shared Report Link</h2>
+        <p class="ws-section-sub mb-md" data-i18n="ws_revoke_sub">Immediately invalidate a public share token and purge its transient report payload.</p>
+        <form id="ws-revoke-report-form" class="ws-inline-form">
+          <div class="form-group ws-grow">
+            <label class="form-label" for="ws-revoke-job-id" data-i18n="ws_job_id_label">Job ID</label>
+            <input id="ws-revoke-job-id" class="form-input font-mono" dir="ltr" type="text" required placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000">
+          </div>
+          <button type="submit" id="ws-revoke-report-btn" class="btn btn-danger" data-i18n="ws_revoke_btn">Revoke &amp; purge</button>
+        </form>
+        <div id="ws-revoke-status" class="ws-status-line" role="status"></div>
+      </section>
+
+      <!-- 5. Audit Trail Viewer -->
+      <section id="ws-audit-section" class="card card-pad" aria-labelledby="ws-audit-heading">
+        <div class="ws-section-head">
+          <div>
+            <h2 id="ws-audit-heading" class="ws-section-title" data-i18n="ws_audit_title">Audit Trail</h2>
+            <p class="ws-section-sub" data-i18n="ws_audit_sub">Chronological record of workspace, key, and report lifecycle actions.</p>
+          </div>
+          <div class="ws-section-actions">
+            <select id="ws-audit-limit" class="lang-select" aria-label="Audit log limit">
+              <option value="25">25</option>
+              <option value="50" selected>50</option>
+              <option value="100">100</option>
+            </select>
+            <button type="button" id="ws-audit-refresh-btn" class="btn btn-ghost btn-sm" data-i18n="ws_refresh">Refresh</button>
+          </div>
+        </div>
+        <div id="ws-audit-status" class="ws-status-line" role="status"></div>
+        <div class="stats-table-wrap">
+          <table class="stats-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Action</th>
+                <th>Resource</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody id="ws-audit-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 6. Danger Zone — GDPR Account Data Deletion -->
+      <section id="ws-danger-section" class="card card-pad ws-danger-card" aria-labelledby="ws-danger-heading">
+        <h2 id="ws-danger-heading" class="ws-section-title ws-danger-title" data-i18n="ws_danger_title">Danger Zone — Delete All Account Data</h2>
+        <p class="ws-section-sub mb-md" data-i18n="ws_danger_sub">
+          Permanently deletes all your workspaces, API keys, jobs, reports, and transient files. This cannot be undone.
+        </p>
+        <form id="ws-delete-account-form" class="ws-inline-form">
+          <div class="form-group ws-grow">
+            <label class="form-label" for="ws-delete-confirm-input" data-i18n="ws_delete_type_label">Type DELETE to confirm</label>
+            <input id="ws-delete-confirm-input" class="form-input font-mono" dir="ltr" type="text" autocomplete="off" spellcheck="false" placeholder="DELETE">
+          </div>
+          <button type="submit" id="ws-delete-account-btn" class="btn btn-danger" disabled data-i18n="ws_delete_btn">Delete all my data</button>
+        </form>
+        <div id="ws-delete-status" class="ws-status-line" role="status"></div>
+      </section>
+
+    </div>
+  </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/workspace.js') }}" defer></script>
+{% endblock %}

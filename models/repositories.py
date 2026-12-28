@@ -26,10 +26,60 @@ logger = structlog.get_logger()
 VALID_ROLES = {"owner", "admin", "editor", "viewer"}
 VALID_SCOPES = {"read:reports", "write:jobs", "admin:workspaces"}
 PLAN_LIMITS = {
-    "free": {"monthly_jobs": 25, "retention_days": 7, "price_usd_monthly": 0},
-    "pro": {"monthly_jobs": 250, "retention_days": 90, "price_usd_monthly": 19},
-    "team": {"monthly_jobs": 1000, "retention_days": 365, "price_usd_monthly": 79},
-    "enterprise": {"monthly_jobs": None, "retention_days": 3650, "price_usd_monthly": None},
+    "free": {
+        "label": "Local & Ephemeral",
+        "monthly_jobs": 25,
+        "retention_days": 0,
+        "ephemeral_ttl_hours": 2,
+        "price_usd_monthly": 0,
+        "price_usd_annual_monthly": 0,
+        "price_inr_range": "₹0",
+        "seats_included": 1,
+        "duckdb_wasm_sql": True,
+        "watermarked_pdf": True,
+        "locales": 7,
+        "zero_error_penalty": True,
+    },
+    "pro": {
+        "label": "Pro",
+        "monthly_jobs": 250,
+        "retention_days": 90,
+        "price_usd_monthly": 9,
+        "price_usd_annual_monthly": 7,
+        "price_inr_range": "₹499–₹699/mo",
+        "seats_included": 1,
+        "duckdb_wasm_sql": True,
+        "unbranded_exports": True,
+        "multi_file_joins": True,
+        "scheduled_refreshes": True,
+        "locales": 7,
+        "zero_error_penalty": True,
+    },
+    "team": {
+        "label": "Team (5 seats flat)",
+        "monthly_jobs": 1000,
+        "retention_days": 365,
+        "price_usd_monthly": 39,
+        "price_usd_annual_monthly": 29,
+        "price_usd_range": "$29–$49/mo",
+        "seats_included": 5,
+        "duckdb_wasm_sql": True,
+        "shared_workspace": True,
+        "rbac_audit_logs": True,
+        "connectors": True,
+        "vertex_zdr_option": True,
+        "locales": 7,
+        "zero_error_penalty": True,
+    },
+    "enterprise": {
+        "label": "Enterprise",
+        "monthly_jobs": None,
+        "retention_days": 3650,
+        "price_usd_monthly": None,
+        "price_usd_annual_monthly": None,
+        "seats_included": None,
+        "zero_error_penalty": True,
+    },
 }
 
 _MEM_LOCK = threading.Lock()
@@ -527,6 +577,44 @@ class UsageRepository:
                 return dict(cur)
         return self.get_usage_summary(owner_id)
 
+    def record_ai_query_outcome(
+        self,
+        owner_id: str,
+        success: bool,
+        llm_tokens: int = 0,
+    ) -> bool:
+        """Meter AI queries with strict zero-error-penalty (failed queries debit 0)."""
+        if not success:
+            return False
+        ym = _period_ym()
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            rec_id = f"use_{uuid.uuid4().hex[:16]}"
+            try:
+                with pool.connection() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO autolysis_usage_records (id, owner_id, workspace_id, period_ym, jobs_count, llm_tokens, storage_bytes, updated_at)
+                        VALUES (%s, %s, NULL, %s, 0, %s, 0, %s)
+                        ON CONFLICT (owner_id, period_ym) DO UPDATE SET
+                            llm_tokens = autolysis_usage_records.llm_tokens + EXCLUDED.llm_tokens,
+                            updated_at = EXCLUDED.updated_at
+                        """,
+                        (rec_id, owner_id, ym, max(0, int(llm_tokens)), now),
+                    )
+            except Exception as exc:
+                logger.warning("usage_ai_record_postgres_skipped", error=str(exc)[:120])
+        else:
+            with _MEM_LOCK:
+                key = (owner_id, ym)
+                cur = _MEM_STATE["usage"].setdefault(key, {
+                    "owner_id": owner_id, "period_ym": ym, "jobs_count": 0, "llm_tokens": 0, "storage_bytes": 0,
+                })
+                cur["llm_tokens"] += max(0, int(llm_tokens))
+                cur["updated_at"] = now.isoformat()
+        return True
+
     def get_usage_summary(self, owner_id: str, plan_tier: str = "free") -> dict:
         ym = _period_ym()
         tier = plan_tier if plan_tier in PLAN_LIMITS else "free"
@@ -559,6 +647,8 @@ class UsageRepository:
             "available_tiers": PLAN_LIMITS,
             "usage": row_data,
             "quota_remaining": (max(0, quota - row_data["jobs_count"]) if quota is not None else None),
+            "zero_error_penalty": True,
+            "billing_enabled": os.getenv("BILLING_ENABLED", "false").strip().lower() == "true",
         }
 
 
