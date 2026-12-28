@@ -132,3 +132,84 @@ def test_numeric_cols(sample_df_simple):
     assert 'salary' in cols
     assert 'category' not in cols
     assert 'name' not in cols
+
+
+def test_isolation_forest_caps_n_jobs_to_one(sample_df_simple):
+    """Render 512 MB safety: IsolationForest must run single-threaded (n_jobs=1)."""
+    from unittest.mock import patch
+    from services import analysis
+
+    orig_iso = analysis.IsolationForest
+    captured = {}
+
+    def _spy_iso(*args, **kwargs):
+        captured.update(kwargs)
+        return orig_iso(*args, **kwargs)
+
+    with patch("services.analysis.IsolationForest", side_effect=_spy_iso):
+        res = detect_anomalies_ml(sample_df_simple)
+
+    assert captured.get("n_jobs") == 1
+    assert "anomaly_count" in res
+
+
+def test_kmeans_returns_deterministic_sklearn_parity():
+    """Memory-safe sklearn KMeans preserves (centroids, labels, inertia) contract."""
+    from services.analysis import _kmeans
+
+    X = np.array([
+        [0.0, 0.0], [0.1, 0.2], [0.2, 0.1],
+        [10.0, 10.0], [10.1, 9.9], [9.8, 10.2],
+    ])
+    c1, l1, i1 = _kmeans(X, k=2)
+    c2, l2, i2 = _kmeans(X, k=2)
+    assert c1.shape == (2, 2)
+    assert len(l1) == 6
+    assert l1 == l2
+    assert i1 == pytest.approx(i2)
+    assert l1[0] == l1[1] == l1[2]
+    assert l1[3] == l1[4] == l1[5]
+    assert l1[0] != l1[3]
+
+
+def test_preview_excel_sheet_streams_and_blocks_bombs(tmp_path, monkeypatch):
+    """preview_excel_sheet streams bounded rows and rejects invalid/oversized XLSX archives."""
+    import io
+    import openpyxl
+    from services.analysis import preview_excel_sheet
+    from services import analysis
+    from app import app
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Big"
+    ws.append(["id", "val"])
+    for i in range(80):
+        ws.append([i, f"row_{i}"])
+    path = tmp_path / "big.xlsx"
+    wb.save(path)
+
+    preview = preview_excel_sheet(str(path), max_rows=50)
+    assert preview["sheets"] == ["Big"]
+    assert preview["columns"] == ["id", "val"]
+    assert len(preview["rows"]) == 50
+
+    bad = tmp_path / "bad.xlsx"
+    bad.write_bytes(b"not a zip archive")
+    with pytest.raises(ValueError, match="valid XLSX"):
+        preview_excel_sheet(str(bad))
+
+    monkeypatch.setattr(analysis, "MAX_XLSX_UNCOMPRESSED_BYTES", 10)
+    with pytest.raises(ValueError, match="memory limit"):
+        preview_excel_sheet(str(path))
+
+    # Endpoint enforces MAX_XLSX_PREVIEW_MB cleanly with 413
+    monkeypatch.setenv("REQUIRE_AUTH", "false")
+    monkeypatch.setenv("MAX_XLSX_PREVIEW_MB", "1")
+    oversized = b"PK\x03\x04" + b"\x00" * (1024 * 1024 + 50)
+    res = app.test_client().post(
+        "/preview/xlsx",
+        data={"file": (io.BytesIO(oversized), "huge.xlsx")},
+        content_type="multipart/form-data",
+    )
+    assert res.status_code == 413

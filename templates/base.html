@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{% block title %}Autolysis — AI-Powered Data Analysis{% endblock %}</title>
-  <meta name="description" content="{% block description %}Autolysis: Upload a CSV file and get instant AI insights, interactive Plotly charts, ML anomaly detection, and shareable reports — no code required.{% endblock %}">
-  <meta name="keywords" content="data analysis, AI analysis, automated EDA, CSV analysis, machine learning, data visualization, Plotly charts, anomaly detection">
+  <title>{% block title %}Autolysis — Precision Automated Data Analysis{% endblock %}</title>
+  <meta name="description" content="{% block description %}Autolysis: Upload CSV, TSV, JSON, Parquet, or XLSX datasets for instant aggregate-only AI insights, interactive Plotly charts, ML anomaly detection, and shareable reports.{% endblock %}">
+  <meta name="keywords" content="data analysis, AI analysis, automated EDA, CSV analysis, Parquet, XLSX, machine learning, data visualization, Plotly charts, anomaly detection">
   <meta name="author" content="Devkumar Patel">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="{{ site_url }}{% block canonical_path %}/{% endblock %}">
@@ -13,8 +13,8 @@
   <!-- Open Graph / Facebook -->
   <meta property="og:type" content="website">
   <meta property="og:url" content="{{ site_url }}{% block og_path %}/{% endblock %}">
-  <meta property="og:title" content="{% block og_title %}Autolysis — AI-Powered Data Analysis{% endblock %}">
-  <meta property="og:description" content="{% block og_description %}Upload any dataset and get instant AI insights, interactive charts, and professional reports in seconds.{% endblock %}">
+  <meta property="og:title" content="{% block og_title %}Autolysis — Precision Automated Data Analysis{% endblock %}">
+  <meta property="og:description" content="{% block og_description %}Upload CSV, TSV, JSON, Parquet, or XLSX datasets and get instant statistics, interactive charts, and inspectable aggregate-only AI insights.{% endblock %}">
   <meta property="og:image" content="{{ site_url }}/static/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -25,16 +25,16 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@devkumarp">
   <meta name="twitter:creator" content="@devkumarp">
-  <meta name="twitter:title" content="{% block tw_title %}Autolysis — AI-Powered Data Analysis{% endblock %}">
-  <meta name="twitter:description" content="Upload any dataset and get instant AI insights, interactive charts, and professional reports.">
+  <meta name="twitter:title" content="{% block tw_title %}Autolysis — Precision Automated Data Analysis{% endblock %}">
+  <meta name="twitter:description" content="Upload CSV, TSV, JSON, Parquet, or XLSX datasets for instant statistics, interactive charts, and aggregate-only AI reports.">
   <meta name="twitter:image" content="{{ site_url }}/static/og-image.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
   <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='favicon.svg') }}">
-  <meta name="theme-color" content="#0a1520">
+  <meta name="theme-color" content="#081119">
   <meta name="color-scheme" content="dark">
-  <meta name="msapplication-TileColor" content="#0a1520">
+  <meta name="msapplication-TileColor" content="#081119">
 
   <script>
     window.AUTOLYSIS_CONFIG = {
@@ -43,15 +43,18 @@
       allowGuestDemo: {{ allow_guest_demo|default(true)|tojson }},
       agentModeEnabled: {{ agent_mode_enabled|default(false)|tojson }},
       reportSharingEnabled: {{ report_sharing_enabled|default(false)|tojson }},
-      requireVerifiedEmail: {{ (config_require_verified_email|default(true))|tojson }}
+      requireVerifiedEmail: {{ (config_require_verified_email|default(true))|tojson }},
+      geminiModel: {{ (gemini_primary_model|default('gemini-3.5-flash-lite'))|tojson }},
+      llmBackend: {{ (llm_backend|default('aistudio'))|tojson }}
     };
   </script>
 
-  <!-- Fonts & Auth Preconnects -->
+  <!-- Fonts & Auth Preconnects (all within existing CSP) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
 
   <!-- Styles -->
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -60,7 +63,7 @@
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.2/marked.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/4.2.1/jspdf.umd.min.js" integrity="sha512-plOdviVmws4Y3JAvbnpfKb2hVxKM1lCwsi3vmElYRj+tiDLffZ4FVUj5a8vyKJ9pIgl8JCAHEJ4D1iUKBecswg==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js" defer></script>
 
   <!-- JSON-LD Structured Data -->
@@ -70,7 +73,7 @@
     "@type": "WebApplication",
     "name": "Autolysis",
     "url": "https://iitm-tds-project-vercel.vercel.app",
-    "description": "AI-powered automated data analysis platform. Upload a CSV file and get instant insights, charts, and reports.",
+    "description": "AI-powered automated data analysis platform. Upload CSV, TSV, JSON, Parquet, or XLSX datasets for instant insights, charts, and reports.",
     "applicationCategory": "DataApplication",
     "operatingSystem": "Any",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -86,16 +89,17 @@
 </head>
 <body>
 
+<a href="#main-content" class="skip-link">Skip to main content</a>
+
 <!-- Toast Container -->
-<div id="toast-container" aria-live="polite"></div>
+<div id="toast-container" aria-live="polite" aria-atomic="false"></div>
 
 <!-- Navigation -->
 <nav class="nav" role="navigation" aria-label="Main navigation">
   <div class="nav-inner">
     <a href="/" class="nav-logo" aria-label="Autolysis home">
       <div class="nav-logo-icon" aria-hidden="true">
-        <!-- stroke="#0a1520" so the waveform is visible on the sky/mint gradient background -->
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0a1520" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#081119" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
         </svg>
       </div>
@@ -103,9 +107,10 @@
     </a>
 
     <div class="nav-links">
-      <a href="/" class="nav-link {% if request.path == '/' %}active{% endif %}" data-i18n="nav_home">Home</a>
-      <a href="/about" class="nav-link {% if request.path == '/about' %}active{% endif %}" data-i18n="nav_about">About</a>
+      <a href="/" class="nav-link {% if request.path == '/' %}active{% endif %}" {% if request.path == '/' %}aria-current="page"{% endif %} data-i18n="nav_home">Home</a>
+      <a href="/about" class="nav-link {% if request.path == '/about' %}active{% endif %}" {% if request.path == '/about' %}aria-current="page"{% endif %} data-i18n="nav_about">About</a>
       {% block nav_extra %}{% endblock %}
+      <span class="nav-divider" aria-hidden="true"></span>
       <select id="lang-select" class="lang-select" aria-label="Language">
         <option value="en">EN</option>
         <option value="es">ES</option>
@@ -116,7 +121,7 @@
         <option value="ar">AR</option>
       </select>
       <div id="auth-controls" class="auth-controls">
-        <button id="auth-open-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="nav_signin">Sign in</button>
+        <button id="auth-open-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="nav_signin">Sign in</button>
         <div id="auth-signed-in" class="auth-signed-in hidden">
           <button
             id="auth-user-btn"
@@ -147,7 +152,7 @@
           </div>
         </div>
       </div>
-      <button id="new-session-btn" onclick="startNewSession()" class="btn btn-ghost btn-sm" style="display:none" aria-label="Start new analysis session">
+      <button id="new-session-btn" type="button" onclick="startNewSession()" class="btn btn-ghost btn-sm" style="display:none" aria-label="Start new analysis session">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.41"/></svg>
         <span data-i18n="nav_new_session">New Session</span>
       </button>
@@ -155,27 +160,48 @@
   </div>
 </nav>
 
+<!-- Auth Modal -->
 <div id="auth-modal-overlay" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
   <div class="modal auth-modal">
     <div class="modal-header">
       <h2 class="modal-title" id="auth-modal-title">Sign in to Autolysis</h2>
-      <button id="auth-close-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Close sign in dialog">×</button>
+      <button id="auth-close-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Close sign in dialog">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
     <div class="modal-body">
       <p id="auth-form-message" class="text-muted text-sm mb-md" role="status"></p>
+      <button id="auth-google-btn" class="btn btn-secondary w-full auth-google-btn" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+          <path fill="#FBBC05" d="M5.27 14.29A7.12 7.12 0 0 1 4.9 12c0-.8.14-1.57.37-2.29V6.62H1.29A11.99 11.99 0 0 0 0 12c0 1.92.46 3.74 1.29 5.38l3.98-3.09z"/>
+          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+        </svg>
+        <span data-i18n="auth_google_btn">Continue with Google</span>
+      </button>
+      <div class="auth-divider" role="separator">
+        <span data-i18n="auth_or_email">or continue with email</span>
+      </div>
       <form id="auth-form" class="auth-form">
-        <label class="form-label" for="auth-email">Email</label>
-        <input id="auth-email" class="form-input" type="email" autocomplete="email" required>
-        <label class="form-label" for="auth-password">Password</label>
-        <div class="pw-field">
-          <input id="auth-password" class="form-input" type="password" minlength="8" autocomplete="current-password" required>
-          <button id="auth-pw-toggle" class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false">Show</button>
+        <div class="form-group">
+          <label class="form-label" for="auth-email">Email</label>
+          <input id="auth-email" class="form-input" type="email" autocomplete="email" placeholder="you@example.com" required>
         </div>
-        <button id="auth-submit-btn" class="btn btn-primary w-full" type="submit">Sign in</button>
+        <div class="form-group">
+          <label class="form-label" for="auth-password">Password</label>
+          <div class="pw-field">
+            <input id="auth-password" class="form-input" type="password" minlength="8" autocomplete="current-password" placeholder="At least 8 characters" required>
+            <button id="auth-pw-toggle" class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false">Show</button>
+          </div>
+        </div>
+        <button id="auth-submit-btn" class="btn btn-primary w-full mt-sm" type="submit">Sign in</button>
       </form>
-      <button id="auth-mode-btn" class="btn btn-ghost w-full" type="button">Create an account</button>
-      <button id="auth-resend-btn" class="btn btn-ghost w-full hidden" type="button">Resend verification email</button>
-      <button id="auth-reset-btn" class="btn btn-ghost w-full" type="button">Forgot password?</button>
+      <div class="auth-secondary-actions">
+        <button id="auth-mode-btn" class="btn btn-ghost w-full" type="button">Create an account</button>
+        <button id="auth-resend-btn" class="btn btn-ghost w-full hidden" type="button">Resend verification email</button>
+        <button id="auth-reset-btn" class="btn btn-ghost w-full" type="button">Forgot password?</button>
+      </div>
     </div>
   </div>
 </div>
@@ -185,10 +211,16 @@
 
 <!-- Footer -->
 <footer class="footer">
-  <p>© 2025 Autolysis — Built by <a href="https://devkumarpatel.vercel.app/" target="_blank" rel="noopener noreferrer">Devkumar Patel</a> &nbsp;·&nbsp; <a href="/privacy" data-i18n="footer_privacy">Privacy & Terms</a></p>
+  <div class="footer-inner">
+    <p>© 2026 Autolysis — Built by <a href="https://devkumarpatel.vercel.app/" target="_blank" rel="noopener noreferrer">Devkumar Patel</a></p>
+    <div class="footer-links">
+      <a href="/about" data-i18n="nav_about">About</a>
+      <a href="/privacy" data-i18n="footer_privacy">Privacy &amp; Terms</a>
+    </div>
+  </div>
 </footer>
 
-<!-- Scripts (order matters: i18n → charts → chat → app) -->
+<!-- Scripts (order matters: sanitize → i18n → auth → charts → chat → export → app) -->
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="{{ url_for('static', filename='js/sanitize.js') }}"></script>
@@ -196,6 +228,7 @@
 <script src="{{ url_for('static', filename='js/auth.js') }}"></script>
 <script src="{{ url_for('static', filename='js/charts.js') }}"></script>
 <script src="{{ url_for('static', filename='js/chat.js') }}"></script>
+<script src="{{ url_for('static', filename='js/export.js') }}"></script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 
 {% block scripts %}{% endblock %}

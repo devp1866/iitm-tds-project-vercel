@@ -40,6 +40,7 @@ jobs:
         node --check static/js/charts.js
         node --check static/js/auth.js
         node --check static/js/sanitize.js
+        node --check static/js/export.js
 
     - name: Basic static security & secret check
       run: |

@@ -17,6 +17,7 @@ Pipeline:
 
 import os
 import io
+import gc
 import json
 import uuid
 import time
@@ -36,7 +37,7 @@ from services.analysis import (
     _numeric_cols,
 )
 from services.visualizations import generate_smart_charts
-from services.llm import generate_story
+from services.llm import generate_story, get_llm_config
 from services.cleaning import auto_clean
 from services.metrics import record_job_event
 from services.storage import storage_repo
@@ -44,6 +45,37 @@ from models.db import create_job, update_job_status, save_report
 from models.repositories import usage_repo, audit_repo
 
 logger = structlog.get_logger()
+
+
+class JobCapacityError(RuntimeError):
+    """Raised when the in-process concurrency cap is reached on low-RAM hosts."""
+
+
+_job_slot_lock = threading.Lock()
+_active_jobs = 0
+
+
+def _max_concurrent_jobs() -> int:
+    try:
+        return max(1, int(os.getenv("MAX_CONCURRENT_JOBS", "1")))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _try_acquire_job_slot() -> bool:
+    global _active_jobs
+    limit = _max_concurrent_jobs()
+    with _job_slot_lock:
+        if _active_jobs >= limit:
+            return False
+        _active_jobs += 1
+        return True
+
+
+def _release_job_slot() -> None:
+    global _active_jobs
+    with _job_slot_lock:
+        _active_jobs = max(0, _active_jobs - 1)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -90,19 +122,15 @@ def submit_job(
     enable_cleaning: bool = False,
     owner_id: str = "local-dev",
     sheet_name: str | None = None,
+    cleaning_recipe: dict | None = None,
 ) -> str:
     """
     Submit a new analysis job. Returns job_id immediately.
-    Processing uses a Redis-backed worker when configured. Local development
-    falls back to a daemon thread.
+    Defaults to single-process thread mode (safe for 512 MB RAM) with a strict
+    concurrency cap (MAX_CONCURRENT_JOBS). Uses Redis worker when explicitly
+    configured via JOB_QUEUE_MODE=auto|redis and a live worker heartbeat exists.
     """
     job_id = str(uuid.uuid4())
-    record_job_event("submitted")
-    if owner_id == "local-dev":
-        create_job(job_id, filename, file_ext)
-    else:
-        create_job(job_id, filename, file_ext, owner_id=owner_id)
-
     payload = {
         "job_id": job_id,
         "filename": filename,
@@ -110,9 +138,10 @@ def submit_job(
         "enable_cleaning": enable_cleaning,
         "owner_id": owner_id,
         "sheet_name": sheet_name,
+        "cleaning_recipe": cleaning_recipe,
     }
     queue = _get_redis()
-    queue_mode = os.getenv("JOB_QUEUE_MODE", "auto").lower()
+    queue_mode = os.getenv("JOB_QUEUE_MODE", "thread").lower()
     use_redis_worker = False
     if queue and queue_mode != "thread":
         if queue_mode == "redis":
@@ -123,10 +152,19 @@ def submit_job(
             except Exception:
                 use_redis_worker = False
 
+    def _create_record():
+        if owner_id == "local-dev":
+            create_job(job_id, filename, file_ext)
+        else:
+            create_job(job_id, filename, file_ext, owner_id=owner_id)
+
+    job_created = False
     if use_redis_worker:
         try:
             upload_size = os.path.getsize(file_path)
             if upload_size <= MAX_QUEUED_UPLOAD_BYTES:
+                _create_record()
+                job_created = True
                 upload_key = f"autolysis:phase1:upload:{job_id}"
                 with open(file_path, "rb") as handle:
                     encoded = base64.b64encode(handle.read()).decode("ascii")
@@ -134,6 +172,7 @@ def submit_job(
                 payload["upload_key"] = upload_key
                 queue.rpush(QUEUE_KEY, json.dumps(payload))
                 os.remove(file_path)
+                record_job_event("submitted")
                 logger.info("job_queued", job_id=job_id, filename=filename, cleaning=enable_cleaning)
                 return job_id
             logger.info("queue_upload_too_large_thread_fallback", job_id=job_id, bytes=upload_size)
@@ -142,12 +181,30 @@ def submit_job(
     elif queue and queue_mode == "auto":
         logger.info("no_live_worker_thread_fallback", job_id=job_id)
 
-    thread = threading.Thread(
-        target=_run_analysis_job,
-        args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id, sheet_name),
-        daemon=True,
-    )
-    thread.start()
+    if not _try_acquire_job_slot():
+        if job_created:
+            update_job_status(
+                job_id,
+                "error",
+                error_msg="Server is busy analyzing another dataset. Please wait a moment and try again.",
+            )
+        raise JobCapacityError(
+            "Server is currently analyzing another dataset. Please wait a moment and try again."
+        )
+
+    try:
+        if not job_created:
+            _create_record()
+        record_job_event("submitted")
+        thread = threading.Thread(
+            target=_run_analysis_job,
+            args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id, sheet_name, True, cleaning_recipe),
+            daemon=True,
+        )
+        thread.start()
+    except Exception:
+        _release_job_slot()
+        raise
     logger.info("job_submitted", job_id=job_id, filename=filename, cleaning=enable_cleaning)
     return job_id
 
@@ -164,9 +221,20 @@ def _run_analysis_job(
     enable_cleaning: bool = False,
     owner_id: str = "local-dev",
     sheet_name: str | None = None,
+    slot_held: bool = False,
+    cleaning_recipe: dict | None = None,
 ):
-    """Full analysis pipeline. Runs in a background daemon thread."""
+    """Full analysis pipeline. Runs in a background daemon thread or worker."""
     started = time.perf_counter()
+    df = None
+    column_info = None
+    outliers = None
+    anomaly_data = None
+    clustering = None
+    context = None
+    charts = None
+    df_parquet_b64 = None
+    report_data = None
     try:
         # ── Stage 1: Read dataset ──────────────────────────────────────────
         _progress(job_id, 5, "Reading dataset...")
@@ -176,7 +244,11 @@ def _run_analysis_job(
         cleaning_report: dict = {}
         if enable_cleaning:
             _progress(job_id, 12, "Auto-cleaning data...")
-            df, cleaning_report = auto_clean(df)
+            df, cleaning_report = (
+                auto_clean(df, recipe=cleaning_recipe)
+                if cleaning_recipe is not None
+                else auto_clean(df)
+            )
             logger.info(
                 "cleaning_applied",
                 job_id=job_id,
@@ -267,11 +339,15 @@ def _run_analysis_job(
         update_job_status(job_id, "error", error_msg="Analysis failed. Please check the file and try again.")
 
     finally:
+        del df, column_info, outliers, anomaly_data, clustering, context, charts, df_parquet_b64, report_data
         if os.path.exists(file_path):
             try:
                 os.remove(file_path)
             except Exception:
                 pass
+        gc.collect()
+        if slot_held:
+            _release_job_slot()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -358,6 +434,7 @@ def _build_full_readme(
 
     # Methodology & Limitations
     md += "---\n\n## 🔬 Methodology & Limitations\n\n"
+    llm_cfg = get_llm_config()
     md += (
         "| Step | Method | Notes |\n"
         "|------|--------|-------|\n"
@@ -365,7 +442,7 @@ def _build_full_readme(
         "| Outlier detection | IQR method (1.5× fence) | Applied per numeric column |\n"
         "| Anomaly detection | Isolation Forest | contamination auto-tuned, max 5,000 rows sampled |\n"
         "| Clustering | KMeans with elbow method | k=2–6 auto-selected, max 5,000 rows |\n"
-        "| AI narrative | Gemini 3.8 Flash | Based on statistical summaries; raw data not sent to AI |\n\n"
+        f"| AI narrative | `{llm_cfg['primary_model']}` ({llm_cfg['backend']}) | Aggregate stats only; raw rows not sent to AI |\n\n"
         "> **Limitations:** AI findings should be verified independently. "
         "Analysis is based on statistical summaries — not all patterns may be detected. "
         "Dataset was truncated to 100,000 rows if larger. "

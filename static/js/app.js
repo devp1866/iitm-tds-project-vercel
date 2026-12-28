@@ -1,15 +1,121 @@
 /**
- * static/js/app.js
- * Main application logic: upload, job polling, result rendering, tabs.
- * Fixes: job_id propagation, freeze guards, PDF light theme, debounce.
+ * static/js/app.js — Autolysis v2
+ * Main application logic: un-gated local guest schema preview (P1.M4.T1),
+ * AI payload transparency modal (P1.M2.T2), job polling, result rendering,
+ * exports, tabs, keyboard focus traps, and resilient error recovery.
  */
+
+// ─── Constants & Helpers ──────────────────────────────────────────────────────
+const ALLOWED_EXTS = ['csv', 'tsv', 'json', 'parquet', 'xlsx'];
+const MAX_SIZE_MB = 50;
+const XLSX_PREVIEW_MAX_MB = 10;
+const PAYLOAD_TIMEOUT_MS = 20000;
+
+function _t(key, fallback) {
+  if (window.I18N?.t) {
+    const val = I18N.t(key);
+    if (val && val !== key) return val;
+  }
+  return fallback;
+}
+
+function _esc(val) {
+  return window.escapeHtml
+    ? window.escapeHtml(val)
+    : String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function _authFetch(input, options = {}) {
+  return window.AuthModule?.authenticatedFetch
+    ? AuthModule.authenticatedFetch(input, options)
+    : fetch(input, options);
+}
+
+function _formatHttpError(res, body, fallback = 'Request failed') {
+  const status = res?.status || 0;
+  const serverMsg = body?.error || '';
+  const retryAfter = res?.headers?.get?.('Retry-After');
+  if (status === 413) {
+    return serverMsg || `File is too large. Try splitting or sampling your dataset under ${MAX_SIZE_MB} MB (${XLSX_PREVIEW_MAX_MB} MB max for XLSX preview).`;
+  }
+  if (status === 429) {
+    const wait = retryAfter ? ` Please wait ~${retryAfter}s and try again.` : ' Please wait a moment and retry.';
+    return `${serverMsg || 'Too many requests right now.'}${wait}`;
+  }
+  if (status === 401) {
+    return serverMsg || 'Session expired or sign-in required. Please sign in and try again.';
+  }
+  if (status === 403) {
+    return serverMsg || 'Access denied for this dataset or action.';
+  }
+  if (status === 404) {
+    return serverMsg || 'This job may have expired (2-hour TTL) or does not exist.';
+  }
+  if (status === 202) {
+    return serverMsg || 'Analysis is still running. Please try again in a few seconds.';
+  }
+  if (status === 503) {
+    return serverMsg || 'Server is temporarily busy. Please wait a moment and retry.';
+  }
+  return serverMsg || `${fallback} (HTTP ${status})`;
+}
+
+async function _copyString(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+function _getFocusableElements(container) {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  ).filter(el => el.offsetParent !== null);
+}
+
+function _trapFocusInOverlay(e, overlay) {
+  if (e.key !== 'Tab' || !overlay || overlay.classList.contains('hidden')) return;
+  const focusables = _getFocusableElements(overlay);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
 
 // ─── Toast System ─────────────────────────────────────────────────────────────
 const TOAST_ICONS = {
-  success: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
-  error:   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
-  info:    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
-  warning: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+  success: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+  error:   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+  info:    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+  warning: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
 };
 
 function toast(type, title, message = '', duration = 4500) {
@@ -39,20 +145,60 @@ let currentShareToken = null;
 let pollInterval = null;
 let currentResults = null;
 let _isDemoSelection = false;
+let _isGuestCustomPreview = false;
+let _selectedFile = null;
+let _selectedSheet = null;
+let _lastAuthUid = null;
+let _schemaTriggerEl = null;
+
+// Payload Inspector Modal state
+let _payloadTriggerEl = null;
+let _payloadRawJson = '';
+let _payloadAbort = null;
+let _payloadLastRawRows = 0;
+
+// Phase 2 cleaning checklist & preview cache
+let _previewOriginalRows = [];
+let _previewOriginalFields = [];
+let _previewSourceFilename = '';
+let _cleaningRecipe = null;
+let _cleaningChecklistExpanded = true;
+let _cleaningRecipeError = '';
+let _lastSubmittedPreview = null;
+let _previewInitialCleanEnabled = false;
+let _previewLabelNote = '';
+
+function _getDefaultRecipe() {
+  return window.ExportModule?.DEFAULT_RECIPE
+    ? { ...ExportModule.DEFAULT_RECIPE }
+    : {
+        drop_high_null_cols: true,
+        null_threshold: 0.85,
+        trim_whitespace: true,
+        cast_numeric_strings: true,
+        parse_dates: true,
+        impute_numeric_median: true,
+        dedupe_rows: true,
+      };
+}
+
+function _ruleLabel(ruleKey) {
+  const map = {
+    drop_high_null_cols: ['clean_rule_drop_nulls', 'Drop high-null columns'],
+    trim_whitespace: ['clean_rule_trim', 'Trim whitespace'],
+    cast_numeric_strings: ['clean_rule_cast_num', 'Cast numeric text'],
+    parse_dates: ['clean_rule_parse_dates', 'Parse ISO dates'],
+    impute_numeric_median: ['clean_rule_impute_median', 'Impute numeric median'],
+    dedupe_rows: ['clean_rule_dedupe', 'Remove duplicate rows'],
+  };
+  const entry = map[ruleKey];
+  return entry ? _t(entry[0], entry[1]) : ruleKey;
+}
 
 function _requiresSignInForUpload() {
   const authConfig = window.AUTOLYSIS_CONFIG || {};
   return Boolean(authConfig.requireAuth && !(window.AuthModule && AuthModule.getUser()));
 }
-
-function _promptSignInForCustomUpload() {
-  toast('info', 'Sign in required', 'Guests can analyze the Demo CSV below — sign in to upload your own files.');
-  if (window.AuthModule?.open) {
-    AuthModule.open('Sign in to upload your own datasets — or close to try the Demo CSV.');
-  }
-}
-
-let _lastAuthUid = null;
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 window.addEventListener('DOMContentLoaded', async () => {
@@ -67,6 +213,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       const parsed = saved ? JSON.parse(saved) : null;
       if (parsed && parsed.job_id === urlJobId) {
         currentJobId = parsed.job_id;
+        window.currentJobId = currentJobId;
         currentShareToken = parsed.share_token || null;
         _applyResults(parsed);
       } else {
@@ -79,14 +226,18 @@ window.addEventListener('DOMContentLoaded', async () => {
     try {
       const data = JSON.parse(saved);
       currentJobId = data.job_id || null;
+      window.currentJobId = currentJobId;
       currentShareToken = data.share_token || null;
       _applyResults(data);
     } catch {
       sessionStorage.removeItem('autolysis_result');
     }
   }
+
   initUploadZone();
   initTabs();
+  initModalHandlers();
+  initExportMenu();
 });
 
 window.addEventListener('autolysis:auth-changed', event => {
@@ -94,6 +245,14 @@ window.addEventListener('autolysis:auth-changed', event => {
   if (_lastAuthUid === nextUid) return;
   const hadPreviousUser = _lastAuthUid !== null;
   _lastAuthUid = nextUid;
+
+  // Close stale modals whose button/auth state changed
+  closePayloadModal(false);
+  const schemaOverlay = document.getElementById('schema-preview-overlay');
+  if (schemaOverlay && !schemaOverlay.classList.contains('hidden')) {
+    dismissSchemaPreview();
+  }
+
   if (hadPreviousUser || currentResults) {
     try { sessionStorage.removeItem('autolysis_result'); } catch {}
     clearInterval(pollInterval);
@@ -101,6 +260,7 @@ window.addEventListener('autolysis:auth-changed', event => {
     window.currentJobId = null;
     currentShareToken = null;
     currentResults = null;
+    _lastSubmittedPreview = null;
     if (window.ChatModule?.reset) window.ChatModule.reset();
     document.getElementById('chat-fab')?.classList.add('hidden');
     const newSessBtn = document.getElementById('new-session-btn');
@@ -113,52 +273,231 @@ window.addEventListener('autolysis:auth-changed', event => {
   }
 });
 
-// ─── Upload Zone ──────────────────────────────────────────────────────────────
-let _selectedFile = null;
+window.addEventListener('autolysis:lang-changed', () => {
+  _syncSchemaConfirmButton();
+  _syncPayloadZeroBadge(_payloadLastRawRows);
+  const panel = document.getElementById('cleaning-checklist-panel');
+  if (panel && !panel.classList.contains('hidden')) _renderCleaningChecklist();
+  if (currentResults?.cleaning_report) _renderCleaningSummaryBanner(currentResults.cleaning_report);
+});
 
+function initModalHandlers() {
+  const payloadOverlay = document.getElementById('payload-modal-overlay');
+  payloadOverlay?.addEventListener('click', e => {
+    if (e.target === payloadOverlay) closePayloadModal();
+  });
+
+  const schemaOverlay = document.getElementById('schema-preview-overlay');
+  schemaOverlay?.addEventListener('click', e => {
+    if (e.target === schemaOverlay) dismissSchemaPreview();
+  });
+
+  document.addEventListener('keydown', e => {
+    const pOverlay = document.getElementById('payload-modal-overlay');
+    if (pOverlay && !pOverlay.classList.contains('hidden')) {
+      if (e.key === 'Escape') {
+        closePayloadModal();
+        return;
+      }
+      _trapFocusInOverlay(e, pOverlay);
+      return;
+    }
+
+    const sOverlay = document.getElementById('schema-preview-overlay');
+    if (sOverlay && !sOverlay.classList.contains('hidden')) {
+      if (e.key === 'Escape') {
+        dismissSchemaPreview();
+        return;
+      }
+      _trapFocusInOverlay(e, sOverlay);
+    }
+  });
+}
+
+// ─── Payload Inspector Modal (P1.M2.T2) ───────────────────────────────────────
+function _syncPayloadZeroBadge(rawCount) {
+  const badge = document.getElementById('payload-zero-badge');
+  const textEl = document.getElementById('payload-zero-text');
+  if (!badge || !textEl) return;
+  const count = Number(rawCount) || 0;
+  if (count === 0) {
+    badge.className = 'badge badge-zero-rows';
+    textEl.textContent = _t('payload_zero_rows', '0 raw rows included');
+  } else {
+    badge.className = 'badge badge-warn-rows';
+    textEl.textContent = `${count} raw rows included`;
+  }
+}
+
+function _setPayloadStatus(message, isError = false, showRetry = false) {
+  const statusEl = document.getElementById('payload-status-area');
+  const wrapEl = document.getElementById('payload-json-wrap');
+  if (!statusEl || !wrapEl) return;
+  wrapEl.classList.add('hidden');
+  statusEl.classList.remove('hidden');
+  statusEl.classList.toggle('error', isError);
+  statusEl.innerHTML = '';
+
+  if (!isError && message.includes('…')) {
+    const spinner = document.createElement('div');
+    spinner.className = 'payload-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    statusEl.appendChild(spinner);
+  }
+  const p = document.createElement('p');
+  p.style.margin = '0';
+  p.textContent = message;
+  statusEl.appendChild(p);
+
+  if (showRetry) {
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'btn btn-secondary btn-sm';
+    retryBtn.textContent = 'Retry';
+    retryBtn.addEventListener('click', () => _fetchPayload());
+    statusEl.appendChild(retryBtn);
+  }
+}
+
+async function _fetchPayload() {
+  const codeEl = document.getElementById('payload-json-code');
+  const wrapEl = document.getElementById('payload-json-wrap');
+  const statusEl = document.getElementById('payload-status-area');
+  const metaPill = document.getElementById('payload-meta-pill');
+  const statsEl = document.getElementById('payload-stats-text');
+  const copyBtn = document.getElementById('payload-copy-btn');
+
+  _payloadRawJson = '';
+  if (copyBtn) copyBtn.disabled = true;
+
+  if (!currentJobId) {
+    _setPayloadStatus(_t('payload_no_job', 'Run an analysis first to inspect the aggregate payload sent to Gemini.'), false, false);
+    return;
+  }
+
+  if (_payloadAbort) _payloadAbort.abort();
+  const controller = new AbortController();
+  _payloadAbort = controller;
+  const timeoutId = setTimeout(() => controller.abort(), PAYLOAD_TIMEOUT_MS);
+
+  _setPayloadStatus(_t('payload_loading', 'Loading sanitized AI payload…'), false, false);
+
+  try {
+    const res = await _authFetch(`/api/payload/${encodeURIComponent(currentJobId)}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      throw new Error(_formatHttpError(res, data, _t('payload_error', 'Could not load AI payload.')));
+    }
+
+    const cfg = window.AUTOLYSIS_CONFIG || {};
+    const llmModel = data.llm_model || cfg.geminiModel || 'gemini-3.5-flash-lite';
+    const llmBackend = data.llm_backend || cfg.llmBackend || 'aistudio';
+    _payloadLastRawRows = typeof data.raw_rows_included === 'number' ? data.raw_rows_included : 0;
+
+    if (metaPill) metaPill.textContent = `${llmModel} · ${llmBackend}`;
+    _syncPayloadZeroBadge(_payloadLastRawRows);
+
+    const payloadObj = data.payload !== undefined ? data.payload : data;
+    const pretty = JSON.stringify(payloadObj, null, 2);
+    _payloadRawJson = pretty;
+
+    // Strictly textContent — never innerHTML for JSON payloads
+    if (codeEl) codeEl.textContent = pretty;
+    if (statsEl) {
+      const keyCount = payloadObj && typeof payloadObj === 'object' && !Array.isArray(payloadObj)
+        ? Object.keys(payloadObj).length
+        : 0;
+      const kb = (new Blob([pretty]).size / 1024).toFixed(1);
+      statsEl.textContent = `${keyCount} top-level keys · ${kb} KB JSON`;
+    }
+    if (statusEl) statusEl.classList.add('hidden');
+    if (wrapEl) wrapEl.classList.remove('hidden');
+    if (copyBtn) copyBtn.disabled = false;
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      _setPayloadStatus('Request timed out while loading the AI payload. Please retry.', true, true);
+    } else {
+      _setPayloadStatus(err.message || _t('payload_error', 'Could not load AI payload.'), true, true);
+    }
+  } finally {
+    clearTimeout(timeoutId);
+    if (_payloadAbort === controller) _payloadAbort = null;
+  }
+}
+
+function openPayloadModal(triggerEl = null) {
+  const overlay = document.getElementById('payload-modal-overlay');
+  if (!overlay) return;
+  _payloadTriggerEl = triggerEl || document.activeElement;
+  overlay.classList.remove('hidden');
+  overlay.classList.add('open');
+  overlay.setAttribute('aria-hidden', 'false');
+  setTimeout(() => document.getElementById('payload-close-btn')?.focus(), 25);
+  _fetchPayload();
+}
+
+function closePayloadModal(restoreFocus = true) {
+  if (_payloadAbort) {
+    _payloadAbort.abort();
+    _payloadAbort = null;
+  }
+  const overlay = document.getElementById('payload-modal-overlay');
+  if (!overlay) return;
+  overlay.classList.remove('open');
+  overlay.classList.add('hidden');
+  overlay.setAttribute('aria-hidden', 'true');
+  if (restoreFocus && _payloadTriggerEl && typeof _payloadTriggerEl.focus === 'function') {
+    _payloadTriggerEl.focus();
+  }
+  _payloadTriggerEl = null;
+}
+
+async function copyPayloadJson() {
+  if (!_payloadRawJson) return;
+  const label = document.getElementById('payload-copy-label');
+  const ok = await _copyString(_payloadRawJson);
+  if (ok) {
+    toast('success', _t('payload_copied', 'Copied!'), 'Sanitized AI payload JSON copied to clipboard.');
+    if (label) {
+      label.textContent = _t('payload_copied', 'Copied!');
+      setTimeout(() => {
+        label.textContent = _t('payload_copy_btn', 'Copy JSON');
+      }, 2000);
+    }
+  } else {
+    toast('error', 'Copy failed', 'Select and copy the JSON manually.');
+  }
+}
+
+// ─── Upload Zone (P1.M4.T1: un-gated local preview for guests) ────────────────
 function initUploadZone() {
   const zone = document.getElementById('upload-zone');
   const fileInput = document.getElementById('file-input');
   const removeBtn = document.getElementById('remove-file-btn');
   if (!zone || !fileInput) return;
 
-  zone.addEventListener('click', (e) => {
-    // Don't open file dialog if the remove button was clicked
+  zone.addEventListener('click', e => {
     if (removeBtn && removeBtn.contains(e.target)) return;
-    if (_requiresSignInForUpload()) {
-      _promptSignInForCustomUpload();
-      return;
-    }
     fileInput.click();
   });
-  zone.addEventListener('keydown', (e) => {
+  zone.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === ' ') {
       if (removeBtn && removeBtn.contains(e.target)) return;
       e.preventDefault();
-      if (_requiresSignInForUpload()) {
-        _promptSignInForCustomUpload();
-        return;
-      }
       fileInput.click();
     }
   });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      const schemaOverlay = document.getElementById('schema-preview-overlay');
-      if (schemaOverlay && !schemaOverlay.classList.contains('hidden')) {
-        dismissSchemaPreview();
-      }
-    }
+  zone.addEventListener('dragover', e => {
+    e.preventDefault();
+    zone.classList.add('dragover');
   });
-  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('dragover'); });
   zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
   zone.addEventListener('drop', e => {
     e.preventDefault();
     zone.classList.remove('dragover');
-    if (_requiresSignInForUpload()) {
-      _promptSignInForCustomUpload();
-      return;
-    }
     if (e.dataTransfer.files.length) _previewFile(e.dataTransfer.files[0], false);
   });
   fileInput.addEventListener('change', () => {
@@ -166,9 +505,8 @@ function initUploadZone() {
     fileInput.value = '';
   });
 
-  // Remove file button
   if (removeBtn) {
-    removeBtn.addEventListener('click', (e) => {
+    removeBtn.addEventListener('click', e => {
       e.stopPropagation();
       _clearPreview();
     });
@@ -177,24 +515,24 @@ function initUploadZone() {
 
 function _previewFile(file, isDemo = false) {
   if (!file) return;
-  if (!isDemo && _requiresSignInForUpload()) {
-    _promptSignInForCustomUpload();
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (!ALLOWED_EXTS.includes(ext)) {
+    toast('error', 'Unsupported format', `Allowed formats: ${ALLOWED_EXTS.join(', ').toUpperCase()}.`);
     return;
   }
-  _isDemoSelection = Boolean(isDemo);
-  const ext = file.name.split('.').pop().toLowerCase();
-  if (!ALLOWED_EXTS.includes(ext)) {
-    toast('error', 'Unsupported format', `Allowed: ${ALLOWED_EXTS.join(', ')}`);
+  if (file.size === 0) {
+    toast('error', 'Empty file', 'This file contains 0 bytes. Export a non-empty dataset and try again.');
     return;
   }
   if (file.size > MAX_SIZE_MB * 1024 * 1024) {
-    toast('error', 'File too large', `Maximum size is ${MAX_SIZE_MB}MB`);
+    toast('error', 'File too large', `Maximum size is ${MAX_SIZE_MB} MB. Try splitting or sampling your dataset first.`);
     return;
   }
 
+  _isDemoSelection = Boolean(isDemo);
+  _isGuestCustomPreview = Boolean(!isDemo && _requiresSignInForUpload());
   _selectedFile = file;
 
-  // Show preview chip, fade upload prompt
   const preview = document.getElementById('file-preview');
   const title = document.getElementById('upload-title');
   const sub = document.getElementById('upload-sub');
@@ -204,97 +542,407 @@ function _previewFile(file, isDemo = false) {
 
   if (nameEl) nameEl.textContent = file.name;
   if (sizeEl) {
-    const mb = (file.size / 1024 / 1024).toFixed(2);
-    sizeEl.textContent = mb >= 1 ? `${mb} MB` : `${Math.round(file.size / 1024)} KB`;
+    const mb = file.size / 1024 / 1024;
+    sizeEl.textContent = mb >= 1 ? `${mb.toFixed(2)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
   }
   if (preview) preview.classList.remove('hidden');
-  if (title) title.style.opacity = '0.4';
-  if (sub) sub.style.opacity = '0.4';
-  if (icon) icon.style.opacity = '0.4';
+  if (title) title.style.opacity = '0.45';
+  if (sub) sub.style.opacity = '0.45';
+  if (icon) icon.style.opacity = '0.45';
 
-  // Show schema preview modal (PapaParse parses first 100 rows client-side)
   _showSchemaPreview(file);
 }
 
-// ─── Schema Preview Modal ──────────────────────────────────────────────────────
-function _renderPreviewTable(body, fields, rowsData, labelNote = '') {
-  const escapeFn = window.escapeHtml || (v => String(v ?? ''));
+// ─── Schema Preview Modal ─────────────────────────────────────────────────────
+function _syncSchemaConfirmButton() {
+  const labelEl = document.getElementById('schema-confirm-label');
+  const btn = document.getElementById('schema-confirm-btn');
+  const text = _isGuestCustomPreview
+    ? _t('preview_signin_analyze', 'Sign in to Analyze')
+    : _t('preview_start', 'Start Analysis');
+  if (labelEl) {
+    labelEl.textContent = text;
+  } else if (btn) {
+    btn.textContent = text;
+  }
+}
+
+function _buildGuestLocalBannerHtml() {
+  if (!_isGuestCustomPreview) return '';
+  const msg = _esc(_t('preview_local_only', 'Previewed locally in your browser — 0 bytes uploaded. Sign in to run full AI analysis.'));
+  return `
+    <div class="preview-guest-notice" role="status">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+      <span>${msg}</span>
+    </div>`;
+}
+
+function _buildPreviewTableMarkup(fields, rowsData, labelNote = '') {
   const totalRows = rowsData.length;
   const typeInfo = fields.map(col => {
     const vals = rowsData.map(r => r[col]).filter(v => v !== '' && v !== null && v !== undefined);
     const missing = totalRows - vals.length;
-    const missingPct = totalRows ? Math.round(missing / totalRows * 100) : 0;
-    const isNum = vals.length > 0 && vals.every(v => typeof v === 'number' || !isNaN(Number(v)));
-    const isDate = !isNum && vals.length > 0 && vals.slice(0, 5).every(v => !isNaN(Date.parse(v)));
+    const missingPct = totalRows ? Math.round((missing / totalRows) * 100) : 0;
+    const isNum = vals.length > 0 && vals.every(v => typeof v === 'number' || (String(v).trim() !== '' && !isNaN(Number(v))));
+    const isDate = !isNum && vals.length > 0 && vals.slice(0, 5).every(v => !isNaN(Date.parse(String(v))));
     const type = isNum ? 'number' : isDate ? 'date' : 'text';
     const sample = vals.length ? String(vals[0]).slice(0, 40) : '—';
     return { col, type, sample, missing, missingPct };
   });
 
-  const typeIcon = t => ({ number: '🔢', date: '📅', text: '📝' }[t] || '📝');
-  const typeColor = t => ({ number: 'var(--clr-sky)', date: 'var(--clr-mint)', text: 'var(--clr-text-muted)' }[t] || 'var(--clr-text-muted)');
+  const typeBadge = t => {
+    if (t === 'number') return 'badge-sky';
+    if (t === 'date') return 'badge-mint';
+    return 'badge-slate';
+  };
 
-  const rows = typeInfo.map(({ col, type, sample, missing, missingPct }) => {
-    const safeCol = escapeFn(col);
-    const safeSample = escapeFn(sample);
+  const rowsHtml = typeInfo.map(({ col, type, sample, missing, missingPct }) => {
+    const safeCol = _esc(col);
+    const safeSample = _esc(sample);
+    const missColor = missingPct > 30 ? 'var(--accent-peach)' : 'var(--text-muted)';
     return `
-    <tr>
-      <td style="font-family:monospace;font-size:0.82rem;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeCol}">${safeCol}</td>
-      <td style="color:${typeColor(type)};font-size:0.8rem;white-space:nowrap;">${typeIcon(type)} ${type}</td>
-      <td style="font-size:0.8rem;color:var(--clr-text-muted);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeSample}">${safeSample}</td>
-      <td style="font-size:0.8rem;text-align:center;color:${missingPct > 30 ? 'var(--clr-peach)' : 'var(--clr-text-muted)'};">${missing > 0 ? missingPct + '%' : '—'}</td>
-    </tr>`;
+      <tr>
+        <td style="font-family:var(--font-mono);font-size:0.8rem;color:var(--text-primary);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeCol}">${safeCol}</td>
+        <td><span class="badge ${typeBadge(type)}">${_esc(type)}</span></td>
+        <td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safeSample}">${safeSample}</td>
+        <td style="text-align:center;color:${missColor};">${missing > 0 ? `${missingPct}%` : '—'}</td>
+      </tr>`;
   }).join('');
 
-  body.innerHTML = `
-    <div style="padding:12px 20px 0;">
-      <p style="font-size:0.82rem;color:var(--clr-text-muted);margin:0 0 10px;">
-        Previewing first <strong>${totalRows}</strong> rows · <strong>${fields.length}</strong> columns
-        ${labelNote ? `· ${escapeFn(labelNote)}` : '(full dataset sent for analysis)'}
-      </p>
-      <div style="overflow-x:auto;">
-        <table style="width:100%;border-collapse:collapse;font-size:0.82rem;">
-          <thead>
-            <tr style="border-bottom:1px solid var(--clr-border);">
-              <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Column</th>
-              <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Type</th>
-              <th style="text-align:left;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Sample</th>
-              <th style="text-align:center;padding:8px 10px;color:var(--clr-text-muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.04em;">Missing</th>
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>
+  return `
+    ${_buildGuestLocalBannerHtml()}
+    <p style="font-size:0.82rem;color:var(--text-secondary);margin:0 0 12px;">
+      Previewing first <strong>${totalRows}</strong> rows · <strong>${fields.length}</strong> columns
+      ${labelNote ? `· ${_esc(labelNote)}` : (_isGuestCustomPreview ? '· local browser read only' : '· full dataset analyzed on start')}
+    </p>
+    <div style="overflow-x:auto;border:1px solid var(--border-subtle);border-radius:var(--radius-md);">
+      <table class="preview-table">
+        <thead>
+          <tr>
+            <th>Column</th>
+            <th>Type</th>
+            <th>Sample</th>
+            <th style="text-align:center;">Missing</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
     </div>`;
 }
 
+function _renderPreviewTable(body, fields, rowsData, labelNote = '') {
+  _previewOriginalFields = Array.isArray(fields) ? fields.slice() : [];
+  _previewOriginalRows = Array.isArray(rowsData) ? rowsData.map(r => ({ ...r })) : [];
+  _previewLabelNote = labelNote || '';
+  if (!_cleaningRecipe) _cleaningRecipe = _getDefaultRecipe();
+
+  const cleanEnabled = Boolean(document.getElementById('clean-toggle')?.checked);
+  let activeFields = _previewOriginalFields;
+  let activeRows = _previewOriginalRows;
+  let diff = null;
+  if (window.ExportModule?.applyCleaningPreview && _previewOriginalRows.length) {
+    diff = ExportModule.applyCleaningPreview(_previewOriginalRows, _previewOriginalFields, _cleaningRecipe);
+    if (cleanEnabled) {
+      activeFields = diff.cleanedFields;
+      activeRows = diff.cleanedRows;
+    }
+  }
+
+  let mount = body.querySelector?.('#schema-preview-table-wrap');
+  if (!mount) {
+    body.innerHTML = '<div id="schema-preview-table-wrap"></div>';
+    mount = body.querySelector('#schema-preview-table-wrap');
+  }
+  mount.innerHTML = _buildPreviewTableMarkup(
+    activeFields,
+    activeRows,
+    cleanEnabled && diff ? `${_previewLabelNote ? _previewLabelNote + ' · ' : ''}cleaned preview` : _previewLabelNote
+  );
+  _renderCleaningChecklist(diff);
+}
+
+function _refreshPreviewAndDiff(rebuildChecklist = false) {
+  const body = document.getElementById('schema-preview-body');
+  if (!body || !_previewOriginalRows.length || !window.ExportModule?.applyCleaningPreview) return;
+  const cleanEnabled = Boolean(document.getElementById('clean-toggle')?.checked);
+  const diff = ExportModule.applyCleaningPreview(_previewOriginalRows, _previewOriginalFields, _cleaningRecipe || _getDefaultRecipe());
+  const mount = body.querySelector('#schema-preview-table-wrap') || body;
+  mount.innerHTML = _buildPreviewTableMarkup(
+    cleanEnabled ? diff.cleanedFields : _previewOriginalFields,
+    cleanEnabled ? diff.cleanedRows : _previewOriginalRows,
+    cleanEnabled ? `${_previewLabelNote ? _previewLabelNote + ' · ' : ''}cleaned preview` : _previewLabelNote
+  );
+  if (rebuildChecklist) _renderCleaningChecklist(diff);
+  else _updateCleaningDiffOnly(diff);
+}
+
+function _updateCleaningDiffOnly(diff) {
+  const panel = document.getElementById('cleaning-checklist-panel');
+  if (!panel || !diff) return;
+  const cleanEnabled = Boolean(document.getElementById('clean-toggle')?.checked);
+  const enableBox = panel.querySelector('#checklist-enable-toggle');
+  if (enableBox) enableBox.checked = cleanEnabled;
+
+  const setPill = (id, label, before, after) => {
+    const el = panel.querySelector(`#${id}`);
+    if (!el) return;
+    const changed = cleanEnabled && before !== after;
+    el.className = `diff-pill${changed ? ' diff-pill-changed' : ''}`;
+    el.textContent = cleanEnabled ? `${label}: ${before} → ${after}` : `${label}: ${before}`;
+  };
+  setPill('diff-pill-rows', _t('clean_diff_rows', 'Rows'), diff.rowsBefore, diff.rowsAfter);
+  setPill('diff-pill-cols', _t('clean_diff_cols', 'Cols'), diff.colsBefore, diff.colsAfter);
+  setPill('diff-pill-nulls', _t('clean_diff_nulls', 'Nulls'), diff.nullsBefore, diff.nullsAfter);
+
+  (diff.perRule || []).forEach(r => {
+    const statEl = panel.querySelector(`[data-rule-stat="${r.rule}"]`);
+    if (statEl) statEl.textContent = r.summary;
+  });
+  const thrVal = panel.querySelector('#cleaning-threshold-val');
+  if (thrVal) thrVal.textContent = `${Math.round((_cleaningRecipe?.null_threshold ?? 0.85) * 100)}%`;
+}
+
+function _renderCleaningChecklist(precomputedDiff = null) {
+  const panel = document.getElementById('cleaning-checklist-panel');
+  if (!panel) return;
+  if (!_previewOriginalRows.length || !window.ExportModule?.applyCleaningPreview) {
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
+  if (!_cleaningRecipe) _cleaningRecipe = _getDefaultRecipe();
+  const diff = precomputedDiff || ExportModule.applyCleaningPreview(_previewOriginalRows, _previewOriginalFields, _cleaningRecipe);
+  const cleanEnabled = Boolean(document.getElementById('clean-toggle')?.checked);
+  const thrPct = Math.round((_cleaningRecipe.null_threshold ?? 0.85) * 100);
+
+  const rules = [
+    'drop_high_null_cols',
+    'trim_whitespace',
+    'cast_numeric_strings',
+    'parse_dates',
+    'impute_numeric_median',
+    'dedupe_rows',
+  ];
+  const ruleStats = Object.fromEntries((diff.perRule || []).map(r => [r.rule, r.summary]));
+
+  const ruleItemsHtml = rules.map(key => {
+    const checked = _cleaningRecipe[key] ? 'checked' : '';
+    return `
+      <label class="cleaning-rule-item">
+        <input type="checkbox" data-clean-rule="${key}" ${checked}>
+        <span class="cleaning-rule-copy">
+          <span class="cleaning-rule-name">${_esc(_ruleLabel(key))}</span>
+          <span class="cleaning-rule-stat" data-rule-stat="${key}">${_esc(ruleStats[key] || '')}</span>
+        </span>
+      </label>`;
+  }).join('');
+
+  panel.dataset.expanded = String(_cleaningChecklistExpanded);
+  panel.innerHTML = `
+    <div class="cleaning-checklist-head">
+      <button type="button" class="cleaning-checklist-toggle" id="cleaning-expand-btn" aria-expanded="${_cleaningChecklistExpanded}">
+        <svg class="cleaning-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        <span>${_esc(_t('clean_checklist_title', 'Interactive Cleaning Checklist'))}</span>
+      </button>
+      <label class="cleaning-enable-inline">
+        <input type="checkbox" id="checklist-enable-toggle" ${cleanEnabled ? 'checked' : ''}>
+        <span>${_esc(_t('clean_checklist_enable', 'Apply on analysis'))}</span>
+      </label>
+    </div>
+    <div class="cleaning-diff-bar" aria-live="polite">
+      <span id="diff-pill-rows" class="diff-pill${cleanEnabled && diff.rowsBefore !== diff.rowsAfter ? ' diff-pill-changed' : ''}">${_esc(_t('clean_diff_rows', 'Rows'))}: ${cleanEnabled ? `${diff.rowsBefore} → ${diff.rowsAfter}` : diff.rowsBefore}</span>
+      <span id="diff-pill-cols" class="diff-pill${cleanEnabled && diff.colsBefore !== diff.colsAfter ? ' diff-pill-changed' : ''}">${_esc(_t('clean_diff_cols', 'Cols'))}: ${cleanEnabled ? `${diff.colsBefore} → ${diff.colsAfter}` : diff.colsBefore}</span>
+      <span id="diff-pill-nulls" class="diff-pill${cleanEnabled && diff.nullsBefore !== diff.nullsAfter ? ' diff-pill-changed' : ''}">${_esc(_t('clean_diff_nulls', 'Nulls'))}: ${cleanEnabled ? `${diff.nullsBefore} → ${diff.nullsAfter}` : diff.nullsBefore}</span>
+    </div>
+    <div class="cleaning-checklist-body">
+      <div class="cleaning-rule-grid">${ruleItemsHtml}</div>
+      <div class="cleaning-threshold-row">
+        <label for="cleaning-threshold-slider">${_esc(_t('clean_rule_threshold', 'Missing threshold'))}</label>
+        <input type="range" id="cleaning-threshold-slider" class="cleaning-threshold-slider" min="10" max="100" step="1" value="${thrPct}" aria-label="Missing value column drop threshold percentage">
+        <span id="cleaning-threshold-val" class="cleaning-threshold-val">${thrPct}%</span>
+      </div>
+      ${_cleaningRecipeError ? `<div class="cleaning-inline-error" role="alert">${_esc(_cleaningRecipeError)}</div>` : ''}
+      <div class="recipe-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="cleaning-reset-btn">${_esc(_t('clean_reset_btn', 'Undo / Reset'))}</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="cleaning-export-recipe-btn">${_esc(_t('clean_export_recipe', 'Export JSON Recipe'))}</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="cleaning-import-recipe-btn">${_esc(_t('clean_import_recipe', 'Import JSON Recipe'))}</button>
+        <input type="file" id="recipe-import-input" class="hidden" accept=".json,application/json">
+        <button type="button" class="btn btn-secondary btn-sm" id="cleaning-dl-preview-btn">${_esc(_t('clean_download_preview', 'Download Cleaned Preview CSV'))}</button>
+      </div>
+    </div>`;
+  panel.classList.remove('hidden');
+
+  panel.querySelector('#cleaning-expand-btn')?.addEventListener('click', () => {
+    _cleaningChecklistExpanded = !_cleaningChecklistExpanded;
+    panel.dataset.expanded = String(_cleaningChecklistExpanded);
+    panel.querySelector('#cleaning-expand-btn')?.setAttribute('aria-expanded', String(_cleaningChecklistExpanded));
+  });
+
+  panel.querySelector('#checklist-enable-toggle')?.addEventListener('change', e => {
+    const heroToggle = document.getElementById('clean-toggle');
+    if (heroToggle) heroToggle.checked = Boolean(e.target.checked);
+    _refreshPreviewAndDiff(false);
+  });
+
+  panel.querySelectorAll('[data-clean-rule]').forEach(input => {
+    input.addEventListener('change', e => {
+      const rule = e.target.dataset.cleanRule;
+      _cleaningRecipe[rule] = Boolean(e.target.checked);
+      _cleaningRecipeError = '';
+      const heroToggle = document.getElementById('clean-toggle');
+      if (heroToggle) heroToggle.checked = true;
+      _refreshPreviewAndDiff(false);
+    });
+  });
+
+  panel.querySelector('#cleaning-threshold-slider')?.addEventListener('input', e => {
+    const pct = Math.min(100, Math.max(10, Number(e.target.value) || 85));
+    _cleaningRecipe.null_threshold = Math.round((pct / 100) * 10000) / 10000;
+    const heroToggle = document.getElementById('clean-toggle');
+    if (heroToggle) heroToggle.checked = true;
+    _refreshPreviewAndDiff(false);
+  });
+
+  panel.querySelector('#cleaning-reset-btn')?.addEventListener('click', () => {
+    _cleaningRecipe = _getDefaultRecipe();
+    _cleaningRecipeError = '';
+    const heroToggle = document.getElementById('clean-toggle');
+    if (heroToggle) heroToggle.checked = _previewInitialCleanEnabled;
+    _refreshPreviewAndDiff(true);
+    toast('info', 'Checklist reset', 'Restored original preview state.');
+  });
+
+  panel.querySelector('#cleaning-export-recipe-btn')?.addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(_cleaningRecipe || _getDefaultRecipe(), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'autolysis_cleaning_recipe.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('success', 'Recipe exported', 'Saved autolysis_cleaning_recipe.json');
+  });
+
+  const importInput = panel.querySelector('#recipe-import-input');
+  panel.querySelector('#cleaning-import-recipe-btn')?.addEventListener('click', () => importInput?.click());
+  importInput?.addEventListener('change', async () => {
+    const f = importInput.files?.[0];
+    importInput.value = '';
+    if (!f) return;
+    if (f.size > 65536) {
+      _cleaningRecipeError = 'Recipe file is too large (max 64 KB).';
+      _renderCleaningChecklist();
+      toast('error', _t('clean_recipe_invalid', 'Invalid cleaning recipe'), _cleaningRecipeError);
+      return;
+    }
+    const text = await f.text().catch(() => '');
+    const check = ExportModule.validateCleaningRecipe(text);
+    if (!check.valid) {
+      _cleaningRecipeError = check.error;
+      _renderCleaningChecklist();
+      toast('error', _t('clean_recipe_invalid', 'Invalid cleaning recipe'), check.error);
+      return;
+    }
+    _cleaningRecipe = check.recipe;
+    _cleaningRecipeError = '';
+    const heroToggle = document.getElementById('clean-toggle');
+    if (heroToggle) heroToggle.checked = true;
+    _refreshPreviewAndDiff(true);
+    toast('success', _t('clean_recipe_applied', 'Recipe loaded'), 'Applied JSON cleaning recipe to preview.');
+  });
+
+  panel.querySelector('#cleaning-dl-preview-btn')?.addEventListener('click', () => {
+    try {
+      const res = ExportModule.downloadClientCleanedCsv({
+        rows: _previewOriginalRows,
+        fields: _previewOriginalFields,
+        recipe: _cleaningRecipe || _getDefaultRecipe(),
+        filename: _previewSourceFilename || 'dataset.csv',
+      });
+      toast('success', 'Cleaned preview CSV saved', `${res.rowsAfter} formula-safe row(s) exported locally.`);
+    } catch (err) {
+      toast('error', 'Export failed', err.message);
+    }
+  });
+}
+
+function _renderGuestBinaryNotice(body, ext) {
+  const msg = _esc(_t(
+    'preview_binary_guest',
+    'XLSX and Parquet schema preview runs server-side and requires signing in. Sign in to inspect this file — or try the Demo CSV below without an account.'
+  ));
+  body.innerHTML = `
+    <div class="preview-binary-box">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="badge badge-peach">${_esc(ext.toUpperCase())}</span>
+        <strong style="font-size:0.9rem;color:var(--text-primary);">Sign in required for binary preview</strong>
+      </div>
+      <p style="font-size:0.85rem;color:var(--text-secondary);line-height:1.55;margin:0;">${msg}</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" id="guest-binary-demo-btn">Try Demo CSV instead</button>
+      </div>
+    </div>`;
+  body.querySelector('#guest-binary-demo-btn')?.addEventListener('click', () => {
+    dismissSchemaPreview();
+    loadSampleDataset();
+  });
+}
+
 function _showSchemaPreview(file) {
-  const ext = file.name.split('.').pop().toLowerCase();
+  _previewOriginalRows = [];
+  _previewOriginalFields = [];
+  _previewSourceFilename = file.name || 'dataset.csv';
+  _previewInitialCleanEnabled = Boolean(document.getElementById('clean-toggle')?.checked);
+  _cleaningRecipe = _getDefaultRecipe();
+  _cleaningRecipeError = '';
+  const checklistPanel = document.getElementById('cleaning-checklist-panel');
+  if (checklistPanel) { checklistPanel.classList.add('hidden'); checklistPanel.innerHTML = ''; }
+
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
   const overlay = document.getElementById('schema-preview-overlay');
   const body = document.getElementById('schema-preview-body');
   const fileInfo = document.getElementById('schema-file-info');
-  if (!overlay || !body) { handleFile(file); return; }
+
+  if (!overlay || !body) {
+    if (!_isGuestCustomPreview) handleFile(file);
+    return;
+  }
+
+  _schemaTriggerEl = document.activeElement;
+  _syncSchemaConfirmButton();
 
   if (fileInfo) {
-    const mb = (file.size / 1024 / 1024).toFixed(2);
-    fileInfo.textContent = `${file.name} · ${mb >= 1 ? mb + ' MB' : Math.round(file.size / 1024) + ' KB'} · ${ext.toUpperCase()}`;
+    const mb = file.size / 1024 / 1024;
+    fileInfo.textContent = `${file.name} · ${mb >= 1 ? `${mb.toFixed(2)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`} · ${ext.toUpperCase()}`;
   }
-  body.innerHTML = '<p style="color:var(--clr-text-muted);padding:16px;">Parsing dataset…</p>';
+  body.innerHTML = '<p class="text-muted" style="padding:12px 0;">Parsing dataset locally…</p>';
   overlay.classList.remove('hidden');
   overlay.classList.add('open');
   overlay.setAttribute('aria-hidden', 'false');
+  setTimeout(() => document.getElementById('schema-confirm-btn')?.focus(), 25);
 
   if (ext === 'parquet') {
-    body.innerHTML = `
-      <div style="padding:18px 20px;">
-        <p style="font-size:0.88rem;color:var(--clr-text);margin:0 0 8px;">Apache Parquet binary dataset ready.</p>
-        <p style="font-size:0.82rem;color:var(--clr-text-muted);margin:0;">Schema, column types, and statistics will be extracted server-side by Polars upon starting analysis.</p>
-      </div>`;
+    if (_isGuestCustomPreview) {
+      _renderGuestBinaryNotice(body, ext);
+    } else {
+      body.innerHTML = `
+        <div class="preview-binary-box">
+          <p style="font-size:0.88rem;color:var(--text-primary);margin:0;">Apache Parquet binary dataset ready.</p>
+          <p style="font-size:0.82rem;color:var(--text-secondary);margin:0;">Schema, column types, and statistics will be extracted server-side by Polars when you start analysis.</p>
+        </div>`;
+    }
     return;
   }
 
   if (ext === 'xlsx') {
-    _loadXlsxPreview(file, body);
+    if (_isGuestCustomPreview) {
+      // Never hit auth-gated /preview/xlsx for unsigned guests (0 bytes uploaded)
+      _renderGuestBinaryNotice(body, ext);
+    } else {
+      _loadXlsxPreview(file, body);
+    }
     return;
   }
 
@@ -303,6 +951,7 @@ function _showSchemaPreview(file) {
     reader.onload = () => {
       try {
         const text = String(reader.result || '').trim();
+        if (!text) throw new Error('File appears to be empty.');
         let parsed = null;
         if (text.startsWith('[')) {
           parsed = JSON.parse(text);
@@ -310,23 +959,25 @@ function _showSchemaPreview(file) {
           parsed = text.split(/\r?\n/).filter(Boolean).slice(0, 100).map(l => JSON.parse(l));
         }
         const rows = Array.isArray(parsed) ? parsed.slice(0, 100) : [];
-        const fields = rows.length ? Object.keys(rows[0]) : [];
+        const fields = rows.length && rows[0] && typeof rows[0] === 'object' ? Object.keys(rows[0]) : [];
         if (!fields.length) {
-          body.innerHTML = '<p style="color:var(--clr-error);padding:16px;">Could not find records in JSON array or NDJSON lines.</p>';
+          body.innerHTML = `${_buildGuestLocalBannerHtml()}<p style="color:var(--accent-danger);padding:8px 0;">No tabular records found. Upload a JSON array of objects or newline-delimited JSON (NDJSON) saved in UTF-8.</p>`;
           return;
         }
         _renderPreviewTable(body, fields, rows);
       } catch (err) {
-        const escapeFn = window.escapeHtml || (v => String(v ?? ''));
-        body.innerHTML = `<p style="color:var(--clr-error);padding:16px;">JSON preview error: ${escapeFn(err.message)}</p>`;
+        body.innerHTML = `${_buildGuestLocalBannerHtml()}<p style="color:var(--accent-danger);padding:8px 0;">JSON preview error: ${_esc(err.message)}. Ensure valid UTF-8 JSON array or NDJSON (files larger than 512 KB are sampled from the top).</p>`;
       }
+    };
+    reader.onerror = () => {
+      body.innerHTML = `${_buildGuestLocalBannerHtml()}<p style="color:var(--accent-danger);padding:8px 0;">Could not read file locally. Verify file permissions and UTF-8 encoding.</p>`;
     };
     reader.readAsText(file.slice(0, 512 * 1024));
     return;
   }
 
   if (typeof Papa === 'undefined') {
-    handleFile(file);
+    body.innerHTML = `${_buildGuestLocalBannerHtml()}<p class="text-muted" style="padding:10px 0;">Local CSV parser is still loading. Please close and re-select your file in a moment.</p>`;
     return;
   }
 
@@ -335,43 +986,44 @@ function _showSchemaPreview(file) {
     preview: 100,
     skipEmptyLines: true,
     complete(results) {
-      if (!results.data || !results.data.length) {
-        body.innerHTML = '<p style="color:var(--clr-error);padding:16px;">Could not parse delimited file. Check the file format.</p>';
+      const fields = results.meta?.fields || [];
+      if (!results.data || !results.data.length || !fields.length) {
+        body.innerHTML = `${_buildGuestLocalBannerHtml()}<p style="color:var(--accent-danger);padding:8px 0;">Could not parse rows from this file. Try re-saving as UTF-8 CSV and verify the delimiter.</p>`;
         return;
       }
-      const fields = results.meta.fields || [];
       _renderPreviewTable(body, fields, results.data);
     },
     error(err) {
-      const escapeFn = window.escapeHtml || (v => String(v ?? ''));
-      body.innerHTML = `<p style="color:var(--clr-error);padding:16px;">Parse error: ${escapeFn(err.message)}</p>`;
+      body.innerHTML = `${_buildGuestLocalBannerHtml()}<p style="color:var(--accent-danger);padding:8px 0;">Parse error: ${_esc(err.message)}. Try re-saving as UTF-8 CSV.</p>`;
     },
   });
 }
 
-let _selectedSheet = null;
-
 async function _loadXlsxPreview(file, body, requestedSheet = null) {
-  const escapeFn = window.escapeHtml || (v => String(v ?? ''));
+  if (file.size > XLSX_PREVIEW_MAX_MB * 1024 * 1024) {
+    body.innerHTML = `<p style="color:var(--accent-peach);padding:8px 0;">Excel preview is capped at ${XLSX_PREVIEW_MAX_MB} MB. You can still start analysis directly (up to ${MAX_SIZE_MB} MB) or convert the worksheet to UTF-8 CSV.</p>`;
+    return;
+  }
+
   const form = new FormData();
   form.append('file', file);
   if (requestedSheet) form.append('sheet_name', requestedSheet);
 
   try {
-    const res = await (window.AuthModule
-      ? AuthModule.authenticatedFetch('/preview/xlsx', { method: 'POST', body: form })
-      : fetch('/preview/xlsx', { method: 'POST', body: form }));
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+    const res = await _authFetch('/preview/xlsx', { method: 'POST', body: form });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      throw new Error(_formatHttpError(res, data, 'XLSX preview failed'));
+    }
 
     const sheets = data.sheets || [];
     _selectedSheet = data.selected_sheet || sheets[0] || null;
 
     const sheetBar = sheets.length > 1
-      ? `<div style="padding:12px 20px 0;display:flex;align-items:center;gap:10px;">
-           <label for="xlsx-sheet-select" style="font-size:0.82rem;color:var(--clr-text-muted);font-weight:600;">Worksheet:</label>
+      ? `<div style="padding-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+           <label for="xlsx-sheet-select" style="font-size:0.82rem;color:var(--text-secondary);font-weight:600;">Worksheet:</label>
            <select id="xlsx-sheet-select" class="lang-select">
-             ${sheets.map(s => `<option value="${escapeFn(s)}" ${s === _selectedSheet ? 'selected' : ''}>${escapeFn(s)}</option>`).join('')}
+             ${sheets.map(s => `<option value="${_esc(s)}" ${s === _selectedSheet ? 'selected' : ''}>${_esc(s)}</option>`).join('')}
            </select>
          </div>`
       : '';
@@ -381,19 +1033,24 @@ async function _loadXlsxPreview(file, body, requestedSheet = null) {
     body.innerHTML = sheetBar;
     body.appendChild(tableHolder);
 
-    const sel = body.querySelector('#xlsx-sheet-select');
-    if (sel) {
-      sel.addEventListener('change', () => _loadXlsxPreview(file, body, sel.value));
-    }
+    body.querySelector('#xlsx-sheet-select')?.addEventListener('change', e => {
+      _loadXlsxPreview(file, body, e.target.value);
+    });
   } catch (err) {
     _selectedSheet = null;
-    body.innerHTML = `<p style="color:var(--clr-error);padding:16px;">XLSX preview error: ${escapeFn(err.message)}</p>`;
+    body.innerHTML = `<p style="color:var(--accent-danger);padding:8px 0;">XLSX preview error: ${_esc(err.message)}</p>`;
   }
 }
 
 function dismissSchemaPreview() {
+  _previewOriginalRows = [];
+  _previewOriginalFields = [];
+  _cleaningRecipeError = '';
+  const checklistPanel = document.getElementById('cleaning-checklist-panel');
+  if (checklistPanel) { checklistPanel.classList.add('hidden'); checklistPanel.innerHTML = ''; }
   _selectedSheet = null;
   _isDemoSelection = false;
+  _isGuestCustomPreview = false;
   const overlay = document.getElementById('schema-preview-overlay');
   if (overlay) {
     overlay.classList.add('hidden');
@@ -401,30 +1058,61 @@ function dismissSchemaPreview() {
     overlay.setAttribute('aria-hidden', 'true');
   }
   _clearPreview();
+  if (_schemaTriggerEl && typeof _schemaTriggerEl.focus === 'function') {
+    _schemaTriggerEl.focus();
+  }
+  _schemaTriggerEl = null;
 }
 
 function confirmSchemaAndSubmit() {
   const chosenSheet = _selectedSheet;
   const isDemo = _isDemoSelection;
+  const wasGuestCustom = _isGuestCustomPreview;
+  const fileToSend = _selectedFile;
+  const activeRecipe = _cleaningRecipe ? { ..._cleaningRecipe } : _getDefaultRecipe();
+  if (!wasGuestCustom && _previewOriginalRows.length) {
+    _lastSubmittedPreview = {
+      rows: _previewOriginalRows.map(r => ({ ...r })),
+      fields: _previewOriginalFields.slice(),
+      recipe: activeRecipe,
+      filename: _previewSourceFilename || fileToSend?.name || 'dataset.csv',
+    };
+  }
+
   const overlay = document.getElementById('schema-preview-overlay');
   if (overlay) {
     overlay.classList.add('hidden');
     overlay.classList.remove('open');
     overlay.setAttribute('aria-hidden', 'true');
   }
-  if (isDemo) {
-    handleFile(_selectedFile, null, true);
-  } else if (_selectedFile) {
-    handleFile(_selectedFile, chosenSheet, false);
-  }
+
   _selectedSheet = null;
   _isDemoSelection = false;
+  _isGuestCustomPreview = false;
+
+  if (wasGuestCustom) {
+    // Unsigned guest reviewing their own file: never call /submit!
+    _clearPreview();
+    if (window.AuthModule?.open) {
+      AuthModule.open('Sign in to analyze your uploaded dataset.');
+    } else {
+      toast('info', 'Sign in required', 'Sign in to analyze your uploaded dataset.');
+    }
+    return;
+  }
+
+  if (isDemo) {
+    handleFile(fileToSend, null, true);
+  } else if (fileToSend) {
+    handleFile(fileToSend, chosenSheet, false);
+  }
 }
 
 function _clearPreview() {
   _selectedFile = null;
   _selectedSheet = null;
   _isDemoSelection = false;
+  _isGuestCustomPreview = false;
   const preview = document.getElementById('file-preview');
   const title = document.getElementById('upload-title');
   const sub = document.getElementById('upload-sub');
@@ -434,9 +1122,6 @@ function _clearPreview() {
   if (sub) sub.style.opacity = '';
   if (icon) icon.style.opacity = '';
 }
-
-const ALLOWED_EXTS = ['csv', 'tsv', 'json', 'parquet', 'xlsx'];
-const MAX_SIZE_MB = 50;
 
 function loadSampleDataset() {
   const sampleCsv = [
@@ -473,6 +1158,7 @@ function loadSampleDataset() {
 
 async function handleFile(file, sheetName = null, isDemo = false) {
   const enableCleaning = document.getElementById('clean-toggle')?.checked || false;
+  const activeRecipe = _cleaningRecipe ? { ..._cleaningRecipe } : _getDefaultRecipe();
 
   setSection('progress');
   resetProgress();
@@ -480,33 +1166,32 @@ async function handleFile(file, sheetName = null, isDemo = false) {
   try {
     let res;
     if (isDemo) {
-      res = await (window.AuthModule
-        ? AuthModule.authenticatedFetch('/submit/demo', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enable_cleaning: enableCleaning }),
-          })
-        : fetch('/submit/demo', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enable_cleaning: enableCleaning }),
-          }));
+      res = await _authFetch('/submit/demo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          enableCleaning
+            ? { enable_cleaning: true, cleaning_recipe: activeRecipe }
+            : { enable_cleaning: false }
+        ),
+      });
     } else {
       const formData = new FormData();
       formData.append('file', file);
       formData.append('enable_cleaning', String(enableCleaning));
+      if (enableCleaning) formData.append('cleaning_recipe', JSON.stringify(activeRecipe));
       if (sheetName) formData.append('sheet_name', sheetName);
-      res = await (window.AuthModule
-        ? AuthModule.authenticatedFetch('/submit', { method: 'POST', body: formData })
-        : fetch('/submit', { method: 'POST', body: formData }));
+      res = await _authFetch('/submit', { method: 'POST', body: formData });
     }
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || 'Upload failed');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      throw new Error(_formatHttpError(res, data, 'Upload failed'));
+    }
 
     currentJobId = data.job_id;
     window.currentJobId = currentJobId;
     if (enableCleaning) {
-      toast('info', '✨ Auto-cleaning enabled', 'Data will be cleaned before analysis...');
+      toast('info', 'Auto-cleaning enabled', 'Data will be cleaned before analysis...');
     } else {
       toast('info', 'Analysis started', isDemo ? 'Running demo CSV analysis...' : 'Your file is being processed...');
     }
@@ -521,6 +1206,11 @@ async function handleFile(file, sheetName = null, isDemo = false) {
 // ─── Job Polling ──────────────────────────────────────────────────────────────
 let _pollFailures = 0;
 let _pendingPolls = 0;
+const STAGES = [
+  { threshold: 20 }, { threshold: 45 }, { threshold: 65 },
+  { threshold: 80 }, { threshold: 95 }, { threshold: 100 },
+];
+
 function startPolling(jobId) {
   clearInterval(pollInterval);
   _pollFailures = 0;
@@ -529,14 +1219,9 @@ function startPolling(jobId) {
   pollInterval = setInterval(() => pollStatus(jobId), 1200);
 }
 
-const STAGES = [
-  { threshold: 20 }, { threshold: 45 }, { threshold: 65 },
-  { threshold: 80 }, { threshold: 95 }, { threshold: 100 },
-];
-
 async function pollStatus(jobId) {
   try {
-    const res = await (window.AuthModule ? AuthModule.authenticatedFetch(`/status/${jobId}`) : fetch(`/status/${jobId}`));
+    const res = await _authFetch(`/status/${encodeURIComponent(jobId)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const job = await res.json();
     if (_pollFailures >= 3) {
@@ -582,19 +1267,20 @@ async function cancelCurrentJob() {
   clearInterval(pollInterval);
   const btn = document.getElementById('cancel-job-btn');
   const originalHtml = btn ? btn.innerHTML : '';
-  if (btn) { btn.disabled = true; btn.textContent = 'Cancelling…'; }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Cancelling…';
+  }
   try {
-    const res = await (window.AuthModule
-      ? AuthModule.authenticatedFetch(`/job/${currentJobId}`, { method: 'DELETE' })
-      : fetch(`/job/${currentJobId}`, { method: 'DELETE' }));
+    const res = await _authFetch(`/job/${encodeURIComponent(currentJobId)}`, { method: 'DELETE' });
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
       toast('info', 'Analysis cancelled');
     } else {
-      toast('warning', 'Could not cancel', data.error || 'Try again.');
+      toast('warning', 'Could not cancel', _formatHttpError(res, data, 'Try again.'));
     }
   } catch {
-    toast('warning', 'Could not cancel', 'Network error');
+    toast('warning', 'Could not cancel', 'Network error while cancelling job.');
   }
   currentJobId = null;
   window.currentJobId = null;
@@ -620,6 +1306,7 @@ function updateProgress(pct, label) {
     const dot = document.getElementById(`stage-${i}`);
     if (!dot) return;
     const parent = dot.closest('.stage');
+    if (!parent) return;
     if (pct >= stage.threshold) {
       parent.classList.remove('active');
       parent.classList.add('done');
@@ -646,14 +1333,16 @@ function resetProgress() {
 // ─── Fetch & Show Results ─────────────────────────────────────────────────────
 async function fetchAndShowResult(jobId) {
   try {
-    const res = await (window.AuthModule ? AuthModule.authenticatedFetch(`/result/${jobId}`) : fetch(`/result/${jobId}`));
-    const data = await res.json();
-    if (!res.ok || data.error) throw new Error(data.error || 'Failed to load results');
+    const res = await _authFetch(`/result/${encodeURIComponent(jobId)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      throw new Error(_formatHttpError(res, data, 'Failed to load results'));
+    }
 
     currentResults = data;
     currentShareToken = data.share_token;
     currentJobId = jobId;
-    window.currentJobId = jobId; // expose for ChartsModule
+    window.currentJobId = jobId;
 
     try { sessionStorage.setItem('autolysis_result', JSON.stringify(data)); } catch {}
 
@@ -667,9 +1356,7 @@ async function fetchAndShowResult(jobId) {
 }
 
 function _applyResults(data) {
-  // Init chat
   if (window.ChatModule) window.ChatModule.init(data.job_id || currentJobId, data.filename || '');
-  // Init charts with job_id
   if (window.ChartsModule) window.ChartsModule.setJobId(data.job_id || currentJobId);
   showResults(data);
 }
@@ -710,61 +1397,28 @@ function showResults(data) {
   const shareBar = document.querySelector('.share-bar');
   if (shareBar) shareBar.classList.remove('hidden');
 
-  // Cleaning summary banner & direct CSV export button
-  const cleanBanner = document.getElementById('cleaning-summary-banner');
+  _renderCleaningSummaryBanner(data.cleaning_report);
   const cleanBtn = document.getElementById('download-cleaned-btn');
-  if (cleanBanner) {
-    const cr = data.cleaning_report;
-    if (cr && (cr.actions?.length || cr.rows_before !== undefined)) {
-      const escapeFn = window.escapeHtml || (v => String(v ?? ''));
-      const actionsHtml = (cr.actions || []).length
-        ? `<ul style="margin:6px 0 0 18px;font-size:0.8rem;color:var(--clr-text-muted);">${cr.actions.map(a => `<li>${escapeFn(a)}</li>`).join('')}</ul>`
-        : '<p style="margin:4px 0 0;font-size:0.8rem;color:var(--clr-text-muted);">No missing values, near-empty columns, or duplicate rows required changes.</p>';
-      cleanBanner.innerHTML = `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-          <div>
-            <strong style="color:var(--clr-mint);font-size:0.88rem;">✨ Auto-Cleaning Summary</strong>
-            <span style="margin-left:10px;font-size:0.8rem;color:var(--clr-text-muted);">
-              Rows: ${(cr.rows_before ?? '?').toLocaleString()} → ${(cr.rows_after ?? '?').toLocaleString()}
-              · Cols: ${cr.cols_before ?? '?'} → ${cr.cols_after ?? '?'}
-            </span>
-          </div>
-        </div>
-        ${actionsHtml}`;
-      cleanBanner.classList.remove('hidden');
-    } else {
-      cleanBanner.classList.add('hidden');
-      cleanBanner.innerHTML = '';
-    }
-  }
   if (cleanBtn) {
-    cleanBtn.classList.toggle('hidden', !data.has_cleaned_csv);
+    const canClientFallback = Boolean(data.cleaning_report && _lastSubmittedPreview && _lastSubmittedPreview.rows.length);
+    cleanBtn.classList.toggle('hidden', !data.has_cleaned_csv && !canClientFallback);
   }
 
-  // Markdown report
   const reportEl = document.getElementById('tab-report-content');
   if (reportEl && data.readme) {
-    reportEl.innerHTML = window.safeMarkdown ? safeMarkdown(data.readme) : escapeHtml(data.readme);
+    reportEl.innerHTML = window.safeMarkdown ? safeMarkdown(data.readme) : _esc(data.readme);
   }
 
-  // Charts
   if (window.ChartsModule && data.charts) {
     window.ChartsModule.renderAll(data.charts);
   }
 
-  // Stats table
   if (data.column_info) renderStatsTable(data.column_info);
-
-  // Anomaly section
   if (data.anomaly_data) renderAnomalySection(data.anomaly_data);
 
-  // Show chat FAB
   document.getElementById('chat-fab')?.classList.remove('hidden');
-
-  // Show "New Session" button
-  document.getElementById('new-session-btn')?.style &&
-    (document.getElementById('new-session-btn').style.display = 'flex');
-
+  const newSessBtn = document.getElementById('new-session-btn');
+  if (newSessBtn) newSessBtn.style.display = 'inline-flex';
   document.getElementById('results-section')?.classList.add('animate-fade-up');
 }
 
@@ -776,56 +1430,66 @@ function renderStatsTable(columnInfo) {
 
   const entries = Object.entries(columnInfo);
   if (entries.length === 0) {
-    container.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--clr-text-muted);padding:20px">No column data available.</td></tr>';
+    container.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px">No column data available.</td></tr>';
     return;
   }
 
   entries.forEach(([col, info]) => {
     const tr = document.createElement('tr');
 
-    // Stat summary — safely format, never show raw NaN
     let numInfo;
     if (info.is_numeric) {
-      const mu = fmt(info.mean ?? null);
-      const sigma = fmt(info.std ?? null);
-      numInfo = `<span style="color:var(--clr-text-muted)">μ=${mu}</span>&nbsp;<span style="color:var(--clr-text-dim)">σ=${sigma}</span>`;
+      const mu = _esc(fmt(info.mean ?? null));
+      const sigma = _esc(fmt(info.std ?? null));
+      numInfo = `<span style="color:var(--text-secondary)">μ=${mu}</span>&nbsp;<span style="color:var(--text-muted)">σ=${sigma}</span>`;
     } else if (info.top_values && Object.keys(info.top_values).length > 0) {
       numInfo = Object.keys(info.top_values).slice(0, 3)
-        .map(v => `<code style="font-size:0.72rem;padding:1px 4px;background:rgba(73,101,128,0.2);border-radius:3px;white-space:nowrap">${escapeHtml(String(v).substring(0, 20))}</code>`)
+        .map(v => `<code style="font-size:0.74rem;padding:2px 5px;background:var(--bg-elevated);border:1px solid var(--border-subtle);border-radius:4px;white-space:nowrap;color:var(--text-secondary);">${_esc(String(v).substring(0, 20))}</code>`)
         .join(' ');
     } else {
-      numInfo = '<span style="color:var(--clr-text-dim)">categorical</span>';
+      numInfo = '<span style="color:var(--text-muted)">categorical</span>';
     }
 
-    // Missing cell
-    const missingCell = (info.n_missing || 0) > 0
-      ? `<span style="color:var(--clr-warning)">${info.n_missing} <span style="font-size:0.7rem">(${info.pct_missing ?? 0}%)</span></span>`
-      : '<span style="color:var(--clr-mint);font-size:0.8rem">✓ None</span>';
+    const nMissing = Number(info.n_missing || 0);
+    const missingCell = nMissing > 0
+      ? `<span style="color:var(--accent-peach)">${_esc(fmt(nMissing))} <span style="font-size:0.72rem">(${_esc(String(info.pct_missing ?? 0))}%)</span></span>`
+      : '<span style="color:var(--accent-mint);font-size:0.8rem">None</span>';
 
-    // dtype badge — truncate long names
-    const dtypeShort = (info.dtype || 'unknown').replace('datetime64[ns]', 'datetime').replace('object', 'text').replace('float64', 'float').replace('int64', 'int').replace('int32', 'int');
+    const dtypeShort = String(info.dtype || 'unknown')
+      .replace('datetime64[ns]', 'datetime')
+      .replace('object', 'text')
+      .replace('float64', 'float')
+      .replace('int64', 'int')
+      .replace('int32', 'int');
     const badgeClass = info.is_numeric ? 'badge-sky' : info.is_datetime ? 'badge-mint' : 'badge-slate';
+    const safeCol = _esc(col);
 
     tr.innerHTML = `
-      <td style="max-width:160px">
-        <div class="col-name-cell" data-col="${escapeHtml(col)}" title="Click for AI deep-dive: ${escapeHtml(col)}">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;display:inline-block;vertical-align:middle">${escapeHtml(col)}</span>
+      <td style="max-width:190px">
+        <div class="col-name-cell" role="button" tabindex="0" data-col="${safeCol}" title="Inspect column: ${safeCol}" aria-label="Analyze column ${safeCol} with AI">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px;display:inline-block;vertical-align:middle">${safeCol}</span>
         </div>
       </td>
-      <td style="white-space:nowrap"><span class="badge ${badgeClass}" style="font-size:0.65rem">${escapeHtml(dtypeShort)}</span></td>
-      <td style="text-align:right;white-space:nowrap">${(info.n_unique || 0).toLocaleString()}</td>
+      <td style="white-space:nowrap"><span class="badge ${badgeClass}">${_esc(dtypeShort)}</span></td>
+      <td style="text-align:end;white-space:nowrap">${_esc(fmt(info.n_unique || 0))}</td>
       <td style="white-space:nowrap">${missingCell}</td>
-      <td style="font-size:0.78rem;max-width:200px;overflow:hidden">${numInfo}</td>
+      <td style="font-size:0.8rem;max-width:220px;overflow:hidden">${numInfo}</td>
     `;
     container.appendChild(tr);
   });
 
-  // Attach click handlers via delegation
   container.querySelectorAll('.col-name-cell').forEach(el => {
-    el.addEventListener('click', () => {
+    const open = () => {
       const col = el.dataset.col;
       if (col && window.ChartsModule) window.ChartsModule.openColumnModal(col);
+    };
+    el.addEventListener('click', open);
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
     });
   });
 }
@@ -836,38 +1500,36 @@ function renderAnomalySection(anomalyData) {
   if (!container) return;
 
   if (anomalyData.error) {
-    container.innerHTML = `<p class="text-muted">${escapeHtml(anomalyData.error)}</p>`;
+    container.innerHTML = `<p class="text-muted">${_esc(anomalyData.error)}</p>`;
     return;
   }
 
-  const count = anomalyData.anomaly_count || 0;
-  const pct = anomalyData.anomaly_pct || 0;
-  const contam = anomalyData.contamination_used || '—';
+  const count = Number(anomalyData.anomaly_count || 0);
+  const pct = anomalyData.anomaly_pct ?? 0;
+  const contam = anomalyData.contamination_used ?? '—';
 
   container.innerHTML = `
-    <div style="display:flex; gap:20px; flex-wrap:wrap; margin-bottom:24px;">
-      <div class="card card-pad" style="flex:1; min-width:160px; text-align:center;">
-        <div style="font-size:2.2rem; font-weight:800; color:var(--clr-error)">${count.toLocaleString()}</div>
-        <div class="text-muted text-sm mt-sm">Anomalies Detected</div>
+    <div class="anomaly-kpi-grid">
+      <div class="anomaly-kpi">
+        <div class="anomaly-kpi-val" style="color:var(--accent-danger)">${_esc(fmt(count))}</div>
+        <div class="anomaly-kpi-label">Anomalies Detected</div>
       </div>
-      <div class="card card-pad" style="flex:1; min-width:160px; text-align:center;">
-        <div style="font-size:2.2rem; font-weight:800; color:var(--clr-peach)">${pct}%</div>
-        <div class="text-muted text-sm mt-sm">of Dataset</div>
+      <div class="anomaly-kpi">
+        <div class="anomaly-kpi-val" style="color:var(--accent-peach)">${_esc(String(pct))}%</div>
+        <div class="anomaly-kpi-label">of Dataset</div>
       </div>
-      <div class="card card-pad" style="flex:1; min-width:160px; text-align:center;">
-        <div style="font-size:1.3rem; font-weight:700; color:var(--clr-sky); font-family:var(--font-mono)">${contam}</div>
-        <div class="text-muted text-sm mt-sm">Contamination Rate</div>
+      <div class="anomaly-kpi">
+        <div class="anomaly-kpi-val mono" style="color:var(--accent-sky)">${_esc(String(contam))}</div>
+        <div class="anomaly-kpi-label">Contamination Rate</div>
       </div>
     </div>
-    <p class="text-muted text-sm">
-      <strong style="color:var(--clr-peach)">Isolation Forest</strong> model detected rows that deviate
-      significantly from the normal data distribution. These rows appear highlighted in the
-      <strong>Anomaly Detection</strong> chart in the Charts tab.
+    <p style="color:var(--text-secondary);font-size:0.88rem;line-height:1.6;">
+      <strong style="color:var(--text-primary)">Isolation Forest</strong> flags rows that deviate significantly from the normal distribution. These points are highlighted inside the <strong>Anomaly Detection</strong> chart under the Charts tab.
     </p>
   `;
 }
 
-// ─── Tab Management ───────────────────────────────────────────────────────────
+// ─── Tab & Section Management ─────────────────────────────────────────────────
 function initTabs() {
   document.querySelectorAll('[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
@@ -880,10 +1542,11 @@ function switchTab(tabId) {
     b.classList.toggle('active', isActive);
     b.setAttribute('aria-selected', String(isActive));
   });
-  document.querySelectorAll('[data-panel]').forEach(p => p.classList.toggle('active', p.dataset.panel === tabId));
+  document.querySelectorAll('[data-panel]').forEach(p => {
+    p.classList.toggle('active', p.dataset.panel === tabId);
+  });
 }
 
-// ─── Section Management ───────────────────────────────────────────────────────
 function setSection(name) {
   ['hero', 'progress', 'results'].forEach(s => {
     const el = document.getElementById(`${s}-section`);
@@ -894,37 +1557,30 @@ function setSection(name) {
 // ─── New Session ──────────────────────────────────────────────────────────────
 function startNewSession() {
   if (!confirm('Clear current analysis and start fresh?')) return;
+  closePayloadModal(false);
   sessionStorage.removeItem('autolysis_result');
   currentJobId = null;
   window.currentJobId = null;
   currentShareToken = null;
   currentResults = null;
+  _lastSubmittedPreview = null;
+  _setExportMenuOpen(false);
   clearInterval(pollInterval);
   document.getElementById('chat-fab')?.classList.add('hidden');
-  document.getElementById('new-session-btn') &&
-    (document.getElementById('new-session-btn').style.display = 'none');
+  const newSessBtn = document.getElementById('new-session-btn');
+  if (newSessBtn) newSessBtn.style.display = 'none';
   if (window.ChatModule) window.ChatModule.reset();
   if (window.history?.replaceState) window.history.replaceState(null, '', '/');
   setSection('hero');
 }
 
-// ─── Share Link ────────────────────────────────────────────────────────────────
-function copyShareLink() {
+// ─── Share & Exports ──────────────────────────────────────────────────────────
+async function copyShareLink() {
   const input = document.getElementById('share-url-input');
   if (!input || !input.value) return toast('warning', 'No share link yet', 'Run analysis first.');
-  const copied = () => toast('success', 'Link copied!', 'Share it with your team.');
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(input.value).then(copied).catch(() => toast('error', 'Copy failed', 'Select and copy the link manually.'));
-    return;
-  }
-  input.focus();
-  input.select();
-  try {
-    if (document.execCommand('copy')) copied();
-    else throw new Error('copy unsupported');
-  } catch {
-    toast('error', 'Copy failed', 'Select and copy the link manually.');
-  }
+  const ok = await _copyString(input.value);
+  if (ok) toast('success', 'Link copied!', 'Share it with your team.');
+  else toast('error', 'Copy failed', 'Select and copy the link manually.');
 }
 
 async function shareReport() {
@@ -946,112 +1602,283 @@ async function shareReport() {
   copyShareLink();
 }
 
-// ─── PDF Download — Inline-styled clone (reliable on dark-theme apps) ────────
-let _pdfBusy = false;
-
-function _applyPdfStyles(wrapper) {
-  // Must set every element's styles explicitly — html2canvas ignores !important CSS
-  const s = (el, css) => Object.assign(el.style, css);
-  const base = { color: '#1a1a1a', background: 'transparent', webkitTextFillColor: '#1a1a1a' };
-
-  wrapper.querySelectorAll('h1').forEach(el => s(el, { ...base, fontSize: '22px', fontWeight: '800', marginBottom: '14px', marginTop: '0', lineHeight: '1.2' }));
-  wrapper.querySelectorAll('h2').forEach(el => s(el, { ...base, fontSize: '16px', fontWeight: '700', marginTop: '26px', marginBottom: '10px', borderBottom: '2px solid #d0d8e0', paddingBottom: '6px', color: '#1a3550' }));
-  wrapper.querySelectorAll('h3').forEach(el => s(el, { ...base, fontSize: '13px', fontWeight: '600', marginTop: '16px', marginBottom: '6px', color: '#2a4560' }));
-  wrapper.querySelectorAll('p').forEach(el => s(el, { ...base, fontSize: '13px', lineHeight: '1.7', marginBottom: '10px' }));
-  wrapper.querySelectorAll('strong').forEach(el => s(el, { color: '#0a1a2a', fontWeight: '700', background: 'transparent', webkitTextFillColor: '#0a1a2a' }));
-  wrapper.querySelectorAll('em').forEach(el => s(el, { color: '#2a4060', fontStyle: 'italic', background: 'transparent', webkitTextFillColor: '#2a4060' }));
-  wrapper.querySelectorAll('a').forEach(el => s(el, { color: '#1a6aa0', background: 'transparent', webkitTextFillColor: '#1a6aa0' }));
-  wrapper.querySelectorAll('code').forEach(el => s(el, { background: '#f0f4f8', color: '#2a3a4a', fontFamily: 'Courier New, monospace', fontSize: '11px', padding: '1px 5px', borderRadius: '3px', webkitTextFillColor: '#2a3a4a' }));
-  wrapper.querySelectorAll('pre').forEach(el => s(el, { background: '#f0f4f8', padding: '12px 16px', borderRadius: '6px', overflow: 'auto', marginBottom: '12px' }));
-  wrapper.querySelectorAll('hr').forEach(el => s(el, { border: 'none', borderTop: '1px solid #d0d8e0', margin: '20px 0' }));
-  wrapper.querySelectorAll('ul, ol').forEach(el => s(el, { ...base, fontSize: '13px', paddingLeft: '22px', marginBottom: '10px' }));
-  wrapper.querySelectorAll('li').forEach(el => s(el, { ...base, fontSize: '13px', marginBottom: '4px', lineHeight: '1.6' }));
-  wrapper.querySelectorAll('blockquote').forEach(el => s(el, { borderLeft: '3px solid #d0d8e0', paddingLeft: '16px', color: '#3a5060', margin: '12px 0', background: 'transparent' }));
-  wrapper.querySelectorAll('table').forEach(el => s(el, { width: '100%', borderCollapse: 'collapse', marginBottom: '16px', fontSize: '12px' }));
-  wrapper.querySelectorAll('th').forEach(el => s(el, { background: '#edf2f7', color: '#1a3550', fontWeight: '600', padding: '8px 12px', border: '1px solid #c8d5e0', textAlign: 'left', webkitTextFillColor: '#1a3550' }));
-  wrapper.querySelectorAll('td').forEach(el => s(el, { ...base, fontSize: '12px', padding: '7px 12px', border: '1px solid #c8d5e0' }));
-  wrapper.querySelectorAll('tr:nth-child(even) td').forEach(el => s(el, { background: '#f8fafc' }));
+// ─── Export Menu Controller (Phase 2) ─────────────────────────────────────────
+function _getExportMenuItems() {
+  const menu = document.getElementById('export-menu-dropdown');
+  if (!menu) return [];
+  return Array.from(menu.querySelectorAll('[role="menuitem"]'))
+    .filter(el => !el.classList.contains('hidden') && !el.disabled);
 }
 
-async function downloadPDF() {
-  if (_pdfBusy) return;
-  if (!currentJobId) {
-    return toast('warning', 'No report yet', 'Run analysis first.');
+function _setExportMenuOpen(open, restoreFocus = false) {
+  const btn = document.getElementById('export-menu-btn');
+  const menu = document.getElementById('export-menu-dropdown');
+  if (!btn || !menu) return;
+  menu.classList.toggle('hidden', !open);
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (restoreFocus) btn.focus();
+}
+
+function initExportMenu() {
+  const wrap = document.getElementById('export-menu-wrap');
+  const btn = document.getElementById('export-menu-btn');
+  const menu = document.getElementById('export-menu-dropdown');
+  if (!wrap || !btn || !menu) return;
+
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    const isClosed = menu.classList.contains('hidden');
+    _setExportMenuOpen(isClosed);
+    if (isClosed) _getExportMenuItems()[0]?.focus();
+  });
+
+  btn.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      _setExportMenuOpen(true);
+      _getExportMenuItems()[0]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      _setExportMenuOpen(true);
+      const items = _getExportMenuItems();
+      items[items.length - 1]?.focus();
+    } else if (e.key === 'Escape') {
+      _setExportMenuOpen(false);
+    }
+  });
+
+  menu.addEventListener('keydown', e => {
+    const items = _getExportMenuItems();
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      _setExportMenuOpen(false, true);
+    } else if (e.key === 'ArrowDown' && items.length) {
+      e.preventDefault();
+      items[(idx + 1) % items.length].focus();
+    } else if (e.key === 'ArrowUp' && items.length) {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    } else if (e.key === 'Home' && items.length) {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === 'End' && items.length) {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (e.key === 'Tab') {
+      _setExportMenuOpen(false);
+    }
+  });
+
+  document.addEventListener('click', e => {
+    if (!wrap.contains(e.target)) _setExportMenuOpen(false);
+  });
+}
+
+function _renderCleaningSummaryBanner(cr) {
+  const cleanBanner = document.getElementById('cleaning-summary-banner');
+  if (!cleanBanner) return;
+  if (!cr || (!cr.actions?.length && !cr.rule_results?.length && cr.rows_before === undefined)) {
+    cleanBanner.classList.add('hidden');
+    cleanBanner.innerHTML = '';
+    return;
+  }
+  const hasRules = Array.isArray(cr.rule_results) && cr.rule_results.length > 0;
+  let bodyHtml = '';
+  if (hasRules) {
+    const ruleCards = cr.rule_results.map(r => {
+      const enabled = Boolean(r.enabled);
+      const badgeText = enabled ? 'ON' : 'OFF';
+      const label = _esc(_ruleLabel(r.rule));
+      const summary = _esc(r.summary || '');
+      const rowDelta = (r.rows_before !== r.rows_after)
+        ? ` · ${_esc(String(r.rows_before))}→${_esc(String(r.rows_after))} rows`
+        : '';
+      const nullDelta = (r.nulls_before !== r.nulls_after)
+        ? ` · ${_esc(String(r.nulls_before))}→${_esc(String(r.nulls_after))} nulls`
+        : '';
+      return `
+        <div class="cleaning-rule-result-row">
+          <span class="cleaning-rule-badge${enabled ? ' on' : ''}">${badgeText}</span>
+          <div style="min-width:0;">
+            <div style="font-weight:600;color:var(--text-primary);">${label}</div>
+            <div style="color:var(--text-muted);font-size:0.74rem;overflow-wrap:anywhere;">${summary}${rowDelta}${nullDelta}</div>
+          </div>
+        </div>`;
+    }).join('');
+    bodyHtml = `
+      <div style="margin-top:8px;font-size:0.76rem;color:var(--text-muted);font-weight:600;">${_esc(_t('clean_per_rule_heading', 'Per-rule results'))}</div>
+      <div class="cleaning-rule-results">${ruleCards}</div>`;
+  } else if ((cr.actions || []).length) {
+    bodyHtml = `<ul style="margin:6px 0 0 18px;font-size:0.82rem;color:var(--text-secondary);">${cr.actions.map(a => `<li>${_esc(a)}</li>`).join('')}</ul>`;
+  } else {
+    bodyHtml = '<p style="margin:4px 0 0;font-size:0.82rem;color:var(--text-secondary);">No missing values, near-empty columns, or duplicate rows required changes.</p>';
   }
 
-  const btn = document.getElementById('download-pdf-btn');
+  cleanBanner.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div>
+        <strong style="color:var(--accent-mint);font-size:0.88rem;">Auto-Cleaning Summary</strong>
+        <span style="margin-inline-start:10px;font-size:0.8rem;color:var(--text-secondary);font-variant-numeric:tabular-nums;">
+          ${_esc(_t('clean_diff_rows', 'Rows'))}: ${_esc(fmt(cr.rows_before ?? null))} → ${_esc(fmt(cr.rows_after ?? null))}
+          · ${_esc(_t('clean_diff_cols', 'Cols'))}: ${_esc(String(cr.cols_before ?? '—'))} → ${_esc(String(cr.cols_after ?? '—'))}
+        </span>
+      </div>
+    </div>
+    ${bodyHtml}`;
+  cleanBanner.classList.remove('hidden');
+}
+
+let _pdfBusy = false;
+
+async function downloadPDF() {
+  _setExportMenuOpen(false);
+  if (_pdfBusy) return;
+  if (!currentResults && !currentJobId) return toast('warning', 'No report yet', 'Run analysis first.');
+
+  const menuBtn = document.getElementById('export-menu-btn');
+  const labelSpan = menuBtn?.querySelector('span[data-i18n="export_menu_btn"]');
   _pdfBusy = true;
-  if (btn) { btn.disabled = true; btn.textContent = 'Generating PDF…'; }
+  if (menuBtn) menuBtn.disabled = true;
+  if (labelSpan) labelSpan.textContent = 'Exporting…';
 
   try {
-    // Server-side PDF generation — professional multi-page branded report
-    const res = await (window.AuthModule ? AuthModule.authenticatedFetch(`/export/pdf/${currentJobId}`) : fetch(`/export/pdf/${currentJobId}`));
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'PDF generation failed' }));
-      throw new Error(err.error || `HTTP ${res.status}`);
+    if (window.ExportModule?.exportChartPdf) {
+      const stats = await ExportModule.exportChartPdf({
+        results: currentResults,
+        jobId: currentJobId,
+        authFetch: _authFetch,
+      });
+      if (stats.mode === 'server') {
+        toast('success', 'PDF downloaded!', 'Generated via server fallback.');
+      } else {
+        const chartNote = stats.chartsFailed
+          ? `${stats.chartsEmbedded} chart(s) embedded (${stats.chartsFailed} skipped) · ${(stats.durationMs / 1000).toFixed(1)}s`
+          : `${stats.chartsEmbedded} chart(s) embedded · ${(stats.durationMs / 1000).toFixed(1)}s`;
+        toast('success', 'PDF downloaded!', chartNote);
+      }
+      return;
     }
-    const blob = await res.blob();
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement('a');
-    const filename = (currentResults?.filename || 'report').replace(/\.[^/.]+$/, '');
-    a.href         = url;
-    a.download     = `autolysis_${filename}.pdf`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    toast('success', 'PDF downloaded!', 'Professional report saved.');
+    await downloadServerPDF();
   } catch (err) {
-    console.error('PDF download error:', err);
     toast('error', 'PDF generation failed', err.message);
   } finally {
     _pdfBusy = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Download PDF`;
-    }
+    if (menuBtn) menuBtn.disabled = false;
+    if (labelSpan) labelSpan.textContent = _t('export_menu_btn', 'Export');
   }
 }
 
-
-async function downloadCleanedCSV() {
-  if (!currentJobId) {
-    return toast('warning', 'No dataset yet', 'Run analysis with Auto-clean enabled first.');
-  }
-  const btn = document.getElementById('download-cleaned-btn');
+async function downloadServerPDF() {
+  _setExportMenuOpen(false);
+  if (!currentJobId) return toast('warning', 'No report yet', 'Run analysis first.');
+  const btn = document.getElementById('export-server-pdf-btn');
   if (btn) btn.disabled = true;
   try {
-    const res = await (window.AuthModule
-      ? AuthModule.authenticatedFetch(`/export/cleaned/${currentJobId}`)
-      : fetch(`/export/cleaned/${currentJobId}`));
+    const res = await _authFetch(`/export/pdf/${encodeURIComponent(currentJobId)}`);
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Cleaned CSV unavailable' }));
-      throw new Error(err.error || `HTTP ${res.status}`);
+      const err = await res.json().catch(() => ({ error: 'PDF generation failed' }));
+      throw new Error(_formatHttpError(res, err, 'PDF generation failed'));
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const filename = (currentResults?.filename || 'dataset').replace(/\.[^/.]+$/, '');
+    const filename = (currentResults?.filename || 'report').replace(/\.[^/.]+$/, '');
     a.href = url;
-    a.download = `${filename}_cleaned.csv`;
+    a.download = `autolysis_${filename}.pdf`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    toast('success', 'Cleaned CSV downloaded!');
+    toast('success', 'Server PDF downloaded!', 'Executive report saved.');
   } catch (err) {
-    toast('error', 'Export failed', err.message);
+    toast('error', 'Server PDF failed', err.message);
   } finally {
     if (btn) btn.disabled = false;
   }
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+function exportStandaloneHtml() {
+  _setExportMenuOpen(false);
+  if (!currentResults) return toast('warning', 'No report yet', 'Run analysis first.');
+  try {
+    ExportModule.exportStandaloneHtml({ results: currentResults });
+    toast('success', 'HTML report downloaded!', 'Open it anytime — works offline for tables & narrative.');
+  } catch (err) {
+    toast('error', 'HTML export failed', err.message);
+  }
+}
+
+async function downloadCodeRecipe(format) {
+  _setExportMenuOpen(false);
+  if (!currentJobId) return toast('warning', 'No report yet', 'Run analysis first.');
+  const btnId = format === 'py' ? 'export-py-btn' : format === 'ipynb' ? 'export-ipynb-btn' : 'export-sql-btn';
+  const btn = document.getElementById(btnId);
+  if (btn) btn.disabled = true;
+  try {
+    await ExportModule.downloadRecipe({
+      jobId: currentJobId,
+      format,
+      filename: currentResults?.filename,
+      authFetch: _authFetch,
+    });
+    toast('success', `Exported .${format} recipe`, 'Deterministic, reproducible code (0 LLM tokens).');
+  } catch (err) {
+    toast('error', 'Recipe export failed', err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function downloadCleanedCSV() {
+  _setExportMenuOpen(false);
+  if (!currentJobId && !_lastSubmittedPreview?.rows?.length) {
+    return toast('warning', 'No dataset yet', 'Run analysis with Auto-clean enabled first.');
+  }
+  const btn = document.getElementById('download-cleaned-btn');
+  if (btn) btn.disabled = true;
+  try {
+    if (currentResults?.has_cleaned_csv && currentJobId) {
+      const res = await _authFetch(`/export/cleaned/${encodeURIComponent(currentJobId)}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Cleaned CSV unavailable' }));
+        throw new Error(_formatHttpError(res, err, 'Cleaned CSV unavailable'));
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const filename = (currentResults?.filename || 'dataset').replace(/\.[^/.]+$/, '');
+      a.href = url;
+      a.download = `${filename}_cleaned.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast('success', 'Cleaned CSV downloaded!');
+      return;
+    }
+    if (_lastSubmittedPreview?.rows?.length && window.ExportModule?.downloadClientCleanedCsv) {
+      const res = ExportModule.downloadClientCleanedCsv(_lastSubmittedPreview);
+      toast('info', 'Cleaned preview CSV exported', `Server CSV buffer unavailable — saved ${res.rowsAfter} sanitized preview row(s).`);
+      return;
+    }
+    throw new Error('Cleaned CSV is not available for this job.');
+  } catch (err) {
+    if (_lastSubmittedPreview?.rows?.length && window.ExportModule?.downloadClientCleanedCsv) {
+      const res = ExportModule.downloadClientCleanedCsv(_lastSubmittedPreview);
+      toast('warning', 'Used local preview fallback', `Saved ${res.rowsAfter} sanitized preview row(s).`);
+    } else {
+      toast('error', 'Export failed', err.message);
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function fmt(val) {
-  // Guard: null, undefined, and JavaScript NaN all display as dash
   if (val === null || val === undefined) return '\u2014';
   if (typeof val === 'number') {
-    if (Number.isNaN(val) || !Number.isFinite(val)) return '\u2014'; // NaN/Infinity → dash
+    if (Number.isNaN(val) || !Number.isFinite(val)) return '\u2014';
     return window.I18N
       ? I18N.formatNumber(val, { maximumFractionDigits: 3 })
       : val.toLocaleString(undefined, { maximumFractionDigits: 3 });
@@ -1059,14 +1886,20 @@ function fmt(val) {
   return String(val);
 }
 
-// Expose globals
+// Public globals
 window.startNewSession = startNewSession;
 window.copyShareLink = copyShareLink;
 window.shareReport = shareReport;
 window.downloadPDF = downloadPDF;
+window.downloadServerPDF = downloadServerPDF;
+window.exportStandaloneHtml = exportStandaloneHtml;
+window.downloadCodeRecipe = downloadCodeRecipe;
 window.downloadCleanedCSV = downloadCleanedCSV;
 window.loadSampleDataset = loadSampleDataset;
 window.switchTab = switchTab;
 window.cancelCurrentJob = cancelCurrentJob;
 window.dismissSchemaPreview = dismissSchemaPreview;
 window.confirmSchemaAndSubmit = confirmSchemaAndSubmit;
+window.openPayloadModal = openPayloadModal;
+window.closePayloadModal = closePayloadModal;
+window.copyPayloadJson = copyPayloadJson;

@@ -16,10 +16,14 @@ import os
 import io
 import csv
 import json
+import zipfile
+from datetime import date, datetime
+from decimal import Decimal
 import numpy as np
 import polars as pl
 import structlog
 from charset_normalizer import detect
+from sklearn.cluster import KMeans
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 
@@ -28,21 +32,116 @@ logger = structlog.get_logger()
 MAX_ROWS = 100_000   # Safety limit for very large files
 ML_SAMPLE = 5_000   # Max rows fed to sklearn (speed + memory)
 SUPPORTED_FORMATS = {"csv", "tsv", "json", "parquet", "xlsx"}
+MAX_XLSX_ZIP_ENTRIES = 500
+MAX_XLSX_UNCOMPRESSED_BYTES = int(os.getenv("MAX_XLSX_UNCOMPRESSED_MB", "100")) * 1024 * 1024
+MAX_XLSX_PREVIEW_COLS = 200
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # FILE READING  (Polars — multi-threaded, SIMD-accelerated)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _validate_xlsx_archive(file_path: str) -> None:
+    """Reject corrupted or decompression-bomb XLSX archives before openpyxl opens them."""
+    if not zipfile.is_zipfile(file_path):
+        raise ValueError("Uploaded file is not a valid XLSX archive.")
+    total_uncompressed = 0
+    with zipfile.ZipFile(file_path, "r") as zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_XLSX_ZIP_ENTRIES:
+            raise ValueError(f"XLSX workbook contains too many archive entries (>{MAX_XLSX_ZIP_ENTRIES}).")
+        for info in infos:
+            total_uncompressed += max(0, info.file_size)
+            if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise ValueError(
+                    "XLSX workbook expands beyond the safe memory limit. "
+                    "Please export the target sheet to CSV or upload a smaller workbook."
+                )
+
+
+def _normalize_column_names(raw_names: list) -> list[str]:
+    """Strip BOM/whitespace and deduplicate empty or colliding column names."""
+    seen: dict[str, int] = {}
+    new_names: list[str] = []
+    for idx, col in enumerate(raw_names):
+        clean = str(col if col is not None else "").lstrip("\ufeff").strip()
+        if not clean:
+            clean = f"column_{idx + 1}"
+        count = seen.get(clean, 0) + 1
+        seen[clean] = count
+        new_names.append(clean if count == 1 else f"{clean}_{count}")
+    return new_names
+
+
+def _json_safe_cell(val):
+    if val is None or isinstance(val, (bool, int, str)):
+        return val
+    if isinstance(val, float):
+        return None if (np.isnan(val) or np.isinf(val)) else val
+    if isinstance(val, (datetime, date)):
+        return val.isoformat()
+    if isinstance(val, Decimal):
+        f = float(val)
+        return None if (np.isnan(f) or np.isinf(f)) else f
+    return str(val)
+
+
 def list_excel_sheets(file_path: str) -> list[str]:
     """Return worksheet names from an XLSX file without loading cell contents."""
     import openpyxl
 
+    _validate_xlsx_archive(file_path)
     wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
     try:
         return list(wb.sheetnames)
     finally:
         wb.close()
+
+
+def preview_excel_sheet(
+    file_path: str,
+    sheet_name: str | None = None,
+    max_rows: int = 50,
+) -> dict:
+    """Safely stream only header + first ``max_rows`` rows from an XLSX worksheet."""
+    import openpyxl
+
+    _validate_xlsx_archive(file_path)
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        sheets = list(wb.sheetnames)
+        if not sheets:
+            raise ValueError("Workbook contains no sheets.")
+        active_sheet = sheet_name if sheet_name in sheets else sheets[0]
+        ws = wb[active_sheet]
+        raw_rows = list(ws.iter_rows(max_row=max_rows + 1, max_col=MAX_XLSX_PREVIEW_COLS, values_only=True))
+    finally:
+        wb.close()
+
+    if not raw_rows:
+        return {"sheets": sheets, "selected_sheet": active_sheet, "columns": [], "rows": []}
+
+    header_raw = list(raw_rows[0])
+    # Trim trailing empty header slots when trailing data cells are also empty
+    while header_raw and header_raw[-1] is None and all(
+        (len(r) < len(header_raw) or r[len(header_raw) - 1] is None) for r in raw_rows[1:]
+    ):
+        header_raw.pop()
+    columns = _normalize_column_names(header_raw)
+
+    rows = []
+    for raw in raw_rows[1:]:
+        if raw is None or all(v is None or v == "" for v in raw):
+            continue
+        padded = list(raw[:len(columns)]) + [None] * max(0, len(columns) - len(raw))
+        rows.append({col: _json_safe_cell(val) for col, val in zip(columns, padded)})
+
+    return {
+        "sheets": sheets,
+        "selected_sheet": active_sheet,
+        "columns": columns,
+        "rows": rows,
+    }
 
 
 def read_dataset(
@@ -136,15 +235,7 @@ def _detect_csv_delimiter(file_path: str, encoding: str) -> str:
 
 def _clean_column_names(df: pl.DataFrame) -> pl.DataFrame:
     """Strip BOM/whitespace and deduplicate empty or colliding column names."""
-    seen: dict[str, int] = {}
-    new_names: list[str] = []
-    for idx, col in enumerate(df.columns):
-        clean = str(col).lstrip("\ufeff").strip()
-        if not clean:
-            clean = f"column_{idx + 1}"
-        count = seen.get(clean, 0) + 1
-        seen[clean] = count
-        new_names.append(clean if count == 1 else f"{clean}_{count}")
+    new_names = _normalize_column_names(list(df.columns))
     if new_names != list(df.columns):
         df = df.rename(dict(zip(df.columns, new_names)))
     return df
@@ -307,7 +398,7 @@ def detect_anomalies_ml(df: pl.DataFrame) -> dict:
             contamination=contamination,
             n_estimators=100,
             random_state=42,
-            n_jobs=-1,
+            n_jobs=1,
         )
         labels = iso.fit_predict(X_scaled)
         scores = iso.decision_function(X_scaled)
@@ -408,22 +499,18 @@ def perform_clustering(df: pl.DataFrame) -> dict:
 
 
 def _kmeans(X: np.ndarray, k: int, max_iter: int = 50):
-    """Lightweight NumPy KMeans. Returns (centroids, labels, inertia)."""
-    rng = np.random.RandomState(42)
-    idx = rng.choice(len(X), k, replace=False)
-    centroids = X[idx].copy()
-    for _ in range(max_iter):
-        dists = np.linalg.norm(X[:, None] - centroids[None], axis=2)
-        labels = np.argmin(dists, axis=1)
-        new_c = np.array([
-            X[labels == i].mean(axis=0) if (labels == i).any() else centroids[i]
-            for i in range(k)
-        ])
-        if np.allclose(centroids, new_c, atol=1e-6):
-            break
-        centroids = new_c
-    dists = np.linalg.norm(X[:, None] - centroids[None], axis=2)
-    return centroids, labels.tolist(), float(np.min(dists, axis=1).sum())
+    """Memory-safe scikit-learn KMeans. Returns (centroids, labels, inertia)."""
+    km = KMeans(
+        n_clusters=k,
+        init="k-means++",
+        n_init=5,
+        max_iter=max_iter,
+        tol=1e-6,
+        random_state=42,
+        algorithm="lloyd",
+    )
+    labels = km.fit_predict(X)
+    return km.cluster_centers_, labels.tolist(), float(km.inertia_)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

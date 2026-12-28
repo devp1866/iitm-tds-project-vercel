@@ -1,15 +1,14 @@
 {% extends "base.html" %}
 
-{% block title %}Autolysis — Intelligent Data Analysis{% endblock %}
+{% block title %}Autolysis — Precision Automated Data Analysis{% endblock %}
 
 {% block nav_extra %}
 <script>
-  // Show "New Session" button only when results are shown
   document.addEventListener('DOMContentLoaded', () => {
     const observer = new MutationObserver(() => {
       const resultsVisible = !document.getElementById('results-section')?.classList.contains('hidden');
       const btn = document.getElementById('new-session-btn');
-      if (btn) btn.style.display = resultsVisible ? 'flex' : 'none';
+      if (btn) btn.style.display = resultsVisible ? 'inline-flex' : 'none';
     });
     const results = document.getElementById('results-section');
     if (results) observer.observe(results, { attributes: true });
@@ -18,156 +17,190 @@
 {% endblock %}
 
 {% block content %}
-<main>
+<main id="main-content">
 
-  <!-- ═══════════════════════════════════════ HERO / UPLOAD ═══════════════════ -->
+  <!-- ═══════════════════════════════════════ HERO / WORKBENCH ════════════════ -->
   <section id="hero-section">
-    <div class="hero">
-      <div class="hero-eyebrow">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-        <span data-i18n="hero_eyebrow">AI-Powered Analysis</span>
-      </div>
+    <div class="hero-shell">
+      <div class="hero">
 
-      <h1 class="hero-title">
-        Unlock <span class="gradient-text">Data Intelligence</span><br>Instantly
-      </h1>
+        <!-- Left column: editorial positioning + trust rail -->
+        <div class="hero-editorial">
+          <div class="hero-eyebrow">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span data-i18n="hero_eyebrow">AI-Powered Analysis</span>
+          </div>
 
-      <p class="hero-sub" data-i18n="hero_sub">
-        Upload your dataset and let Autolysis do the rest — statistical analysis,
-        interactive charts, ML anomaly detection, and AI-generated insights in seconds.
-      </p>
+          <h1 class="hero-title">
+            Turn raw datasets into <span class="gradient-text">auditable insights</span>.
+          </h1>
 
-      <!-- Guest Demo Notice (visible when auth is enabled and user is not signed in) -->
-      <div id="guest-auth-banner" class="guest-banner hidden" role="status">
-        <span>🔒 <strong>Guest Demo Mode:</strong> Sign in to upload your own datasets — or try the Demo CSV below without signing in.</span>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="AuthModule.open('Sign in to upload your own datasets.')">Sign in</button>
-      </div>
+          <p class="hero-sub" data-i18n="hero_sub">
+            Upload your dataset and let Autolysis do the rest — statistical analysis,
+            interactive charts, ML anomaly detection, and AI-generated insights in seconds.
+          </p>
 
-      <!-- Upload Zone -->
-      <div id="upload-zone" class="upload-zone" role="button" aria-label="Upload dataset file" tabindex="0">
-        <input type="file" id="file-input" class="hidden" accept=".csv,.tsv,.json,.parquet,.xlsx">
+          <!-- Trust Instrument Rail -->
+          <div class="trust-rail" role="list" aria-label="Privacy and architecture guarantees">
+            <div class="trust-item" role="listitem">
+              <div class="trust-item-head">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                <span data-i18n="trust_badge_aggregate">Aggregate-only AI</span>
+              </div>
+              <span class="trust-item-sub">0 raw rows sent. Inspect exact JSON per job.</span>
+            </div>
+            <div class="trust-item" role="listitem">
+              <div class="trust-item-head trust-item-sky">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                <span data-i18n="trust_badge_ephemeral">2-hr ephemeral</span>
+              </div>
+              <span class="trust-item-sub">Temp files wiped immediately after analysis.</span>
+            </div>
+            <div class="trust-item" role="listitem">
+              <div class="trust-item-head trust-item-peach">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                <span data-i18n="trust_badge_local_preview">Local guest preview</span>
+              </div>
+              <span class="trust-item-sub">Check CSV, TSV &amp; JSON with 0 bytes uploaded.</span>
+            </div>
+          </div>
 
-        <div class="upload-icon" id="upload-icon">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--clr-sky)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/>
-            <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/>
-          </svg>
+          <!-- Capability strip -->
+          <div class="hero-capabilities" aria-label="Included capabilities">
+            <span class="badge badge-sky">Plotly Charts</span>
+            <span class="badge badge-mint">Isolation Forest</span>
+            <span class="badge badge-peach">Streaming AI Chat</span>
+            <span class="badge badge-slate">7 Languages &amp; RTL</span>
+          </div>
         </div>
-        <div class="upload-title" id="upload-title" data-i18n="upload_title">Drop your dataset here</div>
-        <div class="upload-sub" id="upload-sub" data-i18n="upload_sub">or click to browse your files</div>
 
-        <!-- File preview (shown after file is picked) -->
-        <div id="file-preview" class="file-preview hidden">
-          <div class="file-preview-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--clr-mint)" stroke-width="2" stroke-linecap="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
-            </svg>
+        <!-- Right column: interactive upload workbench -->
+        <div class="workbench-panel">
+          <div class="workbench-header">
+            <span>DATA_INGEST // MAX 50 MB</span>
+            <span class="workbench-status">
+              <span class="workbench-status-dot" aria-hidden="true"></span>
+              READY
+            </span>
           </div>
-          <div class="file-preview-info">
-            <span id="preview-name" class="file-preview-name"></span>
-            <span id="preview-size" class="file-preview-size"></span>
+
+          <!-- Guest Demo Notice -->
+          <div id="guest-auth-banner" class="guest-banner hidden" role="status">
+            <span class="guest-banner-copy" data-i18n="guest_banner_text">
+              Guest Mode: Preview CSV/TSV/JSON locally (0 bytes uploaded) or run the Demo CSV without signing in.
+            </span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="AuthModule.open('Sign in to analyze your own datasets.')" data-i18n="nav_signin">Sign in</button>
           </div>
-          <button id="remove-file-btn" class="remove-file-btn" title="Remove file" aria-label="Remove file">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
+
+          <!-- Upload Zone -->
+          <div id="upload-zone" class="upload-zone" role="button" aria-label="Upload or preview dataset file" tabindex="0">
+            <input type="file" id="file-input" class="hidden" accept=".csv,.tsv,.json,.parquet,.xlsx">
+
+            <div class="upload-icon" id="upload-icon" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/>
+                <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/>
+              </svg>
+            </div>
+            <div class="upload-title" id="upload-title" data-i18n="upload_title">Drop your dataset here</div>
+            <div class="upload-sub" id="upload-sub" data-i18n="upload_sub">or click to browse your files</div>
+
+            <!-- File preview chip -->
+            <div id="file-preview" class="file-preview hidden">
+              <div class="file-preview-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
+                </svg>
+              </div>
+              <div class="file-preview-info">
+                <span id="preview-name" class="file-preview-name"></span>
+                <span id="preview-size" class="file-preview-size"></span>
+              </div>
+              <button id="remove-file-btn" type="button" class="remove-file-btn" title="Remove file" aria-label="Remove file">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+
+            <div class="file-badges">
+              <span class="badge badge-sky">CSV</span>
+              <span class="badge badge-mint">TSV</span>
+              <span class="badge badge-peach">JSON</span>
+              <span class="badge badge-sky">Parquet</span>
+              <span class="badge badge-mint">XLSX</span>
+            </div>
+          </div>
+
+          <!-- Auto-clean toggle -->
+          <div class="clean-toggle-row" id="clean-toggle-row">
+            <label class="clean-toggle-label" for="clean-toggle">
+              <div class="toggle-switch">
+                <input type="checkbox" id="clean-toggle" role="switch">
+                <span class="toggle-slider"></span>
+              </div>
+              <div class="toggle-text">
+                <span class="toggle-title" data-i18n="clean_title">Auto-clean data before analysis</span>
+                <span class="toggle-desc" data-i18n="clean_desc">Drops near-empty columns, fills missing values with median, parses dates</span>
+              </div>
+            </label>
+          </div>
+
+          <!-- Sample dataset CTA -->
+          <div class="sample-row">
+            <span class="sample-prompt" data-i18n="sample_prompt">No file handy?</span>
+            <button type="button" id="try-sample-btn" class="btn btn-secondary btn-sm" onclick="loadSampleDataset()">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span data-i18n="sample_btn">Try Sample Dataset (SaaS Orders)</span>
+            </button>
+          </div>
         </div>
 
-        <div class="file-badges">
-          <span class="badge badge-sky">CSV</span>
-          <span class="badge badge-mint">TSV</span>
-          <span class="badge badge-peach">JSON</span>
-          <span class="badge badge-sky">Parquet</span>
-          <span class="badge badge-mint">XLSX</span>
-          <span class="badge badge-slate">Max 50MB</span>
-        </div>
-      </div>
-
-      <!-- ✨ Optional Data Cleaning Toggle -->
-      <div class="clean-toggle-row" id="clean-toggle-row">
-        <label class="clean-toggle-label" for="clean-toggle">
-          <div class="toggle-switch">
-            <input type="checkbox" id="clean-toggle" role="switch">
-            <span class="toggle-slider"></span>
-          </div>
-          <div class="toggle-text">
-            <span class="toggle-title" data-i18n="clean_title">✨ Auto-clean data before analysis</span>
-            <span class="toggle-desc" data-i18n="clean_desc">Drops near-empty columns, fills missing values with median, parses dates</span>
-          </div>
-        </label>
-      </div>
-
-      <!-- Guided First-Use Sample Dataset -->
-      <div style="margin-top:14px; display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap;">
-        <span style="font-size:0.82rem; color:var(--clr-text-muted);" data-i18n="sample_prompt">No file handy?</span>
-        <button type="button" id="try-sample-btn" class="btn btn-secondary btn-sm" onclick="loadSampleDataset()">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-          <span data-i18n="sample_btn">Try Sample Dataset (SaaS Orders)</span>
-        </button>
-      </div>
-
-      <!-- Feature pills -->
-      <div class="feature-pills">
-        <span class="badge badge-sky">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-          Interactive Charts
-        </span>
-        <span class="badge badge-mint">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-          AI Chat
-        </span>
-        <span class="badge badge-peach">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-          Anomaly Detection
-        </span>
-        <span class="badge badge-sky">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-          Share Reports
-        </span>
       </div>
     </div>
   </section>
 
   <!-- ═══════════════════════════════════════ PROGRESS ════════════════════════ -->
-  <section id="progress-section" class="hidden" style="padding-top: 80px;" aria-live="polite" aria-label="Analysis progress">
+  <section id="progress-section" class="hidden section-padded" aria-live="polite" aria-label="Analysis progress">
     <div class="container-sm">
-      <div class="progress-container">
+      <div class="progress-card progress-container">
+        <div class="section-kicker mb-sm">PIPELINE ACTIVE</div>
         <h2 style="font-size:1.5rem; font-weight:700; margin-bottom:8px;" data-i18n="progress_title">Analyzing Your Data</h2>
-        <p class="text-muted mb-lg" data-i18n="progress_sub">Sit tight — this usually takes 15–45 seconds</p>
+        <p class="text-muted" data-i18n="progress_sub">Sit tight — this usually takes 15–45 seconds</p>
 
-        <!-- Stage dots -->
-        <div class="progress-stages mb-lg" role="list">
+        <div class="progress-stages" role="list">
           <div class="stage active" id="stage-0-wrap" role="listitem">
-            <div class="stage-dot" id="stage-0">
+            <div class="stage-dot" id="stage-0" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg>
             </div>
             <span class="stage-label">Reading</span>
           </div>
           <div class="stage" id="stage-1-wrap" role="listitem">
-            <div class="stage-dot" id="stage-1">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+            <div class="stage-dot" id="stage-1" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
             </div>
             <span class="stage-label">Statistics</span>
           </div>
           <div class="stage" id="stage-2-wrap" role="listitem">
-            <div class="stage-dot" id="stage-2">
+            <div class="stage-dot" id="stage-2" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94"/></svg>
             </div>
             <span class="stage-label">ML Analysis</span>
           </div>
           <div class="stage" id="stage-3-wrap" role="listitem">
-            <div class="stage-dot" id="stage-3">
+            <div class="stage-dot" id="stage-3" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
             </div>
             <span class="stage-label">Charts</span>
           </div>
           <div class="stage" id="stage-4-wrap" role="listitem">
-            <div class="stage-dot" id="stage-4">
+            <div class="stage-dot" id="stage-4" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 12h8M12 8v8"/></svg>
             </div>
             <span class="stage-label">AI Story</span>
           </div>
           <div class="stage" id="stage-5-wrap" role="listitem">
-            <div class="stage-dot" id="stage-5">✓</div>
+            <div class="stage-dot" id="stage-5" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
             <span class="stage-label">Done</span>
           </div>
         </div>
@@ -178,15 +211,14 @@
         <div class="progress-label" id="progress-label" aria-live="polite">Starting analysis...</div>
         <div class="progress-pct" id="progress-pct">0%</div>
 
-        <!-- Cancel button -->
         <button
           id="cancel-job-btn"
-          class="btn btn-ghost btn-sm"
+          type="button"
+          class="btn btn-ghost btn-sm mt-lg"
           onclick="cancelCurrentJob()"
-          style="margin-top:20px; color:var(--clr-text-muted); font-size:0.8rem;"
           aria-label="Cancel analysis"
         >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="vertical-align:middle;margin-right:4px" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           <span data-i18n="progress_cancel">Cancel analysis</span>
         </button>
       </div>
@@ -194,87 +226,126 @@
   </section>
 
   <!-- ═══════════════════════════════════════ RESULTS ════════════════════════ -->
-  <section id="results-section" class="hidden" style="padding-top: 80px; padding-bottom: 60px;">
+  <section id="results-section" class="hidden section-padded">
     <div class="container">
 
-      <!-- Header -->
+      <!-- Results Header -->
       <div class="results-header">
-        <div>
+        <div class="results-title-block">
           <h2 class="results-title" id="result-filename">Analysis Report</h2>
           <p class="results-meta" id="result-meta"></p>
         </div>
         <div class="results-actions">
-          <!-- Share URL bar & Share actions -->
           <div class="share-bar">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--clr-sky)" stroke-width="2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
             <input class="share-url" id="share-url-input" readonly placeholder="Share link loading..." aria-label="Share URL">
-            <button class="btn btn-secondary btn-sm" onclick="copyShareLink()" aria-label="Copy share link" data-i18n="btn_copy">Copy</button>
-            <a id="open-share-link" class="btn btn-ghost btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer" aria-label="Open shareable report page" title="Open shareable report link">↗ Open</a>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyShareLink()" aria-label="Copy share link" data-i18n="btn_copy">Copy</button>
+            <a id="open-share-link" class="btn btn-ghost btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer" aria-label="Open shareable report page" title="Open shareable report link">Open</a>
           </div>
-          <button class="btn btn-secondary btn-sm" id="share-report-btn" onclick="shareReport()" aria-label="Share report link">
+          <button type="button" class="btn btn-secondary btn-sm" id="inspect-payload-btn" onclick="openPayloadModal(this)" aria-label="Inspect exact payload sent to AI">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span data-i18n="btn_inspect_payload">What gets sent to AI?</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="share-report-btn" onclick="shareReport()" aria-label="Share report link">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
             Share
           </button>
-          <button class="btn btn-secondary btn-sm hidden" id="download-cleaned-btn" onclick="downloadCleanedCSV()" aria-label="Download cleaned CSV">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span data-i18n="btn_cleaned_csv">Cleaned CSV</span>
-          </button>
-          <button class="btn btn-primary btn-sm" id="download-pdf-btn" onclick="downloadPDF()" aria-label="Download PDF report">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span data-i18n="btn_download_pdf">Download PDF</span>
-          </button>
+          <div id="export-menu-wrap" class="export-menu-wrap">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm export-menu-btn"
+              id="export-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="export-menu-dropdown"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="export_menu_btn">Export</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div id="export-menu-dropdown" class="export-menu-dropdown hidden" role="menu" aria-labelledby="export-menu-btn">
+              <div class="export-menu-group" role="presentation" data-i18n="export_menu_group_reports">Reports</div>
+              <button type="button" class="export-menu-item" id="download-pdf-btn" role="menuitem" onclick="downloadPDF()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                <span data-i18n="export_pdf_charts">PDF with Charts (client-side)</span>
+              </button>
+              <button type="button" class="export-menu-item" id="export-server-pdf-btn" role="menuitem" onclick="downloadServerPDF()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/></svg>
+                <span data-i18n="export_pdf_server">Server PDF (fallback)</span>
+              </button>
+              <button type="button" class="export-menu-item" id="export-html-btn" role="menuitem" onclick="exportStandaloneHtml()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                <span data-i18n="export_html">Standalone HTML (.html)</span>
+              </button>
+              <div class="export-menu-sep" role="separator"></div>
+              <div class="export-menu-group" role="presentation" data-i18n="export_menu_group_code">Reproducible Code (0 LLM tokens)</div>
+              <button type="button" class="export-menu-item" id="export-py-btn" role="menuitem" onclick="downloadCodeRecipe('py')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                <span data-i18n="export_py">Python Script (.py)</span>
+              </button>
+              <button type="button" class="export-menu-item" id="export-ipynb-btn" role="menuitem" onclick="downloadCodeRecipe('ipynb')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-peach)" stroke-width="2" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                <span data-i18n="export_ipynb">Jupyter Notebook (.ipynb)</span>
+              </button>
+              <button type="button" class="export-menu-item" id="export-sql-btn" role="menuitem" onclick="downloadCodeRecipe('sql')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                <span data-i18n="export_sql">DuckDB / SQL (.sql)</span>
+              </button>
+              <div class="export-menu-sep" role="separator"></div>
+              <div class="export-menu-group" role="presentation" data-i18n="export_menu_group_data">Data</div>
+              <button type="button" class="export-menu-item hidden" id="download-cleaned-btn" role="menuitem" onclick="downloadCleanedCSV()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+                <span data-i18n="export_cleaned_csv">Cleaned CSV (.csv)</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
-      <!-- Cleaning Summary Banner (shown only when auto-clean ran) -->
-      <div id="cleaning-summary-banner" class="card hidden" style="margin-bottom:18px; padding:14px 18px; border-color:rgba(186,255,245,0.28);" role="region" aria-label="Data cleaning summary"></div>
+      <!-- Cleaning Summary Banner -->
+      <div id="cleaning-summary-banner" class="cleaning-banner-card hidden" role="region" aria-label="Data cleaning summary"></div>
 
       <!-- Tab bar -->
       <div class="tab-bar mb-lg" role="tablist" aria-label="Report sections">
-        <button class="tab-btn active" id="tab-btn-report" data-tab="report" role="tab" aria-selected="true" aria-controls="panel-report">
+        <button type="button" class="tab-btn active" id="tab-btn-report" data-tab="report" role="tab" aria-selected="true" aria-controls="panel-report">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           <span data-i18n="tab_report">Report</span>
         </button>
-        <button class="tab-btn" id="tab-btn-charts" data-tab="charts" role="tab" aria-selected="false" aria-controls="panel-charts">
+        <button type="button" class="tab-btn" id="tab-btn-charts" data-tab="charts" role="tab" aria-selected="false" aria-controls="panel-charts">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           <span data-i18n="tab_charts">Charts</span>
         </button>
-        <button class="tab-btn" id="tab-btn-anomalies" data-tab="anomalies" role="tab" aria-selected="false" aria-controls="panel-anomalies">
+        <button type="button" class="tab-btn" id="tab-btn-anomalies" data-tab="anomalies" role="tab" aria-selected="false" aria-controls="panel-anomalies">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
           <span data-i18n="tab_anomalies">Anomalies</span>
         </button>
-        <button class="tab-btn" id="tab-btn-stats" data-tab="stats" role="tab" aria-selected="false" aria-controls="panel-stats">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        <button type="button" class="tab-btn" id="tab-btn-stats" data-tab="stats" role="tab" aria-selected="false" aria-controls="panel-stats">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
           <span data-i18n="tab_stats">Column Stats</span>
         </button>
       </div>
 
       <!-- Tab Panels -->
-
-      <!-- Report -->
       <div class="tab-panel active" id="panel-report" data-panel="report" role="tabpanel" aria-labelledby="tab-btn-report">
         <div class="card card-pad markdown-body" id="tab-report-content"></div>
       </div>
 
-      <!-- Charts -->
       <div class="tab-panel" id="panel-charts" data-panel="charts" role="tabpanel" aria-labelledby="tab-btn-charts">
         <div id="charts-grid" class="charts-grid"></div>
       </div>
 
-      <!-- Anomalies -->
       <div class="tab-panel" id="panel-anomalies" data-panel="anomalies" role="tabpanel" aria-labelledby="tab-btn-anomalies">
         <div class="card card-pad" id="anomaly-summary">
           <p class="text-muted">Loading anomaly data...</p>
         </div>
       </div>
 
-      <!-- Stats Table -->
       <div class="tab-panel" id="panel-stats" data-panel="stats" role="tabpanel" aria-labelledby="tab-btn-stats">
-        <div class="card">
-          <div style="padding:16px 20px; border-bottom:1px solid var(--clr-border); display:flex; align-items:center; gap:10px;">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--clr-sky)" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+        <div class="card" style="overflow:hidden;">
+          <div class="stats-card-head">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
             <span style="font-weight:600; font-size:0.9rem;">Column Statistics</span>
-            <span class="text-xs text-muted" style="margin-left:auto">Click a column name for AI deep-dive</span>
+            <span class="stats-card-hint">Click or press Enter on a column name for AI deep-dive</span>
           </div>
           <div class="stats-table-wrap">
             <table class="stats-table">
@@ -282,7 +353,7 @@
                 <tr>
                   <th>Column</th>
                   <th>Type</th>
-                  <th>Unique Values</th>
+                  <th style="text-align:end;">Unique Values</th>
                   <th>Missing</th>
                   <th>Key Stats</th>
                 </tr>
@@ -300,25 +371,73 @@
 
 <!-- ═══════════════════════ SCHEMA PREVIEW MODAL ═══════════════════════════ -->
 <div id="schema-preview-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="schema-preview-title">
-  <div class="modal" style="max-width:680px; width:95%; max-height:85vh; display:flex; flex-direction:column;">
+  <div class="modal" style="max-width:720px;">
     <div class="modal-header">
       <div>
-        <h3 class="modal-title" id="schema-preview-title" data-i18n="preview_title">📋 Dataset Preview</h3>
-        <p style="margin:0; color:var(--clr-text-muted); font-size:0.8rem;" id="schema-file-info"></p>
+        <h3 class="modal-title" id="schema-preview-title" data-i18n="preview_title">Dataset Preview</h3>
+        <p class="modal-subtitle" id="schema-file-info"></p>
       </div>
-      <button class="btn btn-ghost btn-sm" onclick="dismissSchemaPreview()" aria-label="Close preview">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="dismissSchemaPreview()" aria-label="Close preview">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
-    <div class="modal-body" id="schema-preview-body" style="overflow-y:auto; flex:1;">
-      <!-- Filled by JS -->
+    <div class="modal-body">
+      <div id="cleaning-checklist-panel" class="cleaning-checklist hidden"></div>
+      <div id="schema-preview-body">
+        <!-- Filled by JS -->
+      </div>
     </div>
-    <div style="padding:16px 24px; display:flex; gap:10px; border-top:1px solid var(--clr-border); flex-shrink:0;">
-      <button class="btn btn-primary" id="schema-confirm-btn" onclick="confirmSchemaAndSubmit()">
+    <div class="modal-footer">
+      <button type="button" class="btn btn-primary" id="schema-confirm-btn" onclick="confirmSchemaAndSubmit()">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-        <span data-i18n="preview_start">Start Analysis</span>
+        <span id="schema-confirm-label" data-i18n="preview_start">Start Analysis</span>
       </button>
-      <button class="btn btn-ghost" onclick="dismissSchemaPreview()" data-i18n="preview_pick_other">Pick different file</button>
+      <button type="button" class="btn btn-ghost" onclick="dismissSchemaPreview()" data-i18n="preview_pick_other">Pick different file</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════ INSPECT AI PAYLOAD MODAL (P1.M2.T2) ════════════ -->
+<div id="payload-modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="payload-modal-title">
+  <div class="modal payload-modal">
+    <div class="modal-header">
+      <div>
+        <h3 class="modal-title" id="payload-modal-title" data-i18n="payload_modal_title">What Gets Sent to AI</h3>
+        <p class="modal-subtitle">GET /api/payload/&lt;job_id&gt;</p>
+      </div>
+      <button type="button" id="payload-close-btn" class="btn btn-ghost btn-sm" onclick="closePayloadModal()" aria-label="Close AI payload dialog">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="payload-meta-row">
+        <span class="badge badge-zero-rows" id="payload-zero-badge">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+          <span id="payload-zero-text" data-i18n="payload_zero_rows">0 raw rows included</span>
+        </span>
+        <span class="badge badge-slate" id="payload-meta-pill">—</span>
+      </div>
+
+      <p class="payload-note" id="payload-modal-note" data-i18n="payload_modal_note">
+        Autolysis strips top_anomalies raw rows, df_parquet, and any unknown fields server-side before calling Gemini. Only these aggregate statistics leave the server.
+      </p>
+
+      <div id="payload-status-area" class="payload-status hidden" role="status"></div>
+
+      <div id="payload-json-wrap" class="hidden">
+        <div class="payload-toolbar">
+          <span class="payload-stats" id="payload-stats-text"></span>
+          <button type="button" id="payload-copy-btn" class="btn btn-secondary btn-sm" onclick="copyPayloadJson()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span id="payload-copy-label" data-i18n="payload_copy_btn">Copy JSON</span>
+          </button>
+        </div>
+        <pre class="payload-json-pre" dir="ltr"><code id="payload-json-code"></code></pre>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="closePayloadModal()">Close</button>
+      <a href="/privacy#gemini" class="text-xs" style="margin-inline-start:auto;" data-i18n="footer_privacy">Privacy &amp; Terms</a>
     </div>
   </div>
 </div>
@@ -326,32 +445,30 @@
 <!-- ═══════════════════════ AI CHAT DRAWER ════════════════════════════════ -->
 <aside id="chat-drawer" class="chat-drawer" aria-label="AI chat assistant" role="complementary">
 
-  <!-- Header -->
   <div class="chat-header">
     <div class="chat-header-left">
       <div class="chat-avatar" aria-hidden="true">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0a1520" stroke-width="2.5"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#081119" stroke-width="2.4"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
       </div>
-      <div>
+      <div style="min-width:0;">
         <div class="chat-title">Autolysis AI</div>
         <div class="chat-subtitle" id="chat-dataset-name" data-i18n="chat_subtitle">Ask about your data</div>
       </div>
     </div>
     <div class="chat-header-actions">
-      <!-- Model badge / mode toggle -->
-      <div class="chat-model-badge" id="chat-model-badge" onclick="ChatModule.toggleAgentMode()" title="Click to switch between Fast & Agent modes">
+      <div class="chat-model-badge" id="chat-model-badge" onclick="ChatModule.toggleAgentMode()" title="Click to switch between Fast &amp; Agent modes">
         <span class="chat-model-dot" id="chat-model-dot"></span>
-        <span id="chat-mode-label">⚡ Fast</span>
+        <span id="chat-mode-label">Fast</span>
       </div>
-      <!-- Mode Guide Toggle -->
-      <button class="chat-icon-btn" onclick="ChatModule.toggleModeGuide()" title="Fast vs Agent mode guide" aria-label="Compare Fast and Agent modes">?</button>
-      <!-- Clear history -->
-      <button class="chat-icon-btn" onclick="ChatModule.clearHistory()" title="Clear conversation" aria-label="Clear conversation">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+      <button type="button" class="chat-icon-btn" id="chat-inspect-payload-btn" onclick="openPayloadModal(this)" title="What gets sent to AI?" aria-label="Inspect AI payload">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       </button>
-      <!-- Close -->
-      <button class="chat-icon-btn" onclick="ChatModule.closeDrawer()" aria-label="Close chat">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      <button type="button" class="chat-icon-btn" onclick="ChatModule.toggleModeGuide()" title="Fast vs Agent mode guide" aria-label="Compare Fast and Agent modes">?</button>
+      <button type="button" class="chat-icon-btn" onclick="ChatModule.clearHistory()" title="Clear conversation" aria-label="Clear conversation">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+      </button>
+      <button type="button" class="chat-icon-btn" onclick="ChatModule.closeDrawer()" aria-label="Close chat">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
   </div>
@@ -359,17 +476,17 @@
   <!-- Fast vs Agent Mode Guide -->
   <div id="chat-mode-guide" class="chat-mode-guide" aria-label="AI chat mode comparison">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-      <strong style="color:var(--clr-sky);font-size:0.74rem;">Choose your reply style</strong>
-      <button type="button" onclick="ChatModule.toggleModeGuide()" style="background:none;border:none;color:var(--clr-text-muted);cursor:pointer;font-size:0.7rem;" aria-label="Hide mode guide">Hide</button>
+      <strong style="color:var(--accent-sky);font-size:0.75rem;">Choose your reply style</strong>
+      <button type="button" onclick="ChatModule.toggleModeGuide()" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:0.72rem;" aria-label="Hide mode guide">Hide</button>
     </div>
     <div class="mode-guide-grid">
       <div class="mode-guide-card active" id="guide-card-fast">
-        <div class="mode-guide-title">⚡ Fast Mode</div>
+        <div class="mode-guide-title">Fast Mode</div>
         <div class="mode-guide-desc">1–2s streaming insights from stats, trends &amp; anomalies.</div>
         <button type="button" class="mode-try-btn" onclick="ChatModule.runModeSuggestion(false, 'Explain the key patterns and anomalies in plain language')">Try: Trends &amp; why →</button>
       </div>
       <div class="mode-guide-card" id="guide-card-agent">
-        <div class="mode-guide-title">🤖 Agent Mode <span id="agent-server-status" style="font-weight:400;font-size:0.65rem;color:var(--clr-mint);"></span></div>
+        <div class="mode-guide-title">Agent Mode <span id="agent-server-status" style="font-weight:400;font-size:0.68rem;color:var(--accent-mint);"></span></div>
         <div class="mode-guide-desc">Executes Python/Pandas on rows for exact filtering &amp; totals.</div>
         <button type="button" class="mode-try-btn" onclick="ChatModule.runModeSuggestion(true, 'Calculate exact row counts and average metrics grouped by category')">Try: Exact math →</button>
       </div>
@@ -378,10 +495,9 @@
 
   <!-- Message list -->
   <div class="chat-messages" id="chat-messages" role="log" aria-label="Chat messages">
-    <!-- Welcome state (shown before first message) -->
     <div id="chat-welcome" class="chat-welcome">
-      <div class="chat-welcome-icon">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="rgba(186,223,255,0.7)" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      <div class="chat-welcome-icon" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
       </div>
       <p class="chat-welcome-title" data-i18n="chat_welcome_title">Ask AI about your data</p>
       <p class="chat-welcome-sub" data-i18n="chat_welcome_sub">I can find patterns, explain anomalies, suggest insights, and run exact calculations on your dataset.</p>
@@ -397,7 +513,7 @@
   <!-- Input area -->
   <div class="chat-input-area">
     <div class="mode-suggest-bar" id="chat-mode-suggest">
-      <span id="chat-mode-suggest-text">⚡ Fast: Best for summaries, trends, chart meaning &amp; recommendations</span>
+      <span id="chat-mode-suggest-text">Fast: Best for summaries, trends, chart meaning &amp; recommendations</span>
     </div>
     <div class="chat-input-row">
       <textarea
@@ -408,17 +524,17 @@
         rows="1"
         aria-label="Chat input"
       ></textarea>
-      <button class="chat-send-btn" id="chat-send-btn" onclick="ChatModule.sendMessage()" aria-label="Send message">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      <button type="button" class="chat-send-btn" id="chat-send-btn" onclick="ChatModule.sendMessage()" aria-label="Send message">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
       </button>
     </div>
     <div class="chat-input-footer">
       <div class="chat-mode-toggle">
-        <label class="toggle-switch" style="transform:scale(0.75);">
+        <label class="toggle-switch" style="transform:scale(0.75); transform-origin: center;">
           <input type="checkbox" id="agent-mode-toggle" onchange="ChatModule.setAgentMode(this.checked)">
           <span class="toggle-slider"></span>
         </label>
-        <span id="agent-mode-label" style="white-space:nowrap; font-size:0.7rem;">⚡ Fast mode</span>
+        <span id="agent-mode-label" style="white-space:nowrap;">Fast mode</span>
       </div>
       <span class="chat-hint" data-i18n="chat_hint">Enter to send · Shift+Enter for newline</span>
     </div>
@@ -428,13 +544,14 @@
 
 <!-- Chat FAB -->
 <button
+  type="button"
   id="chat-fab"
   class="chat-fab hidden"
   onclick="ChatModule.toggleDrawer()"
   aria-label="Open AI chat"
   title="Ask AI about your data"
 >
-  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
   <span class="chat-fab-badge" id="chat-fab-badge"></span>
 </button>
 
@@ -443,20 +560,15 @@
   <div class="modal">
     <div class="modal-header">
       <h3 class="modal-title" id="column-modal-title">Column Analysis</h3>
-      <button class="btn btn-ghost btn-sm" onclick="ChartsModule.closeColumnModal()" aria-label="Close modal">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="ChartsModule.closeColumnModal()" aria-label="Close modal">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
     <div class="modal-body">
-      <!-- AI Insight -->
       <div style="margin-bottom:20px;">
-        <div style="font-size:0.8rem; font-weight:600; color:var(--clr-text-muted); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:10px;">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--clr-mint)" stroke-width="2" style="vertical-align:middle;margin-right:4px"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/></svg>
-          AI Insight
-        </div>
+        <div class="section-kicker" style="margin-bottom:10px;">AI Insight</div>
         <div id="column-modal-insight" class="card card-pad" style="padding:16px; font-size:0.875rem;"></div>
       </div>
-      <!-- Charts -->
       <div id="column-modal-charts"></div>
     </div>
   </div>

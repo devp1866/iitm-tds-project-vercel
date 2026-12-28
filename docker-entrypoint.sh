@@ -1,9 +1,11 @@
 #!/bin/sh
 set -eu
 
-# Web and worker share only the container's short-lived /tmp files. Redis
-# carries the queue and TTL-bound upload payloads for small queued uploads.
-if [ "${JOB_QUEUE_MODE:-auto}" != "thread" ] && [ -n "${UPSTASH_REDIS_TCP_URL:-}" ]; then
+# Web and worker share only the container's short-lived /tmp files.
+# Default to single-process thread mode on 512 MB instances (Render free tier)
+# to avoid duplicating Python/Polars/sklearn RSS. Set JOB_QUEUE_MODE=auto or
+# redis only on instances with >= 1 GB RAM.
+if [ "${JOB_QUEUE_MODE:-thread}" != "thread" ] && [ -n "${UPSTASH_REDIS_TCP_URL:-}" ]; then
   python -m jobs.worker &
 fi
 

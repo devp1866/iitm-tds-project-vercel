@@ -20,6 +20,7 @@ import structlog
 import markdown as md_lib
 from datetime import datetime
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from services.llm import get_llm_config
 
 logger = structlog.get_logger()
 
@@ -76,6 +77,7 @@ def generate_pdf(report_data: dict, context: dict) -> bytes:
         autoescape=select_autoescape(["html", "xml"]),
     )
     template = env.get_template("pdf_report.html")
+    llm_cfg = get_llm_config()
     html_content = template.render(
         filename=filename,
         generated_at=datetime.now().strftime("%B %d, %Y at %H:%M"),
@@ -89,6 +91,8 @@ def generate_pdf(report_data: dict, context: dict) -> bytes:
         top_anomalies=top_anomalies[:5],
         cleaning_report=cleaning_rep,
         cat_agg=context.get("cat_aggregates", {}),
+        gemini_model=llm_cfg["primary_model"],
+        llm_backend=llm_cfg["backend"],
     )
 
     logger.info("generating_pdf", filename=filename, html_len=len(html_content))

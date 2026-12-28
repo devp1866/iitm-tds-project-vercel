@@ -34,6 +34,8 @@ services:
         value: "5"
       - key: WEB3FORMS_KEY
         sync: false
+      - key: GEMINI_BACKEND
+        value: "aistudio"   # Set to "vertex" (+ GOOGLE_CLOUD_PROJECT/LOCATION) for Vertex AI ZDR
       - key: GEMINI_PRIMARY_MODEL
         value: "gemini-3.5-flash-lite"
       - key: GEMINI_FALLBACK_MODEL
@@ -59,7 +61,11 @@ services:
       - key: FIREBASE_CHECK_REVOKED
         value: "false"
       - key: JOB_QUEUE_MODE
-        value: "auto"
+        value: "thread"     # Single OS process default for 512 MB RAM; use auto/redis on >= 1 GB
+      - key: MAX_CONCURRENT_JOBS
+        value: "1"
+      - key: MAX_XLSX_PREVIEW_MB
+        value: "10"
       - key: TRANSIENT_TTL_SECONDS
         value: "7200"
       - key: JOB_TIMEOUT_SECONDS

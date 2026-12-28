@@ -1,57 +1,106 @@
 {% extends "base.html" %}
-{% block title %}Privacy & Terms — Autolysis{% endblock %}
+{% block title %}Privacy &amp; Terms — Autolysis{% endblock %}
+{% block description %}How Autolysis stores temporary uploads, enforces aggregate-only Gemini payloads, sets cookies, and handles deletion requests.{% endblock %}
 {% block canonical_path %}/privacy{% endblock %}
 
 {% block content %}
-<main class="container" style="max-width:720px; padding:60px 24px 100px;">
-  <h1 style="font-size:1.6rem; font-weight:700; margin-bottom:8px;">Privacy & Terms</h1>
-  <p style="color:var(--clr-text-muted); font-size:0.85rem; margin-bottom:48px;">Last updated: November 2026</p>
+<main id="main-content" class="section-padded">
+  <div class="container-prose">
 
-  <section style="margin-bottom:40px;">
-    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">What we store about you</h2>
-    <ul style="color:var(--clr-text-muted); font-size:0.9rem; line-height:1.8; padding-left:20px;">
-      <li>Your email address is stored in <strong>Firebase Authentication</strong> for sign-in only. We never share or sell it.</li>
-      <li>Uploaded CSV files are held in server memory <strong>only for the duration of analysis</strong> and deleted immediately afterward — they are never written to a database or object storage.</li>
-      <li>Analysis results (charts, AI narrative, statistics) are stored in <strong>transient state with a 2-hour TTL</strong>. They are automatically deleted after the TTL expires, or immediately when you cancel or delete the job.</li>
-      <li>No cookies beyond a session cookie for CSRF protection are set.</li>
-    </ul>
-  </section>
+    <header class="page-header">
+      <div class="hero-eyebrow">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>Transparency</span>
+      </div>
+      <h1 class="page-title">Privacy &amp; Terms</h1>
+      <p class="page-sub">Last updated: December 2026 — plain-language disclosure of how Autolysis processes files, cookies, and AI payloads.</p>
+    </header>
 
-  <section style="margin-bottom:40px;">
-    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">What is sent to Gemini (Google AI)</h2>
-    <p style="color:var(--clr-text-muted); font-size:0.9rem; line-height:1.8;">
-      Autolysis sends <strong>statistical summaries</strong> of your data (column names, aggregate values, correlations) to the Google Gemini API to generate the AI narrative and chat responses.
-      <strong>Raw row-level data from your CSV is never sent</strong> unless you explicitly paste it into the chat. Gemini's data handling is governed by
-      <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" style="color:var(--clr-sky);">Google's privacy policy</a>.
-    </p>
-  </section>
+    <nav class="privacy-toc" aria-label="Jump to section">
+      <a href="#storage" class="btn btn-secondary btn-sm">Storage &amp; Lifecycle</a>
+      <a href="#cookies" class="btn btn-secondary btn-sm">Cookies &amp; Local Storage</a>
+      <a href="#gemini" class="btn btn-secondary btn-sm">Gemini AI Payload</a>
+      <a href="#rights" class="btn btn-secondary btn-sm">Your Rights</a>
+      <a href="#terms" class="btn btn-secondary btn-sm">Terms of Use</a>
+    </nav>
 
-  <section style="margin-bottom:40px;">
-    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">Your data rights</h2>
-    <ul style="color:var(--clr-text-muted); font-size:0.9rem; line-height:1.8; padding-left:20px;">
-      <li><strong>Delete analysis:</strong> Click the cancel/delete button on any job to remove it immediately from our systems.</li>
-      <li><strong>Delete account:</strong> Email <a href="mailto:dev@autolysis.app" style="color:var(--clr-sky);">dev@autolysis.app</a> and we will remove your Firebase account and all associated data within 7 days.</li>
-      <li><strong>Export:</strong> All analysis results visible in the app can be downloaded as PDF via the Export button.</li>
-    </ul>
-  </section>
+    <section id="storage" class="privacy-card">
+      <h2>What we store &amp; temporary file lifecycle</h2>
+      <ul>
+        <li>Your email address is stored in <strong>Firebase Authentication</strong> for sign-in and verification only. We never sell or share it.</li>
+        <li><strong>Local guest schema preview:</strong> When unsigned guests pick a <code>.csv</code>, <code>.tsv</code>, or <code>.json</code> file, schema inspection runs completely inside the browser with <strong>0 bytes uploaded</strong>. Only the built-in Demo CSV submits to <code>/submit/demo</code> without signing in.</li>
+        <li><strong>Temporary server uploads:</strong> Uploaded files are saved to <code>/tmp</code> on the server <strong>only for the duration of analysis</strong> and deleted immediately afterward in the job <code>finally</code> block. Uploaded datasets are never written to Postgres or object storage.</li>
+        <li><strong>Queue transport (deployment-dependent):</strong> When Redis worker mode is enabled (non-512 MB deployments), uploads up to <code>MAX_QUEUED_UPLOAD_MB</code> (10 MB) may be base64-queued in Upstash Redis with a TTL up to 2 hours (<code>TRANSIENT_TTL_SECONDS=7200</code>) and deleted once processed. On the default Render 512 MB single-process setup (<code>JOB_QUEUE_MODE=thread</code>), uploads never enter the Redis queue.</li>
+        <li><strong>Ephemeral results:</strong> Analysis results (narrative, charts, statistics, and anomaly summary) expire automatically after a <strong>2-hour TTL</strong>.</li>
+      </ul>
+    </section>
 
-  <section style="margin-bottom:40px;">
-    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">Terms of use</h2>
-    <ul style="color:var(--clr-text-muted); font-size:0.9rem; line-height:1.8; padding-left:20px;">
-      <li>Autolysis is provided <strong>as-is</strong>, free of charge, as a beta service. No uptime guarantee is made.</li>
-      <li>Do not upload files containing personal health data, government IDs, payment card numbers, or other regulated sensitive data.</li>
-      <li>AI-generated analysis may contain errors. Always verify conclusions before making business decisions.</li>
-      <li>Autolysis may be modified, suspended, or discontinued at any time.</li>
-      <li>Rate limits apply: 10 analyses and 30 chat messages per hour per user.</li>
-    </ul>
-  </section>
+    <section id="cookies" class="privacy-card">
+      <h2>Cookies &amp; browser storage</h2>
+      <ul>
+        <li>Autolysis sets a Flask <code>HttpOnly</code>, <code>SameSite=Lax</code> session cookie (<code>Secure</code> when <code>COOKIE_SECURE=true</code>) storing:
+          <code>csrf_token</code> (contact form CSRF protection),
+          <code>guest_uid</code> (per-session guest demo isolation), and
+          <code>demo_jobs</code> (recent guest demo job IDs).
+        </li>
+        <li>Interface language preference is saved in <code>localStorage.autolysis_lang</code>.</li>
+        <li>Active report data and per-job chat history are cached in browser <code>sessionStorage</code> (<code>autolysis_result</code> and <code>chat_&lt;job_id&gt;</code>) for the current tab session.</li>
+      </ul>
+    </section>
 
-  <section>
-    <h2 style="font-size:1.1rem; font-weight:700; color:var(--clr-sky); margin-bottom:12px;">Contact</h2>
-    <p style="color:var(--clr-text-muted); font-size:0.9rem;">
-      Questions about privacy or these terms? Use the <a href="/about#contact" style="color:var(--clr-sky);">contact form</a> or email
-      <a href="mailto:dev@autolysis.app" style="color:var(--clr-sky);">dev@autolysis.app</a>.
-    </p>
-  </section>
+    <section id="gemini" class="privacy-card">
+      <h2>What is sent to Gemini (Google AI)</h2>
+      <p style="margin-bottom:12px;">
+        Autolysis enforces a <strong>strict server-side aggregate-only allowlist</strong> before calling the configured Gemini model:
+        <code>{{ gemini_primary_model|default('gemini-3.5-flash-lite') }}</code>
+        (backend: <code>{{ llm_backend|default('aistudio') }}</code>).
+      </p>
+      <ul style="margin-bottom:12px;">
+        <li><strong>Included:</strong> Column names, inferred types, summary statistics, correlations, segment comparisons, outlier counts, anomaly counts/rates, clustering summaries, and auto-cleaning actions.</li>
+        <li><strong>Explicitly stripped:</strong> <code>top_anomalies</code> raw rows, <code>df_parquet</code> binary frames, and any unknown keys are removed server-side before Gemini calls.</li>
+        <li><strong>Verify it yourself:</strong> Open the <strong>“What gets sent to AI?”</strong> modal on any completed job (powered by <code>GET /api/payload/&lt;job_id&gt;</code>) to inspect the exact JSON eligible to be sent to the model.</li>
+        <li><strong>Note on chat &amp; agent mode:</strong> Avoid pasting raw sensitive rows into chat. Optional server-side Python Agent mode is disabled by default in production.</li>
+      </ul>
+      <p>
+        {% if llm_backend == 'vertex' %}
+        This deployment is configured to use <strong>Google Cloud Vertex AI</strong>, where data handling follows your Google Cloud / Vertex AI enterprise terms.
+        {% else %}
+        <strong>Free-tier API notice:</strong> The current Render deployment uses a <strong>Google AI Studio free-tier</strong> API key. Under Google's free-tier Gemini API Terms, submitted prompts and aggregate summaries (including filenames, column names, category labels, and anything you type in chat) may be reviewed or used by Google to improve its services. Do not include personal or confidential information in column names, category values, filenames, or chat messages.
+        {% endif %}
+        Review
+        <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Google's Gemini API Terms</a>
+        and
+        <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google's Privacy Policy</a>.
+      </p>
+    </section>
+
+    <section id="rights" class="privacy-card">
+      <h2>Your data rights</h2>
+      <ul>
+        <li><strong>Cancel running jobs:</strong> Cancel any active job while processing to stop it immediately. Completed transient results expire automatically after 2 hours.</li>
+        <li><strong>Delete account:</strong> Submit the <a href="/about#contact">contact form</a> with your account email to request deletion of your Firebase account and associated records within 7 days.</li>
+        <li><strong>Export results:</strong> Download completed analysis reports as PDF, or export the cleaned CSV when auto-cleaning was enabled.</li>
+      </ul>
+    </section>
+
+    <section id="terms" class="privacy-card">
+      <h2>Terms of use</h2>
+      <ul>
+        <li>Autolysis is provided <strong>as-is</strong>, free of charge, as a beta service with no uptime SLA.</li>
+        <li>Do not upload files containing personal health information, government IDs, payment card numbers, or other regulated sensitive data.</li>
+        <li>AI-generated narratives may contain errors. Always verify conclusions against the underlying statistics before making decisions.</li>
+        <li>Autolysis may be updated, limited, or discontinued at any time.</li>
+        <li>Rate limits apply: 10 analyses and 30 chat messages per hour per user.</li>
+      </ul>
+    </section>
+
+    <section class="privacy-card">
+      <h2>Contact</h2>
+      <p>
+        Questions about privacy, security, or these terms? Reach out via the <a href="/about#contact">contact form</a>.
+      </p>
+    </section>
+
+  </div>
 </main>
 {% endblock %}

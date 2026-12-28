@@ -143,6 +143,8 @@ def main():
                     payload.get("enable_cleaning", False),
                     payload.get("owner_id", "local-dev"),
                     payload.get("sheet_name"),
+                    False,
+                    payload.get("cleaning_recipe"),
                 )
                 if upload_key:
                     queue.delete(upload_key)

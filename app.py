@@ -21,12 +21,27 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from flask import send_file
-from jobs.job_queue import submit_job
+from jobs.job_queue import submit_job, JobCapacityError
 from models.db import get_job, get_report_by_job, get_report_by_token, cancel_job
-from services.llm import chat_with_data, chat_with_data_stream, analyze_column
+from services.llm import (
+    chat_with_data,
+    chat_with_data_stream,
+    analyze_column,
+    build_safe_llm_payload,
+    get_llm_config,
+)
 from services.email_service import send_contact_email
 from services.visualizations import generate_column_charts
-from services.analysis import read_dataset, get_column_info, json_serializer, sanitize_csv_frame, list_excel_sheets
+from services.analysis import (
+    read_dataset,
+    get_column_info,
+    json_serializer,
+    sanitize_csv_frame,
+    list_excel_sheets,
+    preview_excel_sheet,
+)
+from services.cleaning import parse_cleaning_recipe
+from services.recipe_export import generate_recipe
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required, allow_guest_demo, current_user, get_or_create_guest_uid, grant_guest_demo_job
 from services.metrics import record_request, record_job_event, get_metrics_snapshot
@@ -51,6 +66,12 @@ def _init_sentry() -> None:
 
 
 _init_sentry()
+_startup_llm_cfg = get_llm_config()
+logger.info(
+    "llm_config",
+    llm_backend=_startup_llm_cfg["backend"],
+    llm_model=_startup_llm_cfg["primary_model"],
+)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # APP SETUP
@@ -129,7 +150,8 @@ def add_request_metadata(response):
 
 @app.context_processor
 def inject_client_config():
-    """Expose only Firebase's public web configuration to the browser."""
+    """Expose only Firebase's public web configuration and non-secret app metadata."""
+    llm_cfg = get_llm_config()
     return {
         "firebase_web_config": {
             "apiKey": os.getenv("FIREBASE_WEB_API_KEY", ""),
@@ -142,6 +164,8 @@ def inject_client_config():
         "agent_mode_enabled": os.getenv("ENABLE_AGENT_MODE", "false").lower() == "true",
         "report_sharing_enabled": os.getenv("REPORT_SHARING_ENABLED", "false").lower() == "true",
         "config_require_verified_email": os.getenv("REQUIRE_VERIFIED_EMAIL", "true").lower() == "true",
+        "gemini_primary_model": llm_cfg["primary_model"],
+        "llm_backend": llm_cfg["backend"],
         "csrf_token": session.setdefault("csrf_token", secrets.token_urlsafe(32)),
         "site_url": os.getenv("SITE_URL", "https://autolysis.onrender.com"),
     }
@@ -345,23 +369,28 @@ def preview_xlsx():
         return jsonify({"error": "Please upload a valid .xlsx file."}), 400
 
     requested_sheet = (request.form.get("sheet_name") or "").strip() or None
+    max_preview_mb = int(os.getenv("MAX_XLSX_PREVIEW_MB", "10"))
     tmp_path = os.path.join(app.config["UPLOAD_FOLDER"], f"preview_{uuid.uuid4().hex}.xlsx")
     try:
         file.save(tmp_path)
-        sheets = list_excel_sheets(tmp_path)
-        if not sheets:
-            return jsonify({"error": "Workbook contains no sheets."}), 400
-        active_sheet = requested_sheet if requested_sheet in sheets else sheets[0]
-        df = read_dataset(tmp_path, "xlsx", sheet_name=active_sheet).head(50)
-        return jsonify({
-            "sheets": sheets,
-            "selected_sheet": active_sheet,
-            "columns": df.columns,
-            "rows": df.to_dicts(),
-        })
+        size_bytes = os.path.getsize(tmp_path)
+        if size_bytes == 0:
+            return jsonify({"error": "The uploaded XLSX file is empty."}), 400
+        if size_bytes > max_preview_mb * 1024 * 1024:
+            return jsonify({
+                "error": (
+                    f"XLSX preview is limited to {max_preview_mb}MB to protect server memory. "
+                    "Export the sheet as CSV for instant preview or submit a smaller workbook."
+                )
+            }), 413
+        preview = preview_excel_sheet(tmp_path, sheet_name=requested_sheet, max_rows=50)
+        return jsonify(preview)
+    except ValueError as e:
+        logger.warning("xlsx_preview_rejected", error=str(e))
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         logger.warning("xlsx_preview_failed", error=str(e))
-        return jsonify({"error": f"Failed to inspect XLSX: {e}"}), 400
+        return jsonify({"error": "Failed to inspect XLSX workbook. Please verify the file is valid."}), 400
     finally:
         if os.path.exists(tmp_path):
             try:
@@ -416,23 +445,39 @@ def submit_demo():
     data = request.get_json(silent=True) or {}
     raw_clean = data.get("enable_cleaning", request.form.get("enable_cleaning", "false"))
     enable_cleaning = str(raw_clean).lower() == "true"
+    raw_recipe = data.get("cleaning_recipe")
+    cleaning_recipe = None
+    if raw_recipe is not None and raw_recipe != "":
+        try:
+            cleaning_recipe = parse_cleaning_recipe(raw_recipe)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
 
     temp_id = str(uuid.uuid4())
     file_path = os.path.join(app.config["UPLOAD_FOLDER"], f"{temp_id}.csv")
     try:
         with open(file_path, "wb") as handle:
             handle.write(DEMO_CSV_BYTES)
+        submit_kwargs = {"enable_cleaning": enable_cleaning, "owner_id": owner_id}
+        if cleaning_recipe is not None:
+            submit_kwargs["cleaning_recipe"] = cleaning_recipe
         submitted_job_id = submit_job(
             file_path,
             "sample_saas_orders.csv",
             "csv",
-            enable_cleaning=enable_cleaning,
-            owner_id=owner_id,
+            **submit_kwargs,
         )
         if is_guest:
             grant_guest_demo_job(submitted_job_id)
         logger.info("demo_analysis_submitted", job_id=submitted_job_id, guest=is_guest)
         return jsonify({"job_id": submitted_job_id, "demo": True}), 202
+    except JobCapacityError as e:
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        return jsonify({"error": str(e), "retry_after": 15}), 429, {"Retry-After": "15"}
     except Exception as e:
         logger.error("demo_submit_failed", error=str(e))
         if os.path.exists(file_path):
@@ -482,18 +527,39 @@ def submit():
                 pass
         return jsonify({"error": "Failed to save uploaded file."}), 500
 
-    # Submit async job — pass enable_cleaning & optional sheet_name from form data
+    # Submit async job — pass enable_cleaning, optional sheet_name & cleaning_recipe
     enable_cleaning = request.form.get("enable_cleaning", "false").lower() == "true"
     sheet_name = (request.form.get("sheet_name") or "").strip() or None
+    raw_recipe = request.form.get("cleaning_recipe")
+    cleaning_recipe = None
+    if raw_recipe is not None and raw_recipe.strip() != "":
+        try:
+            cleaning_recipe = parse_cleaning_recipe(raw_recipe)
+        except ValueError as e:
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except OSError:
+                    pass
+            return jsonify({"error": str(e)}), 400
     try:
-        submitted_job_id = submit_job(
-            file_path, filename, ext,
-            enable_cleaning=enable_cleaning,
-            owner_id=g.current_user["uid"],
-            sheet_name=sheet_name,
-        )
+        submit_kwargs = {
+            "enable_cleaning": enable_cleaning,
+            "owner_id": g.current_user["uid"],
+            "sheet_name": sheet_name,
+        }
+        if cleaning_recipe is not None:
+            submit_kwargs["cleaning_recipe"] = cleaning_recipe
+        submitted_job_id = submit_job(file_path, filename, ext, **submit_kwargs)
         logger.info("analysis_submitted", job_id=submitted_job_id, filename=filename, cleaning=enable_cleaning)
         return jsonify({"job_id": submitted_job_id}), 202
+    except JobCapacityError as e:
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        return jsonify({"error": str(e), "retry_after": 15}), 429, {"Retry-After": "15"}
     except Exception as e:
         logger.error("job_submit_failed", error=str(e))
         if os.path.exists(file_path):
@@ -773,6 +839,39 @@ def api_report(share_token: str):
     })
 
 
+@app.route("/api/payload/<job_id>", methods=["GET"])
+@limiter.exempt
+@require_auth
+def api_llm_payload(job_id: str):
+    """Return the exact aggregate-only JSON payload eligible to be sent to Gemini."""
+    job = get_job(job_id, g.current_user["uid"])
+    if not job:
+        return jsonify({"error": "Job not found."}), 404
+    if job.get("status") != "done":
+        return jsonify({"error": "Analysis not yet complete.", "status": job.get("status")}), 202
+
+    report = get_report_by_job(job_id, g.current_user["uid"])
+    if not report:
+        return jsonify({"error": "Report not found."}), 404
+
+    try:
+        context = json.loads(report.get("summary_context", "{}"))
+    except Exception:
+        context = {}
+
+    safe_payload = build_safe_llm_payload(context)
+    llm_cfg = get_llm_config()
+    response = jsonify({
+        "job_id": job_id,
+        "llm_backend": llm_cfg["backend"],
+        "llm_model": llm_cfg["primary_model"],
+        "raw_rows_included": 0,
+        "payload": safe_payload,
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # AGENT CHAT API (LangChain DataFrame Agent)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -923,6 +1022,48 @@ def export_cleaned_csv(job_id: str):
     except Exception as e:
         logger.error("cleaned_csv_export_failed", error=str(e))
         return jsonify({"error": "Failed to export cleaned CSV."}), 500
+
+
+@app.route("/export/recipe/<job_id>", methods=["GET"])
+@limiter.limit("30 per hour")
+@require_auth
+def export_recipe(job_id: str):
+    """Export deterministic reproducible .py, .ipynb, or .sql recipe (0 LLM tokens)."""
+    fmt = (request.args.get("format") or "py").strip().lower()
+    if fmt not in {"py", "ipynb", "sql"}:
+        return jsonify({"error": "Unsupported recipe format. Allowed: py, ipynb, sql."}), 400
+
+    job = get_job(job_id, g.current_user["uid"])
+    if not job:
+        return jsonify({"error": "Job not found."}), 404
+    if job.get("status") != "done":
+        return jsonify({"error": "Analysis not yet complete."}), 202
+
+    report = get_report_by_job(job_id, g.current_user["uid"])
+    if not report:
+        return jsonify({"error": "Report not found."}), 404
+
+    try:
+        context = json.loads(report.get("summary_context", "{}"))
+    except Exception:
+        context = {}
+
+    try:
+        content, mimetype, ext = generate_recipe(context, fmt)
+        base_name = _safe_download_stem(report.get("filename", "dataset"))
+        return Response(
+            content,
+            mimetype=mimetype,
+            headers={
+                "Content-Disposition": f'attachment; filename="{base_name}_recipe.{ext}"',
+                "Cache-Control": "no-store",
+            },
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error("recipe_export_failed", error=str(e))
+        return jsonify({"error": "Failed to generate analysis recipe."}), 500
 
 
 # ─────────────────────────────────────────────────────────────────────────────

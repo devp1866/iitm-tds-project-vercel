@@ -10,6 +10,7 @@
   let suppressReload = false;
   let resendCooldownUntil = 0;
   let resendTimer = null;
+  let pendingRedirectError = null;
 
   function needsVerifiedEmail() {
     return Boolean(config.requireAuth && config.requireVerifiedEmail !== false);
@@ -27,6 +28,30 @@
     try {
       if (!firebase.apps.length) firebase.initializeApp(config.firebase);
       auth = firebase.auth();
+      auth.getRedirectResult()
+        .then(result => {
+          if (!result?.user) return;
+          if (needsVerifiedEmail() && !result.user.emailVerified) {
+            silentSignOut();
+            const email = result.user.email || 'this account';
+            const msgText = `Your Google account email (${email}) is not verified. Verify it with Google and try again.`;
+            if (document.readyState === 'loading') {
+              pendingRedirectError = msgText;
+            } else {
+              message(msgText, 'error');
+              modal(true);
+            }
+          }
+        })
+        .catch(error => {
+          const msgText = friendlyAuthError(error);
+          if (document.readyState === 'loading') {
+            pendingRedirectError = msgText;
+          } else {
+            message(msgText, 'error');
+            modal(true);
+          }
+        });
       auth.onAuthStateChanged(next => {
         const effectiveNext = next && (!needsVerifiedEmail() || next.emailVerified) ? next : null;
         const prevUid = user?.uid || null;
@@ -108,6 +133,16 @@
         return 'Password must be at least 8 characters.';
       case 'auth/invalid-email':
         return 'Please enter a valid email address.';
+      case 'auth/account-exists-with-different-credential':
+        return 'An account already exists for this email using a different sign-in method (such as email/password). Sign in with that method instead.';
+      case 'auth/popup-blocked':
+        return 'Your browser blocked the sign-in window. Autolysis uses redirect sign-in — allow redirects for this site and retry.';
+      case 'auth/cancelled-popup-request':
+        return 'Sign-in was cancelled before completion. Click Continue with Google to try again.';
+      case 'auth/unauthorized-domain':
+        return 'This domain is not authorized for Google Sign-In in Firebase Console yet. Use email/password or add this domain under Authentication → Settings.';
+      case 'auth/operation-not-allowed':
+        return 'Google Sign-In is not enabled for this Firebase project yet. Enable the Google provider in Firebase Console or use email/password.';
       case 'auth/network-request-failed':
         return 'Network error while reaching Firebase Auth. Check your connection and try again.';
       default:
@@ -262,6 +297,27 @@
     }
   }
 
+  async function signInWithGoogle() {
+    if (!auth || !window.firebase?.auth?.GoogleAuthProvider) {
+      message('Google Sign-In is not configured yet. Add the Firebase web configuration.', 'error');
+      return;
+    }
+    const googleBtn = document.getElementById('auth-google-btn');
+    const submitBtn = document.getElementById('auth-submit-btn');
+    if (googleBtn) googleBtn.disabled = true;
+    if (submitBtn) submitBtn.disabled = true;
+    message('Redirecting to Google…', 'info');
+    try {
+      const provider = new firebase.auth.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      await auth.signInWithRedirect(provider);
+    } catch (error) {
+      if (googleBtn) googleBtn.disabled = false;
+      if (submitBtn) submitBtn.disabled = false;
+      message(friendlyAuthError(error), 'error');
+    }
+  }
+
   async function resendVerification() {
     if (!auth) return message('Authentication is not configured yet.', 'error');
     if (Date.now() < resendCooldownUntil) return;
@@ -355,6 +411,20 @@
     document.getElementById('auth-resend-btn')?.addEventListener('click', resendVerification);
     document.getElementById('auth-reset-btn')?.addEventListener('click', requestPasswordReset);
     document.getElementById('auth-form')?.addEventListener('submit', submit);
+    document.getElementById('auth-google-btn')?.addEventListener('click', signInWithGoogle);
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) {
+        const gBtn = document.getElementById('auth-google-btn');
+        const sBtn = document.getElementById('auth-submit-btn');
+        if (gBtn) gBtn.disabled = false;
+        if (sBtn) sBtn.disabled = false;
+      }
+    });
+    if (pendingRedirectError) {
+      message(pendingRedirectError, 'error');
+      modal(true);
+      pendingRedirectError = null;
+    }
     document.getElementById('auth-modal-overlay')?.addEventListener('click', event => {
       if (event.target.id === 'auth-modal-overlay') modal(false);
     });

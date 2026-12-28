@@ -66,11 +66,16 @@ def generate_smart_charts(df, anomaly_data: dict = None) -> list[dict]:
     Accepts both Polars and Pandas DataFrames.
     Each dict: {"title": str, "type": str, "figure": plotly_json_dict}
     """
-    df = _ensure_pandas(df)
-
-    # Prevent Plotly from generating 1MB+ JSON payloads which crashes Firestore
-    if len(df) > 1000:
-        df = df.sample(1000, random_state=42)
+    # Sample in Polars before converting to Pandas to avoid duplicating 100k rows
+    # in RAM on 512 MB hosts while keeping original row indices for anomaly highlights.
+    if hasattr(df, "to_pandas") and hasattr(df, "with_row_index") and hasattr(df, "height") and df.height > 1000:
+        sampled = df.with_row_index("_autolysis_row_idx").sample(1000, seed=42)
+        df = sampled.to_pandas()
+        df.index = df.pop("_autolysis_row_idx").to_numpy()
+    else:
+        df = _ensure_pandas(df)
+        if len(df) > 1000:
+            df = df.sample(1000, random_state=42)
 
     charts = []
     numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
