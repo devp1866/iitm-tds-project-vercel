@@ -26,10 +26,13 @@ from models.repositories import (
     usage_repo,
     metrics_repo,
     connectors_repo,
+    billing_repo,
     revoke_report,
     delete_user_data,
 )
 from services.auth import require_auth
+from services.billing.base import BILLING_SKUS, billing_enabled
+from services.billing.razorpay_provider import RazorpayProvider, verify_razorpay_webhook
 from services.connectors import connectors_enabled
 from services.email_service import send_transactional_email, render_digest_email_html
 
@@ -148,6 +151,12 @@ def openapi_spec():
             },
             "/api/v1/account/data": {
                 "delete": {"summary": "Delete all user workspaces, API keys, jobs, reports, and files"},
+            },
+            "/api/v1/billing/orders": {
+                "post": {"summary": "Create a server-priced billing order (gated by BILLING_ENABLED)"},
+            },
+            "/api/v1/webhooks/razorpay": {
+                "post": {"summary": "Handle HMAC-verified Razorpay webhooks with replay protection"},
             },
         },
     })
@@ -312,8 +321,95 @@ def revoke_report_endpoint(job_id: str):
 def get_usage():
     if not _has_scope("read:reports"):
         return jsonify({"error": "Insufficient API key scope."}), 403
-    # Never let callers spoof their active plan entitlement via query params.
-    return jsonify(usage_repo.get_usage_summary(g.current_user["uid"], plan_tier="free"))
+    uid = g.current_user["uid"]
+    # Always derive authoritative plan entitlement server-side; ignore ?tier= spoofing.
+    ent = billing_repo.get_entitlement(uid)
+    summary = usage_repo.get_usage_summary(uid, plan_tier=ent["plan_tier"])
+    summary["report_credits_balance"] = ent["report_credits_balance"]
+    summary["report_credits_ledger"] = billing_repo.get_credit_ledger(uid, limit=20)
+    summary["unbranded_exports"] = bool(ent["unbranded_exports"])
+    summary["subscription_status"] = ent["status"]
+    summary["current_period_end"] = ent["current_period_end"]
+    return jsonify(summary)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BILLING ORDERS & RAZORPAY WEBHOOKS (v3 Phase 4, gated by BILLING_ENABLED=false)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_GRANT_WEBHOOK_EVENTS = {"payment.captured", "order.paid", "subscription.charged"}
+
+
+@api_v1_bp.route("/billing/orders", methods=["POST"])
+@require_auth
+def create_billing_order():
+    if g.current_user.get("auth_type") == "api_key":
+        return jsonify({"error": "Billing checkout requires a signed-in user session."}), 403
+    if not billing_enabled():
+        return jsonify({"error": "Online checkout is currently disabled (BILLING_ENABLED=false)."}), 503
+    body = request.get_json(silent=True) or {}
+    sku = str(body.get("sku") or "").strip().lower()
+    currency = str(body.get("currency") or "INR").strip().upper()
+    if sku not in BILLING_SKUS:
+        return jsonify({"error": f"Unknown SKU. Allowed: {', '.join(sorted(BILLING_SKUS))}."}), 400
+    # Client-supplied amount/price/credits/plan_tier are intentionally ignored.
+    try:
+        order = RazorpayProvider().create_order(sku=sku, currency=currency, owner_id=g.current_user["uid"])
+        return jsonify({"order": order}), 201
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+
+
+@api_v1_bp.route("/webhooks/razorpay", methods=["POST"])
+def razorpay_webhook():
+    if not billing_enabled():
+        return jsonify({"error": "Billing webhooks are currently disabled (BILLING_ENABLED=false)."}), 503
+    raw_body = request.get_data(cache=True) or b""
+    sig = request.headers.get("X-Razorpay-Signature", "")
+    if not verify_razorpay_webhook(raw_body, sig):
+        return jsonify({"error": "Invalid webhook signature."}), 401
+
+    payload = request.get_json(silent=True) or {}
+    event_name = str(payload.get("event") or "").strip().lower()
+    if event_name not in _GRANT_WEBHOOK_EVENTS:
+        return jsonify({"status": "ignored", "event": event_name}), 200
+
+    p_entity = ((payload.get("payload") or {}).get("payment") or {}).get("entity") or {}
+    o_entity = ((payload.get("payload") or {}).get("order") or {}).get("entity") or {}
+    s_entity = ((payload.get("payload") or {}).get("subscription") or {}).get("entity") or {}
+
+    event_id = (
+        request.headers.get("X-Razorpay-Event-Id")
+        or payload.get("event_id")
+        or p_entity.get("id")
+        or ""
+    ).strip()
+    if not event_id:
+        return jsonify({"error": "Missing webhook event identifier."}), 400
+
+    notes = p_entity.get("notes") or o_entity.get("notes") or s_entity.get("notes") or {}
+    owner_id = str(notes.get("owner_id") or "").strip()
+    sku = str(notes.get("sku") or "").strip().lower()
+    if not owner_id or sku not in BILLING_SKUS:
+        return jsonify({"error": "Webhook missing valid owner_id or sku metadata."}), 400
+
+    payload_hash = hashlib.sha256(raw_body).hexdigest()
+    try:
+        res = billing_repo.record_payment_event_and_grant(
+            provider="razorpay",
+            event_id=event_id,
+            owner_id=owner_id,
+            sku=sku,
+            payload_hash=payload_hash,
+            payment_ref=str(p_entity.get("id") or o_entity.get("id") or event_id),
+            provider_customer_id=p_entity.get("customer_id") or s_entity.get("customer_id"),
+            provider_sub_id=s_entity.get("id"),
+        )
+        return jsonify(res), 200
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @api_v1_bp.route("/audit-logs", methods=["GET"])

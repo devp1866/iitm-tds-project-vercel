@@ -152,6 +152,64 @@
       </article>
     </section>
 
+    {% set pack_t = (tiers.report_pack if tiers and tiers.report_pack else {}) %}
+    <section id="report-pack-pass" class="pricing-pack-section" aria-labelledby="pack-pass-heading">
+      <article class="pricing-card pricing-pack-card">
+        <div class="pricing-pack-info">
+          <div class="pricing-pack-badges">
+            <span class="badge badge-mint" data-i18n="pack_badge_onetime">ONE-TIME PASS</span>
+            <span class="badge badge-slate" data-i18n="pack_badge_norenew">No auto-renewal</span>
+          </div>
+          <h2 id="pack-pass-heading" class="pricing-pack-title" data-i18n="pack_title">Report Pack Pass</h2>
+          <p class="pricing-desc" data-i18n="pack_desc">
+            Pay once when you need client-ready decks without a monthly subscription.
+          </p>
+          <ul class="pricing-features pricing-pack-features">
+            <li><bdi dir="ltr">{{ pack_t.credits|default(5) }}</bdi> verified reports</li>
+            <li>Unbranded <bdi dir="ltr">.pptx</bdi> &amp; <bdi dir="ltr">PDF</bdi> exports</li>
+            <li><bdi dir="ltr">{{ pack_t.retention_days|default(30) }}</bdi>-day workspace retention</li>
+            <li>No credit burn on errors (<code class="inline-code-token" dir="ltr">zero_error_penalty: true</code>)</li>
+            <li>No auto-renewal or recurring charge</li>
+          </ul>
+        </div>
+
+        <div class="pricing-pack-cta">
+          <div class="pricing-price-block">
+            <span
+              class="pricing-amount"
+              id="pack-price"
+              dir="ltr"
+              data-usd="{{ pack_t.price_usd_label|default('$7–$9') }}"
+              data-inr="{{ pack_t.price_inr_label|default('₹399–₹499') }}"
+            >{{ pack_t.price_usd_label|default('$7–$9') }}</span>
+            <span class="pricing-period" id="pack-period" data-i18n="pack_period">one-time · 5 credits</span>
+          </div>
+          <p class="pricing-alt-note" id="pack-note">USD · India PPP ₹399–₹499 available</p>
+
+          {% if billing_enabled %}
+          <button type="button" class="btn btn-primary w-full" data-plan="report_pack">
+            Buy 5-report pack
+          </button>
+          <p class="pricing-pack-hint">Credits stay available after checkout. Zero charge on failed runs.</p>
+          {% else %}
+          <button
+            type="button"
+            class="btn btn-secondary w-full"
+            disabled
+            aria-disabled="true"
+            aria-describedby="pack-disabled-reason"
+          >Checkout coming soon</button>
+          <p id="pack-disabled-reason" class="pricing-pack-hint">
+            Online checkout is not enabled yet. Join the waitlist for launch access — no payment taken.
+          </p>
+          <a href="/about#contact" class="btn btn-ghost btn-sm w-full" data-i18n="pack_waitlist_cta">
+            Join Report Pack waitlist
+          </a>
+          {% endif %}
+        </div>
+      </article>
+    </section>
+
     <p class="pricing-footnote text-muted text-sm">
       Note: Live deployment pricing is subject to confirmation before online checkout launches. No credit card is required to use Autolysis Free.
     </p>
@@ -169,10 +227,14 @@
     var teamEl = document.getElementById('team-price');
     var proNote = document.getElementById('pro-note');
     var teamNote = document.getElementById('team-note');
+    var packEl = document.getElementById('pack-price');
+    var packNote = document.getElementById('pack-note');
     if (proEl) proEl.textContent = india ? (cycle === 'annual' ? proEl.dataset.inrAnnual : proEl.dataset.inrMonthly) : (cycle === 'annual' ? proEl.dataset.annual : proEl.dataset.monthly);
     if (teamEl) teamEl.textContent = india ? (cycle === 'annual' ? teamEl.dataset.inrAnnual : teamEl.dataset.inrMonthly) : (cycle === 'annual' ? teamEl.dataset.annual : teamEl.dataset.monthly);
+    if (packEl) packEl.textContent = india ? packEl.dataset.inr : packEl.dataset.usd;
     if (proNote) proNote.textContent = (cycle === 'annual' ? 'Billed annually' : 'Billed monthly') + (india ? ' · India PPP applied' : ' · India PPP ₹499–₹699/mo available');
     if (teamNote) teamNote.textContent = (cycle === 'annual' ? 'Billed annually · 5 seats flat' : 'Flat $29–$49/mo for up to 5 members');
+    if (packNote) packNote.textContent = india ? 'INR · India PPP applied · No auto-renewal' : 'USD · India PPP ' + (packEl ? packEl.dataset.inr : '₹399–₹499') + ' available';
     document.getElementById('bill-monthly-btn')?.classList.toggle('active', cycle === 'monthly');
     document.getElementById('bill-monthly-btn')?.setAttribute('aria-pressed', String(cycle === 'monthly'));
     document.getElementById('bill-annual-btn')?.classList.toggle('active', cycle === 'annual');

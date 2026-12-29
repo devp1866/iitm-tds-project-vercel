@@ -48,7 +48,8 @@ from services.messy_preflight import parse_preflight_fixes
 from services.recipe_export import generate_recipe
 from services.badge import build_receipt_data, render_verified_badge_svg
 from services.storage import storage_repo
-from models.repositories import PLAN_LIMITS, usage_repo
+from models.repositories import PLAN_LIMITS, usage_repo, billing_repo
+from services.billing.base import billing_enabled
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required, allow_guest_demo, current_user, get_or_create_guest_uid, grant_guest_demo_job
 from services.metrics import record_request, record_job_event, get_metrics_snapshot
@@ -898,12 +899,32 @@ def submit():
                 except OSError:
                     pass
             return jsonify({"error": str(e)}), 400
+    reserved_credit = False
+    if billing_enabled():
+        ent_res = billing_repo.reserve_job_entitlement(g.current_user["uid"], job_id)
+        if not ent_res.get("allowed"):
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except OSError:
+                    pass
+            return jsonify({
+                "error": ent_res.get("error") or "Quota reached. Please upgrade or add a Report Pack Pass.",
+                "code": ent_res.get("mode", "quota_exceeded"),
+            }), 402
+        reserved_credit = bool(ent_res.get("reserved"))
+    else:
+        logger.debug("billing_dry_run", job_id=job_id, owner_id=g.current_user["uid"])
+
     try:
         submit_kwargs = {
             "enable_cleaning": enable_cleaning,
             "owner_id": g.current_user["uid"],
             "sheet_name": sheet_name,
         }
+        if billing_enabled():
+            submit_kwargs["job_id"] = job_id
+            submit_kwargs["reserved_credit"] = reserved_credit
         if cleaning_recipe is not None:
             submit_kwargs["cleaning_recipe"] = cleaning_recipe
         if preflight_fixes is not None:
@@ -912,6 +933,8 @@ def submit():
         logger.info("analysis_submitted", job_id=submitted_job_id, filename=filename, cleaning=enable_cleaning)
         return jsonify({"job_id": submitted_job_id}), 202
     except JobCapacityError as e:
+        if reserved_credit:
+            billing_repo.refund_job_credit(g.current_user["uid"], job_id, "refund_capacity_error")
         if os.path.exists(file_path):
             try:
                 os.remove(file_path)
@@ -919,6 +942,8 @@ def submit():
                 pass
         return jsonify({"error": str(e), "retry_after": 15}), 429, {"Retry-After": "15"}
     except Exception as e:
+        if reserved_credit:
+            billing_repo.refund_job_credit(g.current_user["uid"], job_id, "refund_submit_error")
         logger.error("job_submit_failed", error=str(e))
         if os.path.exists(file_path):
             try:
@@ -992,6 +1017,7 @@ def get_result(job_id: str):
         cleaning_report and (report.get("df_parquet") or report.get("parquet_object_key"))
     )
 
+    ent = billing_repo.get_entitlement(g.current_user["uid"])
     return jsonify({
         "job_id": job_id,
         "filename": report.get("filename", ""),
@@ -1003,6 +1029,8 @@ def get_result(job_id: str):
         "has_cleaned_csv": has_cleaned_csv,
         "share_token": report.get("share_token", ""),
         "created_at": report.get("created_at", ""),
+        "plan_tier": ent["plan_tier"],
+        "unbranded_exports": bool(ent["unbranded_exports"]),
     })
 
 
@@ -1016,6 +1044,7 @@ def cancel_job_route(job_id: str):
         return jsonify({"error": "Job not found."}), 404
     if not cancelled:
         return jsonify({"error": "Job is already in a terminal state."}), 409
+    billing_repo.refund_job_credit(g.current_user["uid"], job_id, "refund_job_cancelled")
     record_job_event("cancelled")
     logger.info("job_cancelled", job_id=job_id, user=g.current_user["uid"])
     return jsonify({"status": "cancelled"}), 200

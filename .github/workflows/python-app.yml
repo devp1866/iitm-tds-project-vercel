@@ -30,6 +30,8 @@ jobs:
         test -f Dockerfile
         test -f .dockerignore
         test -f render.yaml
+        test -f docker-compose.prod.yml
+        python -c "import yaml; d = yaml.safe_load(open('docker-compose.prod.yml')); assert {'caddy','redis','web','worker'} <= set(d['services'])"
         sh -n docker-entrypoint.sh
 
     - name: Verify frontend JavaScript syntax

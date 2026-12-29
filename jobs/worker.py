@@ -22,6 +22,7 @@ from jobs.job_queue import (
     _run_analysis_job,
 )
 from models.db import update_job_status
+from models.repositories import billing_repo
 from services.metrics import record_job_event
 
 logger = structlog.get_logger()
@@ -65,6 +66,8 @@ def _run_with_timeout(job_id: str, *args):
     t.join(timeout=JOB_TIMEOUT_SECONDS)
     if t.is_alive():
         result["timed_out"] = True
+        if len(args) >= 10 and args[9]:
+            billing_repo.refund_job_credit(args[4], job_id, "refund_job_timeout")
         record_job_event("timed_out")
         update_job_status(
             job_id, "error",
@@ -146,12 +149,15 @@ def main():
                     False,
                     payload.get("cleaning_recipe"),
                     payload.get("preflight_fixes"),
+                    bool(payload.get("reserved_credit", False)),
                 )
                 if upload_key:
                     queue.delete(upload_key)
             except Exception as exc:
                 job_id = payload.get("job_id") if payload else None
                 if job_id:
+                    if payload.get("reserved_credit"):
+                        billing_repo.refund_job_credit(payload.get("owner_id", "local-dev"), job_id, "refund_worker_error")
                     update_job_status(job_id, "error", error_msg="Worker could not process this job.")
                 logger.warning("worker_job_failed", job_id=job_id, error=str(exc)[:160])
             finally:

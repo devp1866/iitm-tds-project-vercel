@@ -143,7 +143,7 @@ All schema changes **must** ship as versioned Alembic migrations with tested `do
 | **Phase 1** | Env-Swappable Paid-Tier Trust Core, Persistent Storage & Messy-File Hardening | In progress | Code/200 tests/eval/SRI/i18n/Alembic SQL pass; live browser QA, Neon migrate & custom-domain OAuth proxy pending | `v3.1-phase1-trust-storage` |
 | **Phase 2** | Executive Deliverables (`PptxGenJS`), ICP Repositioning, SEO & Vernacular Polish | In progress | Code/205 tests/eval dry-run/CI pass; live `--live` eval (`<$1`), PowerPoint/Slides RTL visual QA & Lighthouse re-run pending | `v3.2-phase2-pptx-positioning` |
 | **Phase 3** | Ecosystem & Moat Depth: Connectors UI, Metric Dictionary, `autolysis-mcp` & Opt-In Pyodide Lab | In progress | Code/tests/Alembic SQL/CI pass; `cryptography` approval, live Sheets/Postgres test, Claude Desktop stdio test & live Pyodide CSP browser test pending | `v3.3-phase3-ecosystem-moat` |
-| **Phase 4** | Monetization Engine (Subscriptions + Report Pack Pass), Metering & OCI Prod Blueprint | Not started | Pending | `v3.4-phase4-monetization-oci` |
+| **Phase 4** | Monetization Engine (Subscriptions + Report Pack Pass), Metering & OCI Prod Blueprint | In progress | Code/tests/Alembic SQL/YAML pass; live Razorpay KYC/test-mode webhook, Neon migrate, OCI Docker build & `requirements-dev.txt` approval pending | `v3.4-phase4-monetization-oci` |
 
 Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with verified test output, commit, or user confirmation.
 
@@ -397,26 +397,26 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
 #### Tasks
 
 **Milestone 4.1 — Real Metering (`LOW-05`) & One-Off "Report Pack" Pass Schema**
-- [ ] **V3.P4.M1.T1** Implement `autolysis_subscriptions` + `autolysis_report_credits_ledger` & enforce real quotas  
+- [x] **V3.P4.M1.T1** Implement `autolysis_subscriptions` + `autolysis_report_credits_ledger` & enforce real quotas  
   - *Goal:* Alembic migration (`downgrade()` included) creating `autolysis_subscriptions`, `autolysis_report_credits_ledger`, and `autolysis_payment_events`. Update `models/repositories.py` with `"report_pack"` SKU (`price_usd_onetime: 8`, `price_usd_range: "$7–$9"`, `price_inr_range: "₹399–₹499"`, `credits: 5`, `retention_days: 30`, `unbranded_exports: true`, `zero_error_penalty: true`). Replace hardcoded `plan_tier="free"` in `services/api_v1.py` `get_usage()` with real entitlement lookup. In `app.py` `/submit` (enforced when `BILLING_ENABLED=true`, dry-run logged when `false`), reserve quota/credit atomically, commit debit **only on `status == "done"`**, refund on error/timeout/cancel.
   - *Files:* `migrations/` (new revision), `models/repositories.py`, `services/api_v1.py`, `jobs/job_queue.py`, `app.py`, `tests/test_api_v1_pricing.py`, `tests/test_credits_ledger.py` (new).
   - *Dependencies:* Open Question #4. | *Agent:* main agent.
   - *Acceptance Criteria:* Concurrent double-submit cannot double-spend the last credit; failed/cancelled/503/timeout jobs net **0** credit change; `get_usage()` cannot be spoofed via query params.
-- [ ] **V3.P4.M1.T2** Update `/pricing` & `/workspace` for Report Pack Pass & credit balance  
+- [x] **V3.P4.M1.T2** Update `/pricing` & `/workspace` for Report Pack Pass & credit balance  
   - *Goal:* Add **"Report Pack Pass (One-Time)"** card (`$7–$9` / `₹399–₹499`, 5 verified reports, unbranded PDF/PPTX, 30-day retention, no auto-renewal) to `templates/pricing.html`. Show live credit balance, ledger history, and unbranded export flag in `templates/workspace.html` + `static/js/workspace.js` + export modules.
   - *Files:* `templates/pricing.html`, `templates/workspace.html`, `static/js/workspace.js`, `static/js/i18n.js`, `static/css/style.css`.
   - *Dependencies:* V3.P4.M1.T1. | *Agent:* ui-ux-designer + main agent.
   - *Acceptance Criteria:* India PPP toggle flips Report Pack between USD/INR; `BILLING_ENABLED=false` disables checkout and routes to waitlist; contrast & RTL verified.
 
 **Milestone 4.2 — Razorpay Gateway Adapter + Future Global Checkout Interface**
-- [ ] **V3.P4.M2.T1** Implement `services/billing/` behind `BILLING_ENABLED=false` (Razorpay + provider protocol)  
+- [x] **V3.P4.M2.T1** Implement `services/billing/` behind `BILLING_ENABLED=false` (Razorpay + provider protocol)  
   - *Goal:* Add `services/billing/base.py` (protocol for future Stripe/LemonSqueezy) and `services/billing/razorpay_provider.py` (direct REST via `requests`, `10s` timeout) supporting Report Pack + Pro/Team orders and `POST /api/v1/webhooks/razorpay` with constant-time HMAC-SHA256 verification on raw body (`RAZORPAY_WEBHOOK_SECRET`), `autolysis_payment_events` replay guard, and atomic credit/subscription activation. Map server-side SKU IDs only (never trust client amounts); never log secrets/card data.
   - *Files:* `services/billing/` (`base.py`, `razorpay_provider.py`), `services/api_v1.py`, `.env.example`, `render.yaml`, `tests/test_billing_razorpay.py` (new).
   - *Dependencies:* V3.P4.M1.T1, Open Question #2. | *Agent:* qa-security-tester + main agent.
   - *Acceptance Criteria:* Bad HMAC -> `401`; replayed `event_id` -> `200` no-op; spoofed amount ignored; `BILLING_ENABLED=false` returns `503`.
 
 **Milestone 4.3 — OCI / Higher-RAM Production Blueprint & Dependency Hygiene**
-- [ ] **V3.P4.M3.T1** Ship `docs/oci_production_runbook.md` & `docker-compose.prod.yml` template  
+- [x] **V3.P4.M3.T1** Ship `docs/oci_production_runbook.md` & `docker-compose.prod.yml` template  
   - *Goal:* Repeatable blueprint for OCI (`>= 2–4 GB RAM` VM) or Render Starter/Standard: `docker-compose.prod.yml` (`web`, `worker`, optional `redis`, `caddy`/nginx TLS + `/__/auth/*` Firebase proxy), env-driven `GUNICORN_WORKERS`/`GUNICORN_THREADS` in `docker-entrypoint.sh` (still defaulting to `1`/`4` on 512 MB), Neon/S3 backup & restore drill, optional `SENTRY_DSN`/OTel hook, uptime checks, and zero-downtime rollback steps.
   - *Files:* `docs/oci_production_runbook.md` (new), `docker-compose.prod.yml` (new), `docker-entrypoint.sh`, `docs/privacy_audit.md`.
   - *Dependencies:* V3.P1.M2.T1, V3.P1.M5.T3. | *Agent:* main agent.

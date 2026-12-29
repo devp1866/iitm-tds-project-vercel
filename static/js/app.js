@@ -1802,6 +1802,9 @@ async function fetchAndShowResult(jobId) {
     currentShareToken = data.share_token;
     currentJobId = jobId;
     window.currentJobId = jobId;
+    if (window.AUTOLYSIS_CONFIG && typeof data.unbranded_exports === 'boolean') {
+      window.AUTOLYSIS_CONFIG.unbrandedExports = data.unbranded_exports;
+    }
 
     try { sessionStorage.setItem('autolysis_result', JSON.stringify(data)); } catch {}
 

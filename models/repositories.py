@@ -38,6 +38,24 @@ PLAN_LIMITS = {
         "seats_included": 1,
         "duckdb_wasm_sql": True,
         "watermarked_pdf": True,
+        "unbranded_exports": False,
+        "locales": 7,
+        "zero_error_penalty": True,
+    },
+    "report_pack": {
+        "label": "Report Pack Pass",
+        "billing_cycle": "one_time",
+        "credits": 5,
+        "monthly_jobs": 5,
+        "retention_days": 30,
+        "price_usd_onetime": 8,
+        "price_usd_label": "$7–$9",
+        "price_usd_range": "$7–$9",
+        "price_inr_label": "₹399–₹499",
+        "price_inr_range": "₹399–₹499",
+        "seats_included": 1,
+        "duckdb_wasm_sql": True,
+        "unbranded_exports": True,
         "locales": 7,
         "zero_error_penalty": True,
     },
@@ -92,6 +110,9 @@ _MEM_STATE = {
     "usage": {},           # (owner_id, period_ym) -> dict
     "metrics": {},         # (ws_id, slug) -> dict
     "connectors": {},      # conn_id -> dict
+    "subscriptions": {},   # owner_id -> dict
+    "credits_ledger": [],  # append-only list[dict]
+    "payment_events": set(),  # set[(provider, event_id)]
     "revoked_reports": set(),
 }
 
@@ -106,6 +127,9 @@ def reset_memory_repositories() -> None:
         _MEM_STATE["usage"].clear()
         _MEM_STATE["metrics"].clear()
         _MEM_STATE["connectors"].clear()
+        _MEM_STATE["subscriptions"].clear()
+        _MEM_STATE["credits_ledger"].clear()
+        _MEM_STATE["payment_events"].clear()
         _MEM_STATE["revoked_reports"].clear()
 
 
@@ -719,6 +743,8 @@ def delete_user_data(owner_id: str) -> dict:
             r4 = conn.execute("DELETE FROM autolysis_workspaces WHERE owner_id = %s", (owner_id,))
             conn.execute("DELETE FROM autolysis_workspace_members WHERE user_id = %s", (owner_id,))
             conn.execute("DELETE FROM autolysis_usage_records WHERE owner_id = %s", (owner_id,))
+            conn.execute("DELETE FROM autolysis_report_credits_ledger WHERE owner_id = %s", (owner_id,))
+            conn.execute("DELETE FROM autolysis_subscriptions WHERE owner_id = %s", (owner_id,))
             deleted["reports"] = r1.rowcount
             deleted["jobs"] = r2.rowcount
             deleted["api_keys"] = r3.rowcount
@@ -763,6 +789,10 @@ def delete_user_data(owner_id: str) -> dict:
                 _MEM_STATE["members"].pop(mkey, None)
             for ukey in [k for k in _MEM_STATE["usage"] if k[0] == owner_id]:
                 _MEM_STATE["usage"].pop(ukey, None)
+            _MEM_STATE["subscriptions"].pop(owner_id, None)
+            _MEM_STATE["credits_ledger"] = [
+                e for e in _MEM_STATE["credits_ledger"] if e.get("owner_id") != owner_id
+            ]
 
     AuditRepository().log_event(owner_id, "account.data_deleted", "user", owner_id, metadata=deleted)
     return deleted
@@ -1040,3 +1070,493 @@ class ConnectorRepository:
 
 metrics_repo = MetricDictionaryRepository()
 connectors_repo = ConnectorRepository()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BILLING, ENTITLEMENTS & APPEND-ONLY REPORT CREDITS LEDGER (v3 Phase 4)
+# ─────────────────────────────────────────────────────────────────────────────
+
+from datetime import timedelta  # noqa: E402
+
+_PAID_SUB_TIERS = {"pro", "team", "enterprise"}
+
+
+def _parse_iso_dt(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+class BillingRepository:
+    """Authoritative subscriptions, payment replay guard, and atomic credits ledger."""
+
+    def get_credit_balance(self, owner_id: str) -> int:
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(delta), 0) FROM autolysis_report_credits_ledger WHERE owner_id = %s",
+                    (owner_id,),
+                ).fetchone()
+            return max(0, int(row[0] if row else 0))
+        with _MEM_LOCK:
+            total = sum(int(e["delta"]) for e in _MEM_STATE["credits_ledger"] if e["owner_id"] == owner_id)
+            return max(0, total)
+
+    def get_credit_ledger(self, owner_id: str, limit: int = 20) -> list[dict]:
+        lim = max(1, min(100, int(limit)))
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, owner_id, delta, reason, job_id, payment_ref, created_at
+                    FROM autolysis_report_credits_ledger
+                    WHERE owner_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                    """,
+                    (owner_id, lim),
+                ).fetchall()
+            return [
+                {
+                    "id": r[0],
+                    "owner_id": r[1],
+                    "delta": int(r[2]),
+                    "reason": r[3],
+                    "job_id": r[4],
+                    "payment_ref": r[5],
+                    "created_at": r[6].isoformat() if hasattr(r[6], "isoformat") else str(r[6]),
+                }
+                for r in rows
+            ]
+        with _MEM_LOCK:
+            items = [dict(e) for e in _MEM_STATE["credits_ledger"] if e["owner_id"] == owner_id]
+            return list(reversed(items))[:lim]
+
+    def get_entitlement(self, owner_id: str) -> dict:
+        """Resolve authoritative tier & unbranded export eligibility from DB/ledger."""
+        now = _now_utc()
+        sub = None
+        balance = 0
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                srow = conn.execute(
+                    """
+                    SELECT plan_tier, provider, status, current_period_end
+                    FROM autolysis_subscriptions
+                    WHERE owner_id = %s
+                    """,
+                    (owner_id,),
+                ).fetchone()
+                if srow:
+                    sub = {
+                        "plan_tier": srow[0],
+                        "provider": srow[1],
+                        "status": srow[2],
+                        "current_period_end": srow[3],
+                    }
+                brow = conn.execute(
+                    "SELECT COALESCE(SUM(delta), 0) FROM autolysis_report_credits_ledger WHERE owner_id = %s",
+                    (owner_id,),
+                ).fetchone()
+                balance = max(0, int(brow[0] if brow else 0))
+        else:
+            with _MEM_LOCK:
+                raw_sub = _MEM_STATE["subscriptions"].get(owner_id)
+                if raw_sub:
+                    sub = dict(raw_sub)
+                balance = max(
+                    0,
+                    sum(int(e["delta"]) for e in _MEM_STATE["credits_ledger"] if e["owner_id"] == owner_id),
+                )
+
+        if sub and sub.get("status") == "active" and sub.get("plan_tier") in _PAID_SUB_TIERS:
+            period_end = _parse_iso_dt(sub.get("current_period_end"))
+            if period_end is None or period_end > now:
+                tier = sub["plan_tier"]
+                return {
+                    "owner_id": owner_id,
+                    "plan_tier": tier,
+                    "status": "active",
+                    "provider": sub.get("provider"),
+                    "current_period_end": period_end.isoformat() if period_end else None,
+                    "report_credits_balance": balance,
+                    "unbranded_exports": True,
+                    "retention_days": PLAN_LIMITS[tier]["retention_days"],
+                    "has_active_subscription": True,
+                }
+
+        if balance > 0:
+            return {
+                "owner_id": owner_id,
+                "plan_tier": "report_pack",
+                "status": "credits_active",
+                "provider": sub.get("provider") if sub else None,
+                "current_period_end": None,
+                "report_credits_balance": balance,
+                "unbranded_exports": True,
+                "retention_days": PLAN_LIMITS["report_pack"]["retention_days"],
+                "has_active_subscription": False,
+            }
+
+        return {
+            "owner_id": owner_id,
+            "plan_tier": "free",
+            "status": "free",
+            "provider": None,
+            "current_period_end": None,
+            "report_credits_balance": 0,
+            "unbranded_exports": False,
+            "retention_days": PLAN_LIMITS["free"]["retention_days"],
+            "has_active_subscription": False,
+        }
+
+    def grant_credits(
+        self,
+        owner_id: str,
+        credits: int,
+        reason: str = "manual_grant",
+        payment_ref: str | None = None,
+    ) -> dict:
+        amt = int(credits)
+        if amt <= 0:
+            raise ValueError("credits grant must be positive.")
+        entry = {
+            "id": f"crd_{uuid.uuid4().hex[:16]}",
+            "owner_id": owner_id,
+            "delta": amt,
+            "reason": _strip_ctrl(reason, 60) or "credit_grant",
+            "job_id": None,
+            "payment_ref": _strip_ctrl(payment_ref, 80) if payment_ref else None,
+            "created_at": _now_utc().isoformat(),
+        }
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_report_credits_ledger
+                        (id, owner_id, delta, reason, job_id, payment_ref, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        entry["id"], owner_id, amt, entry["reason"],
+                        None, entry["payment_ref"], _now_utc(),
+                    ),
+                )
+        else:
+            with _MEM_LOCK:
+                _MEM_STATE["credits_ledger"].append(entry)
+        return entry
+
+    def reserve_job_credit(self, owner_id: str, job_id: str) -> dict:
+        """Atomically reserve 1 report credit for `job_id`. Never double-spends the last credit."""
+        now = _now_utc()
+        entry_id = f"crd_{uuid.uuid4().hex[:16]}"
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                # Per-owner advisory lock serializes concurrent submits in Postgres.
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"credits:{owner_id}",))
+                existing = conn.execute(
+                    """
+                    SELECT 1 FROM autolysis_report_credits_ledger
+                    WHERE owner_id = %s AND job_id = %s AND reason = 'job_reserved'
+                    LIMIT 1
+                    """,
+                    (owner_id, job_id),
+                ).fetchone()
+                brow = conn.execute(
+                    "SELECT COALESCE(SUM(delta), 0) FROM autolysis_report_credits_ledger WHERE owner_id = %s",
+                    (owner_id,),
+                ).fetchone()
+                bal = max(0, int(brow[0] if brow else 0))
+                if existing:
+                    return {"reserved": True, "mode": "credit", "balance_after": bal, "duplicate": True}
+                if bal < 1:
+                    return {"reserved": False, "mode": "insufficient", "balance_after": bal}
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_report_credits_ledger
+                        (id, owner_id, delta, reason, job_id, payment_ref, created_at)
+                    VALUES (%s, %s, -1, 'job_reserved', %s, NULL, %s)
+                    """,
+                    (entry_id, owner_id, job_id, now),
+                )
+                return {"reserved": True, "mode": "credit", "balance_after": bal - 1}
+
+        with _MEM_LOCK:
+            existing = any(
+                e["owner_id"] == owner_id and e.get("job_id") == job_id and e["reason"] == "job_reserved"
+                for e in _MEM_STATE["credits_ledger"]
+            )
+            bal = max(0, sum(int(e["delta"]) for e in _MEM_STATE["credits_ledger"] if e["owner_id"] == owner_id))
+            if existing:
+                return {"reserved": True, "mode": "credit", "balance_after": bal, "duplicate": True}
+            if bal < 1:
+                return {"reserved": False, "mode": "insufficient", "balance_after": bal}
+            _MEM_STATE["credits_ledger"].append({
+                "id": entry_id,
+                "owner_id": owner_id,
+                "delta": -1,
+                "reason": "job_reserved",
+                "job_id": job_id,
+                "payment_ref": None,
+                "created_at": now.isoformat(),
+            })
+            return {"reserved": True, "mode": "credit", "balance_after": bal - 1}
+
+    def commit_job_credit(self, owner_id: str, job_id: str) -> bool:
+        """Append terminal `job_completed` marker (delta 0) so committed jobs cannot be refunded."""
+        now = _now_utc()
+        entry_id = f"crd_{uuid.uuid4().hex[:16]}"
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"credits:{owner_id}",))
+                rows = conn.execute(
+                    "SELECT reason FROM autolysis_report_credits_ledger WHERE owner_id = %s AND job_id = %s",
+                    (owner_id, job_id),
+                ).fetchall()
+                reasons = {r[0] for r in rows}
+                if "job_reserved" not in reasons or "job_completed" in reasons or any(r.startswith("refund_") for r in reasons):
+                    return False
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_report_credits_ledger
+                        (id, owner_id, delta, reason, job_id, payment_ref, created_at)
+                    VALUES (%s, %s, 0, 'job_completed', %s, NULL, %s)
+                    """,
+                    (entry_id, owner_id, job_id, now),
+                )
+                return True
+
+        with _MEM_LOCK:
+            reasons = {
+                e["reason"]
+                for e in _MEM_STATE["credits_ledger"]
+                if e["owner_id"] == owner_id and e.get("job_id") == job_id
+            }
+            if "job_reserved" not in reasons or "job_completed" in reasons or any(r.startswith("refund_") for r in reasons):
+                return False
+            _MEM_STATE["credits_ledger"].append({
+                "id": entry_id,
+                "owner_id": owner_id,
+                "delta": 0,
+                "reason": "job_completed",
+                "job_id": job_id,
+                "payment_ref": None,
+                "created_at": now.isoformat(),
+            })
+            return True
+
+    def refund_job_credit(self, owner_id: str, job_id: str, reason: str = "refund_job_error") -> bool:
+        """Atomically refund a reserved credit on error/cancel/timeout (zero_error_penalty: true)."""
+        clean_reason = _strip_ctrl(reason, 60) or "refund_job_error"
+        if not clean_reason.startswith("refund_"):
+            clean_reason = f"refund_{clean_reason}"[:60]
+        now = _now_utc()
+        entry_id = f"crd_{uuid.uuid4().hex[:16]}"
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"credits:{owner_id}",))
+                rows = conn.execute(
+                    "SELECT reason FROM autolysis_report_credits_ledger WHERE owner_id = %s AND job_id = %s",
+                    (owner_id, job_id),
+                ).fetchall()
+                reasons = {r[0] for r in rows}
+                if "job_reserved" not in reasons or "job_completed" in reasons or any(r.startswith("refund_") for r in reasons):
+                    return False
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_report_credits_ledger
+                        (id, owner_id, delta, reason, job_id, payment_ref, created_at)
+                    VALUES (%s, %s, 1, %s, %s, NULL, %s)
+                    """,
+                    (entry_id, owner_id, clean_reason, job_id, now),
+                )
+                return True
+
+        with _MEM_LOCK:
+            reasons = {
+                e["reason"]
+                for e in _MEM_STATE["credits_ledger"]
+                if e["owner_id"] == owner_id and e.get("job_id") == job_id
+            }
+            if "job_reserved" not in reasons or "job_completed" in reasons or any(r.startswith("refund_") for r in reasons):
+                return False
+            _MEM_STATE["credits_ledger"].append({
+                "id": entry_id,
+                "owner_id": owner_id,
+                "delta": 1,
+                "reason": clean_reason,
+                "job_id": job_id,
+                "payment_ref": None,
+                "created_at": now.isoformat(),
+            })
+            return True
+
+    def reserve_job_entitlement(self, owner_id: str, job_id: str) -> dict:
+        """Enforce active plan quota or atomically reserve a Report Pack credit."""
+        ent = self.get_entitlement(owner_id)
+        tier = ent["plan_tier"]
+        summary = usage_repo.get_usage_summary(owner_id, plan_tier=tier)
+        used = int(summary["usage"].get("jobs_count", 0))
+        monthly_limit = PLAN_LIMITS.get(tier, PLAN_LIMITS["free"]).get("monthly_jobs")
+
+        if ent.get("has_active_subscription"):
+            if monthly_limit is None or used < int(monthly_limit):
+                return {"allowed": True, "reserved": False, "mode": "subscription", "plan_tier": tier}
+            # Allow overflow onto purchased Report Pack credits if available.
+            if ent["report_credits_balance"] > 0:
+                res = self.reserve_job_credit(owner_id, job_id)
+                if res["reserved"]:
+                    return {"allowed": True, "reserved": True, "mode": "credit", "plan_tier": tier}
+            return {
+                "allowed": False,
+                "reserved": False,
+                "mode": "monthly_quota_exceeded",
+                "plan_tier": tier,
+                "error": f"Monthly quota ({monthly_limit} analyses) reached for your {tier} plan.",
+            }
+
+        if ent["report_credits_balance"] > 0:
+            res = self.reserve_job_credit(owner_id, job_id)
+            if res["reserved"]:
+                return {"allowed": True, "reserved": True, "mode": "credit", "plan_tier": "report_pack"}
+
+        free_limit = int(PLAN_LIMITS["free"]["monthly_jobs"])
+        if used < free_limit:
+            return {"allowed": True, "reserved": False, "mode": "free_quota", "plan_tier": "free"}
+        return {
+            "allowed": False,
+            "reserved": False,
+            "mode": "quota_exceeded",
+            "plan_tier": "free",
+            "error": f"Free tier monthly quota ({free_limit} analyses) reached. Upgrade or add a Report Pack Pass.",
+        }
+
+    def record_payment_event_and_grant(
+        self,
+        provider: str,
+        event_id: str,
+        owner_id: str,
+        sku: str,
+        payload_hash: str,
+        payment_ref: str | None = None,
+        provider_customer_id: str | None = None,
+        provider_sub_id: str | None = None,
+    ) -> dict:
+        """Atomically guard against webhook replay and grant Report Pack credits or subscription."""
+        from services.billing.base import BILLING_SKUS
+
+        clean_provider = _strip_ctrl(provider, 32).lower()
+        clean_event_id = _strip_ctrl(event_id, 128)
+        clean_owner = _strip_ctrl(owner_id, 128)
+        item = BILLING_SKUS.get(sku)
+        if not clean_provider or not clean_event_id or not clean_owner:
+            raise ValueError("provider, event_id, and owner_id are required.")
+        if not item:
+            raise ValueError(f"Unknown billing SKU: {sku}")
+
+        now = _now_utc()
+        kind = item["kind"]
+        credits_to_add = int(item.get("credits", 0)) if kind == "credits" else 0
+        period_end = None
+        if kind == "subscription":
+            days = 365 if item.get("interval") == "annual" else 30
+            period_end = now + timedelta(days=days)
+
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO autolysis_payment_events (provider, event_id, status, payload_hash, created_at)
+                    VALUES (%s, %s, 'processed', %s, %s)
+                    ON CONFLICT (provider, event_id) DO NOTHING
+                    """,
+                    (clean_provider, clean_event_id, _strip_ctrl(payload_hash, 128), now),
+                )
+                if cur.rowcount == 0:
+                    return {"status": "duplicate", "granted": False}
+                if kind == "credits":
+                    conn.execute(
+                        """
+                        INSERT INTO autolysis_report_credits_ledger
+                            (id, owner_id, delta, reason, job_id, payment_ref, created_at)
+                        VALUES (%s, %s, %s, 'purchase_report_pack', NULL, %s, %s)
+                        """,
+                        (f"crd_{uuid.uuid4().hex[:16]}", clean_owner, credits_to_add, payment_ref or clean_event_id, now),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO autolysis_subscriptions
+                            (owner_id, plan_tier, provider, provider_customer_id, provider_sub_id, status, current_period_end, updated_at)
+                        VALUES (%s, %s, %s, %s, %s, 'active', %s, %s)
+                        ON CONFLICT (owner_id) DO UPDATE SET
+                            plan_tier = EXCLUDED.plan_tier,
+                            provider = EXCLUDED.provider,
+                            provider_customer_id = EXCLUDED.provider_customer_id,
+                            provider_sub_id = EXCLUDED.provider_sub_id,
+                            status = 'active',
+                            current_period_end = EXCLUDED.current_period_end,
+                            updated_at = EXCLUDED.updated_at
+                        """,
+                        (clean_owner, item["plan_tier"], clean_provider, provider_customer_id, provider_sub_id, period_end, now),
+                    )
+        else:
+            with _MEM_LOCK:
+                key = (clean_provider, clean_event_id)
+                if key in _MEM_STATE["payment_events"]:
+                    return {"status": "duplicate", "granted": False}
+                _MEM_STATE["payment_events"].add(key)
+                if kind == "credits":
+                    _MEM_STATE["credits_ledger"].append({
+                        "id": f"crd_{uuid.uuid4().hex[:16]}",
+                        "owner_id": clean_owner,
+                        "delta": credits_to_add,
+                        "reason": "purchase_report_pack",
+                        "job_id": None,
+                        "payment_ref": payment_ref or clean_event_id,
+                        "created_at": now.isoformat(),
+                    })
+                else:
+                    _MEM_STATE["subscriptions"][clean_owner] = {
+                        "owner_id": clean_owner,
+                        "plan_tier": item["plan_tier"],
+                        "provider": clean_provider,
+                        "provider_customer_id": provider_customer_id,
+                        "provider_sub_id": provider_sub_id,
+                        "status": "active",
+                        "current_period_end": period_end.isoformat() if period_end else None,
+                        "updated_at": now.isoformat(),
+                    }
+
+        audit_repo.log_event(
+            clean_owner,
+            "billing.payment_processed",
+            "billing",
+            clean_event_id,
+            metadata={"provider": clean_provider, "sku": sku, "credits_added": credits_to_add},
+        )
+        return {
+            "status": "processed",
+            "granted": True,
+            "sku": sku,
+            "plan_tier": item["plan_tier"],
+            "credits_added": credits_to_add,
+        }
+
+
+billing_repo = BillingRepository()

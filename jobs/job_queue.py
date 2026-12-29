@@ -42,7 +42,7 @@ from services.cleaning import auto_clean
 from services.metrics import record_job_event
 from services.storage import storage_repo
 from models.db import create_job, get_job, update_job_status, save_report
-from models.repositories import usage_repo, audit_repo
+from models.repositories import usage_repo, audit_repo, billing_repo
 
 logger = structlog.get_logger()
 
@@ -124,6 +124,8 @@ def submit_job(
     sheet_name: str | None = None,
     cleaning_recipe: dict | None = None,
     preflight_fixes: dict | None = None,
+    job_id: str | None = None,
+    reserved_credit: bool = False,
 ) -> str:
     """
     Submit a new analysis job. Returns job_id immediately.
@@ -131,7 +133,7 @@ def submit_job(
     concurrency cap (MAX_CONCURRENT_JOBS). Uses Redis worker when explicitly
     configured via JOB_QUEUE_MODE=auto|redis and a live worker heartbeat exists.
     """
-    job_id = str(uuid.uuid4())
+    job_id = (job_id or "").strip() or str(uuid.uuid4())
     payload = {
         "job_id": job_id,
         "filename": filename,
@@ -141,6 +143,7 @@ def submit_job(
         "sheet_name": sheet_name,
         "cleaning_recipe": cleaning_recipe,
         "preflight_fixes": preflight_fixes,
+        "reserved_credit": bool(reserved_credit),
     }
     queue = _get_redis()
     queue_mode = os.getenv("JOB_QUEUE_MODE", "thread").lower()
@@ -200,7 +203,7 @@ def submit_job(
         record_job_event("submitted")
         thread = threading.Thread(
             target=_run_analysis_job,
-            args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id, sheet_name, True, cleaning_recipe, preflight_fixes),
+            args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id, sheet_name, True, cleaning_recipe, preflight_fixes, bool(reserved_credit)),
             daemon=True,
         )
         thread.start()
@@ -226,6 +229,7 @@ def _run_analysis_job(
     slot_held: bool = False,
     cleaning_recipe: dict | None = None,
     preflight_fixes: dict | None = None,
+    reserved_credit: bool = False,
 ):
     """Full analysis pipeline. Runs in a background daemon thread or worker."""
     started = time.perf_counter()
@@ -244,7 +248,11 @@ def _run_analysis_job(
         if time.perf_counter() > deadline:
             raise TimeoutError(f"Analysis exceeded {int(os.getenv('JOB_TIMEOUT_SECONDS', '300'))}s limit.")
         current = get_job(job_id)
-        return bool(current and current.get("status") == "cancelled")
+        if current and current.get("status") == "cancelled":
+            if reserved_credit:
+                billing_repo.refund_job_credit(owner_id, job_id, "refund_job_cancelled")
+            return True
+        return False
 
     try:
         # ── Stage 1: Read dataset ──────────────────────────────────────────
@@ -361,6 +369,8 @@ def _run_analysis_job(
         update_job_status(
             job_id, "done", progress=100, progress_label="Analysis complete!"
         )
+        if reserved_credit:
+            billing_repo.commit_job_credit(owner_id, job_id)
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         record_job_event("completed", duration_ms=duration_ms)
         usage_repo.record_job_usage(owner_id, storage_bytes=len(df_parquet_b64 or ""))
@@ -368,6 +378,8 @@ def _run_analysis_job(
         logger.info("job_completed", job_id=job_id, share_token=share_token, duration_ms=duration_ms)
 
     except Exception as e:
+        if reserved_credit:
+            billing_repo.refund_job_credit(owner_id, job_id, "refund_job_error")
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         record_job_event("failed", duration_ms=duration_ms)
         logger.error("job_failed", job_id=job_id, error=str(e), duration_ms=duration_ms)

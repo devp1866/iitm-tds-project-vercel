@@ -6,6 +6,7 @@
   'use strict';
 
   let _workspaces = [];
+  let _lastCreditBalance = null;
 
   function _esc(val) {
     if (window.escapeHtml) return window.escapeHtml(val);
@@ -106,17 +107,83 @@
     if (!isSignedIn) _showErrorBanner('');
   }
 
+  function _renderCreditStrip(data) {
+    const planBadge = document.getElementById('ws-credit-plan-badge');
+    const balEl = document.getElementById('ws-credit-balance');
+    const pillEl = document.getElementById('ws-credit-unbranded-pill');
+    const zeroBanner = document.getElementById('ws-credit-zero-banner');
+    const countEl = document.getElementById('ws-ledger-count');
+    const tbody = document.getElementById('ws-ledger-tbody');
+    const statusEl = document.getElementById('ws-credit-status');
+
+    const tierLabel = String(data.plan_tier || 'free').replace(/_/g, ' ').toUpperCase();
+    const balance = Number(data.report_credits_balance ?? 0);
+    const unbranded = Boolean(data.unbranded_exports);
+    const ledger = Array.isArray(data.report_credits_ledger) ? data.report_credits_ledger : [];
+    _lastCreditBalance = balance;
+
+    if (planBadge) {
+      planBadge.className = `badge ${data.plan_tier && data.plan_tier !== 'free' ? 'badge-sky' : 'badge-slate'}`;
+      planBadge.textContent = `PLAN: ${tierLabel}`;
+    }
+    if (balEl) {
+      balEl.innerHTML = `<bdi dir="ltr">${_esc(_fmtNum(balance))}</bdi>`;
+    }
+    if (pillEl) {
+      if (unbranded) {
+        pillEl.className = 'badge badge-zero-rows';
+        pillEl.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg><span>Unbranded PPTX &amp; PDF: Active</span>';
+      } else {
+        pillEl.className = 'badge badge-slate';
+        pillEl.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Unbranded exports: Branded tier</span>';
+      }
+    }
+    if (zeroBanner) {
+      zeroBanner.classList.toggle('hidden', balance !== 0);
+    }
+    if (statusEl) {
+      statusEl.textContent = '';
+      statusEl.classList.add('hidden');
+    }
+    if (countEl) {
+      countEl.innerHTML = `<bdi dir="ltr">${_esc(_fmtNum(ledger.length))}</bdi>`;
+    }
+    if (!tbody) return;
+    if (!ledger.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="ws-empty-cell">No credit activity yet. Failed AI queries never deduct credits.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = ledger.map(entry => {
+      const d = Number(entry.delta ?? 0);
+      const cls = d > 0 ? 'ws-delta-pos' : (d < 0 ? 'ws-delta-neg' : 'ws-delta-zero');
+      const signText = d > 0 ? `+${d}` : String(d);
+      const srText = d > 0 ? ' credited' : (d < 0 ? ' used' : ' no charge');
+      const refRaw = entry.job_id || entry.payment_ref || '';
+      const refCell = refRaw
+        ? `<code dir="ltr" title="${_esc(refRaw)}">${_esc(refRaw.length > 14 ? `${refRaw.slice(0, 8)}…${refRaw.slice(-4)}` : refRaw)}</code>`
+        : '<span class="text-muted">—</span>';
+      const reasonLabel = String(entry.reason || '').replace(/_/g, ' ');
+      return `
+        <tr>
+          <td class="ws-ledger-date"><time datetime="${_esc(entry.created_at || '')}"><bdi dir="ltr">${_esc(_fmtDate(entry.created_at))}</bdi></time></td>
+          <td class="ws-ledger-reason">${_esc(reasonLabel)}</td>
+          <td class="ws-ledger-num-col"><span class="ws-delta ${cls}"><bdi dir="ltr">${_esc(signText)}</bdi><span class="sr-only">${srText}</span></span></td>
+          <td class="ws-ledger-ref">${refCell}</td>
+        </tr>`;
+    }).join('');
+  }
+
   // ─── Usage & Quotas ────────────────────────────────────────────────────────
   async function loadUsage() {
-    const tier = document.getElementById('ws-usage-tier-select')?.value || 'free';
     const grid = document.getElementById('ws-usage-kpis');
     const periodEl = document.getElementById('ws-usage-period');
     const bar = document.getElementById('ws-quota-bar-fill');
     const zeroPill = document.getElementById('ws-zero-burn-pill');
+    const creditStatus = document.getElementById('ws-credit-status');
     _setStatus('ws-usage-status', 'Loading usage…');
     try {
-      const data = await _api(`/api/v1/usage?tier=${encodeURIComponent(tier)}`);
-      if (periodEl) periodEl.textContent = `Period: ${data.period || 'current'} · Plan: ${(data.plan_tier || tier).toUpperCase()}`;
+      const data = await _api('/api/v1/usage');
+      if (periodEl) periodEl.textContent = `Period: ${data.period || 'current'} · Plan: ${(data.plan_tier || 'free').replace(/_/g, ' ').toUpperCase()}`;
       const usedJobs = Number(data.usage?.jobs_count ?? 0);
       const limitJobs = data.limits?.monthly_jobs ?? data.limits?.jobs ?? null;
       const tokens = Number(data.usage?.llm_tokens ?? 0);
@@ -140,9 +207,16 @@
         bar.classList.toggle('ws-quota-high', pct >= 85);
       }
       if (zeroPill) zeroPill.classList.toggle('hidden', data.zero_error_penalty === false);
+      _renderCreditStrip(data);
       _setStatus('ws-usage-status', '');
     } catch (err) {
       if (grid) grid.innerHTML = '';
+      if (creditStatus) {
+        creditStatus.textContent = _lastCreditBalance !== null
+          ? `Could not refresh credit balance (${err.message}). Showing last known balance.`
+          : `Could not load credit balance: ${err.message}`;
+        creditStatus.className = 'ws-status-line ws-status-error';
+      }
       _setStatus('ws-usage-status', err.message, 'error');
     }
   }

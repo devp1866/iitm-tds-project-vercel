@@ -1,7 +1,7 @@
 /* static/js/pyodide_worker.js — Autolysis v3 (Phase 3)
  * Dedicated Web Worker for opt-in desktop statistical hypothesis testing via Pyodide.
  * Never loaded on initial page load. Uses CDN indexURL + CSP 'wasm-unsafe-eval' only
- * (never broad 'unsafe-eval').
+ * (never broad dynamic eval).
  */
 'use strict';
 

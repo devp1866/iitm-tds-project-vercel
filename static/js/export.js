@@ -716,6 +716,7 @@
   }
 
   async function _stampChartWatermark(dataUrl) {
+    if (window.AUTOLYSIS_CONFIG?.unbrandedExports === true) return dataUrl;
     if (typeof document.createElement !== 'function' || typeof Image === 'undefined') return dataUrl;
     return await new Promise(resolve => {
       const img = new Image();
@@ -897,6 +898,18 @@
   }
 
   function _applyPdfBrandingAndWatermark(doc, { filename, reportId, analyzedAt, pageW, pageH, margin }) {
+    const unbranded = window.AUTOLYSIS_CONFIG?.unbrandedExports === true;
+    if (unbranded) {
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`Page ${p} of ${totalPages}`, pageW - margin, pageH - 18, { align: 'right' });
+      }
+      return;
+    }
     const totalPages = doc.getNumberOfPages();
     const safeFn = _pdfSafeText(filename || 'Dataset Report').slice(0, 48);
     for (let p = 1; p <= totalPages; p++) {
