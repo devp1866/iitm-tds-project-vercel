@@ -345,6 +345,9 @@ def detect_xlsx_messiness(
     """Scan an XLSX worksheet with bounded loops to detect all 6 messiness classes."""
     import openpyxl
 
+    from services.analysis import _validate_xlsx_archive
+
+    _validate_xlsx_archive(file_path)
     wb = openpyxl.load_workbook(file_path, read_only=False, data_only=True)
     try:
         sheets = list(wb.sheetnames)
@@ -587,6 +590,9 @@ def apply_xlsx_preflight_fixes(
     """Load an XLSX worksheet, unmerge top headers, skip title rows, and apply preflight fixes."""
     import openpyxl
 
+    from services.analysis import _validate_xlsx_archive
+
+    _validate_xlsx_archive(file_path)
     cfg = parse_preflight_fixes(fixes)
     wb = openpyxl.load_workbook(file_path, read_only=False, data_only=True)
     report: dict[str, Any] = {

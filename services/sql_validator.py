@@ -25,12 +25,23 @@ _FORBIDDEN_KEYWORDS = frozenset({
 
 _FORBIDDEN_FUNCTIONS = frozenset({
     "read_csv", "read_csv_auto", "read_parquet", "read_json", "read_json_auto",
-    "read_ndjson", "read_ndjson_auto", "read_xlsx", "read_blob", "read_text",
+    "read_json_objects", "read_ndjson", "read_ndjson_auto", "read_ndjson_objects",
+    "read_xlsx", "read_blob", "read_text",
     "glob", "http_get", "http_post", "getenv", "current_setting",
     "duckdb_settings", "duckdb_secrets", "duckdb_databases", "duckdb_extensions",
+    "duckdb_memory", "duckdb_tables", "duckdb_columns", "duckdb_functions",
+    "pragma_database_list", "pragma_version", "pragma_platform", "pragma_storage_info",
     "sqlite_scan", "postgres_scan", "mysql_scan", "iceberg_scan", "delta_scan",
+    "csv_scan", "json_scan", "ndjson_scan", "excel_scan",
     "sniff_csv", "parquet_scan", "parquet_metadata", "parquet_schema",
     "st_read", "excel_text", "system", "shell", "popen",
+    "dblink", "query_to_xml", "pg_sleep", "pg_read_file", "pg_ls_dir", "pg_stat_file",
+    "lo_import", "lo_export",
+})
+_FORBIDDEN_FUNC_PREFIXES = ("pragma_", "duckdb_", "pg_", "lo_")
+_FROM_CLAUSE_END_WORDS = frozenset({
+    "where", "group", "having", "order", "limit", "offset", "union",
+    "intersect", "except", "qualify", "window", "select",
 })
 
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -70,6 +81,10 @@ def _tokenize_outside_quotes(sql: str) -> list[tuple[str, str]]:
             raise ValueError("SQL block comments ('/* */') are not allowed.")
         if ch == ";":
             raise ValueError("Only a single read-only SQL statement is allowed.")
+        if ch == "$":
+            raise ValueError("Dollar-quoted strings ('$$') are not allowed.")
+        if ch in {"E", "e"} and i + 1 < n and sql[i + 1] == "'":
+            raise ValueError("Escape string literals (E'...') are not allowed.")
         if ch == "'":
             j = i + 1
             buf: list[str] = []
@@ -149,30 +164,31 @@ def validate_readonly_sql(raw_sql: str, max_length: int = MAX_SQL_LENGTH) -> str
     if first_kind != "word" or first_val.lower() not in {"select", "with"}:
         raise ValueError("Only read-only SELECT or WITH queries are allowed.")
 
-    prev_word = ""
+    in_from_clause = False
     for idx, (kind, val) in enumerate(tokens):
         if kind == "word":
             low = val.lower()
             if low in _FORBIDDEN_KEYWORDS:
                 raise ValueError(f"Forbidden SQL keyword detected: {val.upper()}.")
-            if low in _FORBIDDEN_FUNCTIONS:
+            if low in _FORBIDDEN_FUNCTIONS or low.startswith(_FORBIDDEN_FUNC_PREFIXES):
                 # Block regardless of spacing before '(' to prevent bypasses
                 raise ValueError(f"Forbidden SQL function or table reader: {val}.")
-            prev_word = low
+            if low in {"from", "join"}:
+                in_from_clause = True
+            elif low in _FROM_CLAUSE_END_WORDS:
+                in_from_clause = False
         elif kind == "ident":
             low = val.lower()
-            if low in _FORBIDDEN_FUNCTIONS:
+            if low in _FORBIDDEN_FUNCTIONS or low.startswith(_FORBIDDEN_FUNC_PREFIXES):
                 raise ValueError(f"Forbidden SQL function or table reader: {val}.")
-            prev_word = ""
         elif kind == "string":
-            # Block DuckDB file/URL replacement scans: FROM 'foo.csv', JOIN 'https://...'
-            if prev_word in {"from", "join"}:
+            # Block DuckDB file/URL replacement scans including comma joins: FROM t, 'foo.csv'
+            if in_from_clause:
                 raise ValueError("Reading external files or URLs in FROM/JOIN is not allowed.")
             if _URI_SCHEME_RE.match(val.strip()) and idx > 0 and tokens[idx - 1] == ("punct", "("):
                 raise ValueError("External URLs inside SQL function calls are not allowed.")
-            prev_word = ""
-        elif kind == "punct":
-            if val not in {",", "("}:
-                prev_word = ""
+        elif kind == "punct" and val == ")":
+            if in_from_clause and idx + 1 < len(tokens) and tokens[idx + 1] == ("word", "as"):
+                pass
 
     return cleaned

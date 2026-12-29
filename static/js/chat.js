@@ -156,7 +156,12 @@
     // Restore from session
     const saved = sessionStorage.getItem(`chat_${jobId}`);
     if (saved) {
-      try { _messages = JSON.parse(saved); } catch { _messages = []; }
+      try {
+        const parsed = JSON.parse(saved);
+        _messages = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        _messages = [];
+      }
     } else {
       _messages = [];
     }
@@ -170,6 +175,7 @@
     _messages = [];
     _manualLocalFile = null;
     _previewOnlyTable = false;
+    try { window.DuckDBClient?.terminate?.(); } catch {}
     _renderWasmNotice('', '');
     const msgList = document.getElementById('chat-messages');
     if (msgList) {
@@ -370,14 +376,15 @@
         _saveHistory();
         return;
       } else {
-        // ── Stream Mode (SSE) ───────────────────────────────────────────────
+        // ── Stream Mode (SSE) — cap history to last 20 messages (server MAX_CHAT_MESSAGES) ─
+        const payloadMessages = _messages.slice(-20).map(m => ({ role: m.role, content: m.content }));
         const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: _jobId, messages: _messages }),
+          body: JSON.stringify({ job_id: _jobId, messages: payloadMessages }),
         }) : fetch('/chat/stream', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: _jobId, messages: _messages }),
+          body: JSON.stringify({ job_id: _jobId, messages: payloadMessages }),
         }));
 
         if (!res.ok) {
@@ -783,7 +790,8 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function _showToast(msg, type = 'error') {

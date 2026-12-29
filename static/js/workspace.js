@@ -51,12 +51,25 @@
 
   async function _api(path, options = {}) {
     const fetcher = window.AuthModule?.authenticatedFetch || fetch;
-    const res = await fetcher(path, options);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `Request failed (HTTP ${res.status})`);
+    const controller = new AbortController();
+    const timeoutMs = options.timeoutMs || 15000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const { timeoutMs: _drop, ...fetchOpts } = options;
+    try {
+      const res = await fetcher(path, { ...fetchOpts, signal: controller.signal });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Request failed (HTTP ${res.status})`);
+      }
+      return data;
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Request timed out. The server may be waking up — please retry.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    return data;
   }
 
   async function _copyText(text) {
@@ -79,9 +92,18 @@
     }
   }
 
+  function _showErrorBanner(msg) {
+    const banner = document.getElementById('ws-error-banner');
+    const textEl = document.getElementById('ws-error-text');
+    if (textEl) textEl.textContent = msg || '';
+    if (banner) banner.classList.toggle('hidden', !msg);
+  }
+
   function _toggleAuthViews(isSignedIn) {
+    document.getElementById('ws-loading-state')?.classList.add('hidden');
     document.getElementById('ws-guest-state')?.classList.toggle('hidden', isSignedIn);
     document.getElementById('ws-app-state')?.classList.toggle('hidden', !isSignedIn);
+    if (!isSignedIn) _showErrorBanner('');
   }
 
   // ─── Usage & Quotas ────────────────────────────────────────────────────────
@@ -338,13 +360,32 @@
       _toggleAuthViews(false);
       return;
     }
+    _showErrorBanner('');
     _toggleAuthViews(true);
-    await Promise.all([loadUsage(), loadWorkspaces(), loadApiKeys(), loadAuditLogs()]);
+    const results = await Promise.allSettled([
+      loadUsage(),
+      loadWorkspaces(),
+      loadApiKeys(),
+      loadAuditLogs(),
+    ]);
+    const failures = results.filter(r => r.status === 'rejected');
+    if (failures.length) {
+      _showErrorBanner(`${failures.length} workspace section(s) failed to load. Check your connection and retry.`);
+    }
   }
 
   // ─── Event Wiring ──────────────────────────────────────────────────────────
   document.addEventListener('DOMContentLoaded', async () => {
-    if (window.AuthModule?.ready) await AuthModule.ready;
+    document.getElementById('ws-error-retry-btn')?.addEventListener('click', () => {
+      _showErrorBanner('');
+      refreshAll();
+    });
+    if (window.AuthModule?.ready) {
+      await Promise.race([
+        AuthModule.ready.catch(() => null),
+        new Promise(resolve => setTimeout(resolve, 10000)),
+      ]);
+    }
     await refreshAll();
 
     document.getElementById('ws-usage-tier-select')?.addEventListener('change', loadUsage);

@@ -67,6 +67,18 @@ def _verify_schedule_hmac(raw_body: bytes, timestamp_str: str, signature_header:
     return True, ""
 
 
+def _enforce_key_workspace(ws_id: str) -> bool:
+    """If the authenticated API key is bound to one workspace, deny access to others."""
+    user = getattr(g, "current_user", {}) or {}
+    if user.get("auth_type") != "api_key":
+        return True
+    bound = user.get("workspace_id")
+    return not bound or bound == ws_id
+
+
+_MAX_IDEMPOTENCY_KEYS = 10_000
+
+
 def _has_scope(required_scope: str) -> bool:
     """Firebase web users have full user access; API keys must hold the required scope."""
     user = getattr(g, "current_user", {}) or {}
@@ -156,12 +168,16 @@ def create_workspace():
     if not _has_scope("admin:workspaces"):
         return jsonify({"error": "Insufficient API key scope (requires admin:workspaces)."}), 403
     body = request.get_json(silent=True) or {}
+    region = str(body.get("region") or "ap-southeast-1").strip()
+    if region not in {"ap-southeast-1", "us-east-1", "eu-central-1"}:
+        return jsonify({"error": "Unsupported region."}), 400
     try:
+        # Derive plan_tier server-side; self-assigned upgrades are blocked until billing is live.
         ws = workspaces_repo.create_workspace(
             owner_id=g.current_user["uid"],
             name=body.get("name", ""),
-            region=body.get("region", "ap-southeast-1"),
-            plan_tier=body.get("plan_tier", "free"),
+            region=region,
+            plan_tier="free",
             retention_days=body.get("retention_days", 30),
         )
         return jsonify({"workspace": ws}), 201
@@ -172,7 +188,7 @@ def create_workspace():
 @api_v1_bp.route("/workspaces/<ws_id>/members", methods=["POST"])
 @require_auth
 def manage_workspace_member(ws_id: str):
-    if not _has_scope("admin:workspaces"):
+    if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
         return jsonify({"error": "Insufficient API key scope."}), 403
     body = request.get_json(silent=True) or {}
     target_uid = (body.get("user_id") or "").strip()
@@ -193,7 +209,7 @@ def manage_workspace_member(ws_id: str):
 @api_v1_bp.route("/workspaces/<ws_id>/transfer", methods=["POST"])
 @require_auth
 def transfer_workspace(ws_id: str):
-    if not _has_scope("admin:workspaces"):
+    if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
         return jsonify({"error": "Insufficient API key scope."}), 403
     body = request.get_json(silent=True) or {}
     new_owner = (body.get("new_owner_id") or "").strip()
@@ -211,17 +227,20 @@ def transfer_workspace(ws_id: str):
 @api_v1_bp.route("/workspaces/<ws_id>/retention", methods=["PATCH"])
 @require_auth
 def update_workspace_retention(ws_id: str):
-    if not _has_scope("admin:workspaces"):
+    if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
         return jsonify({"error": "Insufficient API key scope."}), 403
     body = request.get_json(silent=True) or {}
     if "retention_days" not in body:
         return jsonify({"error": "retention_days is required."}), 400
+    region = body.get("region")
+    if region is not None and str(region).strip() not in {"ap-southeast-1", "us-east-1", "eu-central-1"}:
+        return jsonify({"error": "Unsupported region."}), 400
     try:
         res = workspaces_repo.update_retention(
             ws_id,
             g.current_user["uid"],
             retention_days=int(body["retention_days"]),
-            region=body.get("region"),
+            region=region,
         )
         return jsonify(res)
     except PermissionError as exc:
@@ -289,8 +308,8 @@ def revoke_report_endpoint(job_id: str):
 def get_usage():
     if not _has_scope("read:reports"):
         return jsonify({"error": "Insufficient API key scope."}), 403
-    tier = (request.args.get("tier") or "free").strip().lower()
-    return jsonify(usage_repo.get_usage_summary(g.current_user["uid"], plan_tier=tier))
+    # Never let callers spoof their active plan entitlement via query params.
+    return jsonify(usage_repo.get_usage_summary(g.current_user["uid"], plan_tier="free"))
 
 
 @api_v1_bp.route("/audit-logs", methods=["GET"])
@@ -361,7 +380,6 @@ def trigger_scheduled_digest(schedule_id: str):
                 "schedule_id": schedule_id,
                 "delivered": False,
             }), 200
-        _SEEN_IDEMPOTENCY_KEYS[cache_key] = now
 
     body = request.get_json(silent=True) or {}
     recipient = str(body.get("recipient_email") or "digest@autolysis.local").strip()
@@ -369,6 +387,13 @@ def trigger_scheduled_digest(schedule_id: str):
     summary = str(body.get("summary") or "Automated digest triggered successfully.").strip()[:1000]
 
     sent, msg = send_contact_email(title, recipient, summary)
+    if sent:
+        with _IDEMPOTENCY_LOCK:
+            if len(_SEEN_IDEMPOTENCY_KEYS) >= _MAX_IDEMPOTENCY_KEYS:
+                oldest = sorted(_SEEN_IDEMPOTENCY_KEYS.items(), key=lambda kv: kv[1])[:1000]
+                for k, _ in oldest:
+                    _SEEN_IDEMPOTENCY_KEYS.pop(k, None)
+            _SEEN_IDEMPOTENCY_KEYS[cache_key] = time.time()
     audit_repo.log_event(
         actor_id=f"schedule:{schedule_id}",
         action="schedule.triggered",

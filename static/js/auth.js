@@ -16,15 +16,25 @@
     return Boolean(config.requireAuth && config.requireVerifiedEmail !== false);
   }
 
-  function emitAuthChanged(nextUser) {
-    window.dispatchEvent(new CustomEvent('autolysis:auth-changed', { detail: { user: nextUser || null } }));
+  function emitAuthChanged(nextUser, opts = {}) {
+    window.dispatchEvent(new CustomEvent('autolysis:auth-changed', {
+      detail: {
+        user: nextUser || null,
+        interactive: Boolean(opts.interactive),
+      },
+    }));
   }
 
   const ready = new Promise(resolve => {
     if (!config.firebase?.apiKey || !window.firebase) {
+      initialized = true;
+      document.getElementById('auth-controls')?.classList.remove('auth-loading');
       resolve(null);
       return;
     }
+    setTimeout(() => {
+      document.getElementById('auth-controls')?.classList.remove('auth-loading');
+    }, 3000);
     try {
       if (!firebase.apps.length) firebase.initializeApp(config.firebase);
       auth = firebase.auth();
@@ -41,7 +51,9 @@
               message(msgText, 'error');
               modal(true);
             }
+            return;
           }
+          try { sessionStorage.setItem('autolysis_pending_welcome', result.user.uid || '1'); } catch {}
         })
         .catch(error => {
           const msgText = friendlyAuthError(error);
@@ -61,7 +73,16 @@
         user = effectiveNext;
         initialized = true;
         updateControls();
-        if (prevUid !== nextUid) emitAuthChanged(effectiveNext);
+        let isRedirectWelcome = false;
+        if (effectiveNext?.uid) {
+          try {
+            if (sessionStorage.getItem('autolysis_pending_welcome') === effectiveNext.uid) {
+              isRedirectWelcome = true;
+              sessionStorage.removeItem('autolysis_pending_welcome');
+            }
+          } catch {}
+        }
+        if (prevUid !== nextUid) emitAuthChanged(effectiveNext, { interactive: isRedirectWelcome });
         if (signedOut) {
           try { sessionStorage.removeItem('autolysis_result'); } catch {}
           if (window.history?.replaceState) window.history.replaceState(null, '', '/');
@@ -202,6 +223,9 @@
     const menuStatus = document.getElementById('auth-menu-status');
     if (!openBtn || !signedInWrap) return;
 
+    if (initialized) {
+      document.getElementById('auth-controls')?.classList.remove('auth-loading');
+    }
     if (user) {
       const email = user.email || 'Account';
       openBtn.classList.add('hidden');
@@ -287,7 +311,7 @@
       }
       user = auth.currentUser || credential.user;
       updateControls();
-      emitAuthChanged(user);
+      emitAuthChanged(user, { interactive: true });
       document.getElementById('auth-resend-btn')?.classList.add('hidden');
       modal(false);
     } catch (error) {
@@ -336,7 +360,7 @@
       if (current.emailVerified) {
         user = current;
         updateControls();
-        emitAuthChanged(user);
+        emitAuthChanged(user, { interactive: true });
         btn?.classList.add('hidden');
         modal(false);
         return;

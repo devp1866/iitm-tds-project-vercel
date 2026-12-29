@@ -7,7 +7,15 @@
     /* xhtml2pdf-compatible stylesheet: tables & blocks only, no CSS Grid/Flexbox */
     @page {
       size: a4;
-      margin: 16mm 14mm 16mm 14mm;
+      margin: 22mm 14mm 20mm 14mm;
+      @frame header_frame {
+        -pdf-frame-content: running_header;
+        left: 14mm; width: 182mm; top: 7mm; height: 11mm;
+      }
+      @frame footer_frame {
+        -pdf-frame-content: running_footer;
+        left: 14mm; width: 182mm; bottom: 6mm; height: 11mm;
+      }
     }
 
     body {
@@ -169,23 +177,53 @@
     .data-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 8pt;
+      table-layout: fixed;
+      font-size: 7.8pt;
       margin-top: 6pt;
     }
     .data-table thead th {
-      background-color: #0b1926;
-      color: #ffffff;
-      padding: 6pt 6pt;
+      background-color: #0e1a26;
+      color: #eaf3fa;
+      padding: 6pt 5pt;
       text-align: left;
       font-weight: bold;
-      font-size: 7.5pt;
-      border: 0.5pt solid #0b1926;
+      font-size: 7.4pt;
+      border: 0.6pt solid #0e1a26;
+      word-wrap: break-word;
     }
     .data-table tbody td {
-      padding: 5pt 6pt;
-      border-bottom: 0.5pt solid #cbd5e1;
+      padding: 5pt 5pt;
+      border: 0.5pt solid #cbd5e1;
       color: #334155;
       vertical-align: top;
+      word-wrap: break-word;
+    }
+    .running-brand-bar {
+      width: 100%;
+      border-collapse: collapse;
+      border-bottom: 1pt solid #5cb0f5;
+      padding-bottom: 2pt;
+      font-size: 7.5pt;
+      color: #0e1a26;
+    }
+    .running-footer-bar {
+      width: 100%;
+      border-collapse: collapse;
+      border-top: 1pt solid #5cb0f5;
+      padding-top: 2pt;
+      font-size: 7.2pt;
+      color: #475569;
+    }
+    .watermark-strip {
+      text-align: center;
+      font-size: 7.2pt;
+      font-weight: bold;
+      letter-spacing: 1.4pt;
+      color: #94a3b8;
+      border: 0.5pt dashed #cbd5e1;
+      background-color: #f8fafc;
+      padding: 3pt 6pt;
+      margin: 6pt 0 10pt 0;
     }
     .data-table tbody tr.alt td {
       background-color: #f8fafc;
@@ -247,6 +285,24 @@
 </head>
 <body>
 
+<!-- Repeating Branded Header & Footer (xhtml2pdf running frames) -->
+<div id="running_header">
+  <table class="running-brand-bar">
+    <tr>
+      <td style="text-align:left; font-weight:bold; color:#0e1a26;">AUTOLYSIS // DATA OBSERVATORY</td>
+      <td style="text-align:right; color:#475569;">{{ filename }}</td>
+    </tr>
+  </table>
+</div>
+<div id="running_footer">
+  <table class="running-footer-bar">
+    <tr>
+      <td style="text-align:left;">Autolysis v2 &middot; Verified Aggregate-Only Report &middot; {{ generated_at }}</td>
+      <td style="text-align:right; font-weight:bold; color:#0e1a26;">Page <pdf:pagenumber/> of <pdf:pagecount/></td>
+    </tr>
+  </table>
+</div>
+
 <!-- ═══════════════════════ COVER PAGE ═══════════════════════════════════ -->
 <div class="page-break">
   <div class="cover-band">
@@ -283,6 +339,7 @@
     <strong>Model &amp; Privacy Disclosure:</strong>
     Narrative generated with {{ gemini_model|default('gemini-3.5-flash-lite') }} ({{ llm_backend|default('aistudio') }}) using aggregate statistics only. Raw dataset rows are stripped prior to Gemini API calls. Always verify AI-generated insights against the summary tables below.
   </div>
+  <div class="watermark-strip">AUTOLYSIS VERIFIED REPORT &bull; AGGREGATE-ONLY AI &bull; {{ generated_at }}</div>
 
   <table class="cover-footer" style="width:100%; border-collapse:collapse;">
     <tr>

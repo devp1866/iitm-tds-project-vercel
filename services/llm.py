@@ -302,12 +302,15 @@ def _get_redis():
 
 def _cache_key(prefix: str, context_or_str) -> str:
     if isinstance(context_or_str, dict):
-        # Include the computed statistics, not only filename/shape. Different
-        # users can upload datasets with identical metadata and must not share
-        # a stale or cross-user cached narrative.
-        sig = json.dumps(context_or_str, sort_keys=True, default=str)
+        # Include prompt version, model ID, and computed stats so upgrades or
+        # distinct datasets never serve stale or cross-user narratives.
+        sig = json.dumps(
+            {"pv": PROMPT_VERSION, "m": get_primary_model(), "d": context_or_str},
+            sort_keys=True,
+            default=str,
+        )
     else:
-        sig = str(context_or_str)
+        sig = f"{PROMPT_VERSION}|{get_primary_model()}|{context_or_str}"
     return f"{prefix}:" + hashlib.sha256(sig.encode()).hexdigest()[:24]
 
 
@@ -497,9 +500,11 @@ def _fallback_story(context: dict) -> str:
     clustering = context.get("clustering", {})
     top_corr = context.get("top_correlations", [])
 
+    rows_raw = shape.get("rows")
+    rows_display = f"{rows_raw:,}" if isinstance(rows_raw, (int, float)) and not isinstance(rows_raw, bool) else str(rows_raw or "?")
     lines = [
         "## Executive Summary",
-        f"- Dataset `{filename}` contains **{shape.get('rows', '?'):,}** rows across **{shape.get('cols', '?')}** columns "
+        f"- Dataset `{filename}` contains **{rows_display}** rows across **{shape.get('cols', '?')}** columns "
         f"(columns: {', '.join(cols[:8])}{'…' if len(cols) > 8 else ''}).",
         f"- Automated statistical profiling analyzed **{len(numeric_agg)}** numeric and **{len(cat_agg)}** categorical columns.",
         "",
@@ -705,6 +710,7 @@ def chat_with_data_stream(context: dict, messages: list):
     models_to_try = _candidate_models(primary_model)
     stream_cfg = _with_timeout(types.GenerateContentConfig(temperature=0.5, max_output_tokens=1000))
     for attempt_model in models_to_try:
+        yielded_any = False
         try:
             for chunk in client.models.generate_content_stream(
                 model=attempt_model,
@@ -712,9 +718,13 @@ def chat_with_data_stream(context: dict, messages: list):
                 config=stream_cfg,
             ):
                 if chunk.text:
+                    yielded_any = True
                     yield chunk.text
             return  # success
         except Exception as e:
+            if yielded_any:
+                # Never append a second full answer onto an already-streamed partial reply.
+                raise
             err_str = str(e)
             is_retryable = any(
                 c in err_str for c in ("503", "504", "429", "404", "UNAVAILABLE", "EXHAUSTED", "DEADLINE_EXCEEDED", "NOT_FOUND")

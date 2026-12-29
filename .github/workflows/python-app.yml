@@ -47,7 +47,10 @@ jobs:
 
     - name: Basic static security & secret check
       run: |
-        ! git grep -En "AIzaSy[0-9A-Za-z_-]{20}|-----BEGIN [A-Z ]*PRIVATE KEY-----" -- ':!.env*' ':!tests/*' ':!.github/*'
+        ! git grep -En "AIzaSy[0-9A-Za-z_-]{20}|sk_live_|rk_live_|rzp_live_|-----BEGIN [A-Z ]*PRIVATE KEY-----|'unsafe-eval'|duckdb-coi|pthreadWorker" -- ':!.env*' ':!tests/*' ':!.github/*' ':!*.md'
+
+    - name: Run offline 18-dataset eval harness
+      run: python evals/run_eval.py --dry-run
 
     - name: Run tests with pytest
       env:

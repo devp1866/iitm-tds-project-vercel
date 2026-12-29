@@ -231,6 +231,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         currentJobId = parsed.job_id;
         window.currentJobId = currentJobId;
         currentShareToken = parsed.share_token || null;
+        currentResults = parsed;
         _applyResults(parsed);
       } else {
         await fetchAndShowResult(urlJobId);
@@ -244,6 +245,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       currentJobId = data.job_id || null;
       window.currentJobId = currentJobId;
       currentShareToken = data.share_token || null;
+      currentResults = data;
       _applyResults(data);
     } catch {
       sessionStorage.removeItem('autolysis_result');
@@ -287,7 +289,7 @@ window.addEventListener('autolysis:auth-changed', event => {
     if (window.history?.replaceState) window.history.replaceState(null, '', '/');
     setSection('hero');
   }
-  if (nextUid && event.detail?.user?.email) {
+  if (event.detail?.interactive && nextUid && event.detail?.user?.email) {
     toast('success', 'Signed in', `Welcome, ${event.detail.user.email}`);
   }
 });
@@ -1820,16 +1822,16 @@ function renderStatsTable(columnInfo) {
     const safeCol = _esc(col);
 
     tr.innerHTML = `
-      <td style="max-width:190px">
+      <td>
         <div class="col-name-cell" role="button" tabindex="0" data-col="${safeCol}" title="Inspect column: ${safeCol}" aria-label="Analyze column ${safeCol} with AI">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px;display:inline-block;vertical-align:middle">${safeCol}</span>
+          <span>${safeCol}</span>
         </div>
       </td>
-      <td style="white-space:nowrap"><span class="badge ${badgeClass}">${_esc(dtypeShort)}</span></td>
-      <td style="text-align:end;white-space:nowrap">${_esc(fmt(info.n_unique || 0))}</td>
-      <td style="white-space:nowrap">${missingCell}</td>
-      <td style="font-size:0.8rem;max-width:220px;overflow:hidden">${numInfo}</td>
+      <td><span class="badge ${badgeClass}">${_esc(dtypeShort)}</span></td>
+      <td style="text-align:end;">${_esc(fmt(info.n_unique || 0))}</td>
+      <td>${missingCell}</td>
+      <td style="font-size:0.8rem;">${numInfo}</td>
     `;
     container.appendChild(tr);
   });
@@ -1864,6 +1866,12 @@ function renderAnomalySection(anomalyData) {
   const contam = anomalyData.contamination_used ?? '—';
 
   container.innerHTML = `
+    <div class="anomaly-section-head">
+      <h3 class="anomaly-section-title">Anomaly Detection Summary</h3>
+      <button type="button" class="info-icon-btn" id="anomaly-info-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="autolysis-info-popover" title="About anomalies" aria-label="Explain Isolation Forest anomalies">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+      </button>
+    </div>
     <div class="anomaly-kpi-grid">
       <div class="anomaly-kpi">
         <div class="anomaly-kpi-val" style="color:var(--accent-danger)">${_esc(fmt(count))}</div>
@@ -1882,6 +1890,10 @@ function renderAnomalySection(anomalyData) {
       <strong style="color:var(--text-primary)">Isolation Forest</strong> flags rows that deviate significantly from the normal distribution. These points are highlighted inside the <strong>Anomaly Detection</strong> chart under the Charts tab.
     </p>
   `;
+  container.querySelector('#anomaly-info-btn')?.addEventListener('click', e => {
+    e.stopPropagation();
+    window.InfoPopover?.toggle('anomalies', e.currentTarget);
+  });
 }
 
 // ─── Tab & Section Management ─────────────────────────────────────────────────

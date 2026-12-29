@@ -85,7 +85,7 @@ Plus: Docker build check when `Dockerfile`/`requirements.txt`/`docker-entrypoint
 1. **Resolved (2026-12-28):** Live Render `GOOGLE_API_KEY` is on **AI Studio Free Tier** (not a paid-tier project). `privacy.html` & `docs/privacy_audit.md` disclose this explicitly — do not claim "zero training" until Paid Tier billing or `GEMINI_BACKEND=vertex` is enabled.
 2. **Resolved (2026-12-28):** Default `JOB_QUEUE_MODE=thread` + `MAX_CONCURRENT_JOBS=1` applied for Render 512 MB free tier (`jobs/worker.py` reserved for `>= 1 GB` RAM).
 3. **Resolved (2026-12-28):** Replaced unused `html2pdf.bundle.min.js` in `templates/base.html` with pinned `jsPDF 4.2.1` (`cdnjs.cloudflare.com`, verified SRI `sha512-plOdviVmws4Y3JAvbnpfKb2hVxKM1lCwsi3vmElYRj+tiDLffZ4FVUj5a8vyKJ9pIgl8JCAHEJ4D1iUKBecswg==`) paired with `Plotly.toImage()` in `static/js/export.js`. (Patched `4.2.1` chosen because `2.5.1`/`2.5.2` have known CVEs.)
-4. Confirm Phase 5 pricing/payment plan: global `\$9/mo` (`\$7/mo` annual) + India PPP `₹499–₹699/mo` + Team `\$29–\$49/mo` flat (5 seats), and preferred gateway (Stripe vs Razorpay).
+4. **Resolved (2026-12-28):** Razorpay chosen over Stripe India for future checkout (`₹0` monthly/setup; publicly self-serve vs Stripe India invite-only). `BILLING_ENABLED=false` stays off until KYC & live checkout are approved.
 5. **Resolved (2026-12-28):** `dev@autolysis.app` removed from `templates/privacy.html` (unmonitored); all privacy/deletion requests now route to `/about#contact` (Web3Forms). Owner should verify `WEB3FORMS_KEY` delivers to an active inbox.
 
 ---
@@ -526,3 +526,4 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
 | 2026-12-28 | Single-threaded DuckDB-WASM over server Python agent / E2B. | Exact SQL Q&A with 0 server RCE, 0 server RAM, 0 raw rows sent, \$0 extra infra. |
 | 2026-12-28 | Firebase `signInWithRedirect` over `signInWithPopup`. | Safe if COOP/COEP headers are later enabled for threaded WASM. |
 | 2026-12-28 | Flagged dual-process `docker-entrypoint.sh` & `top_anomalies` in `summary_context`. | Real baseline findings; prevents OOMs and future raw-row leakage. |
+| 2026-12-29 | QA/security hardening pass (`CRIT-01/02`, `HIGH-01..05/07..09`, `MED-01..04/06..08/11/12`, `LOW-01`), 28 missing i18n keys filled (209 total), Razorpay selected (`BILLING_ENABLED=false`). | `183 passed` with 0 warnings; remaining deferred items listed honestly in final report. |

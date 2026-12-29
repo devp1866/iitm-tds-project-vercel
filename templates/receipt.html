@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}Verification Receipt — {{ receipt.filename|default('Autolysis Report') }}{% endblock %}
+{% block robots %}noindex, nofollow{% endblock %}
 {% block description %}Auditable analysis verification receipt showing aggregate-only AI status, recipe hash, dataset dimensions, and embeddable trust badge.{% endblock %}
 {% block canonical_path %}/receipt/{{ receipt.share_token }}{% endblock %}
 

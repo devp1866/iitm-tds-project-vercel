@@ -48,6 +48,8 @@ def test_alembic_upgrade_and_downgrade_sql(monkeypatch, tmp_path):
 def test_storage_repository_and_signed_tokens(tmp_path, monkeypatch):
     """StorageRepository puts/gets/deletes objects and validates expiring signed tokens."""
     monkeypatch.setenv("STORAGE_LOCAL_DIR", str(tmp_path))
+    monkeypatch.delenv("STORAGE_BUCKET", raising=False)
+    monkeypatch.delenv("STORAGE_ENDPOINT_URL", raising=False)
     monkeypatch.setenv("SECRET_KEY", "test-phase3-secret")
     repo = StorageRepository()
 
@@ -117,7 +119,9 @@ def test_phase3_api_keys_scopes_revocation_usage_and_deletion(monkeypatch):
 
     usage_res = client.get("/api/v1/usage?tier=pro", headers={"Authorization": f"Bearer {raw_secret}"})
     assert usage_res.status_code == 200
-    assert usage_res.get_json()["limits"]["monthly_jobs"] == 250
+    assert usage_res.get_json()["plan_tier"] == "free"
+    assert usage_res.get_json()["limits"]["monthly_jobs"] == 25
+    assert usage_res.get_json()["available_tiers"]["pro"]["monthly_jobs"] == 250
 
     # Read-only key cannot create workspace (missing admin:workspaces scope)
     deny = client.post(

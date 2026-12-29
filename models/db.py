@@ -261,15 +261,18 @@ def update_job_status(job_id: str, status: str, progress: int = None,
             updates.append("completed_at = %s")
             params.append(datetime.now(timezone.utc))
         params.append(job_id)
+        terminal_guard = "" if status == "cancelled" else " AND status != 'cancelled'"
         with pool.connection() as connection:
             connection.execute(
                 f"UPDATE autolysis_jobs SET {', '.join(updates)} "
-                "WHERE id = %s AND expires_at > NOW()",
+                f"WHERE id = %s AND expires_at > NOW(){terminal_guard}",
                 params,
             )
         return
     job = _read("jobs", job_id)
     if not job:
+        return
+    if status != "cancelled" and job.get("status") == "cancelled":
         return
     job["status"] = status
     if progress is not None:
@@ -283,11 +286,15 @@ def update_job_status(job_id: str, status: str, progress: int = None,
     _write("jobs", job_id, job)
 
 
-def cancel_job(job_id: str, owner_id: str) -> bool:
-    """Mark a pending/running job as cancelled. Returns True if the job existed and was updated."""
+def cancel_job(job_id: str, owner_id: str) -> bool | None:
+    """Mark a pending/running job as cancelled.
+
+    Returns ``None`` if the job does not exist (or isn't owned by ``owner_id``),
+    ``False`` if it is already in a terminal state, and ``True`` if cancelled.
+    """
     job = get_job(job_id, owner_id)
     if not job:
-        return False
+        return None
     if job.get("status") in ("done", "error", "cancelled"):
         return False   # already terminal
     update_job_status(job_id, "cancelled", progress_label="Cancelled by user.")

@@ -11,6 +11,7 @@ Strict invariants:
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -77,7 +78,10 @@ def build_receipt_data(report: dict[str, Any], share_token: str, site_url: str) 
         "badge_url": badge_url,
         "receipt_url": receipt_url,
         "embed_md": f"[![Autolysis Verified EDA]({badge_url})]({receipt_url})",
-        "embed_html": f'<a href="{receipt_url}"><img src="{badge_url}" alt="Autolysis Verified EDA"></a>',
+        "embed_html": (
+            f'<a href="{html.escape(receipt_url, quote=True)}">'
+            f'<img src="{html.escape(badge_url, quote=True)}" alt="Autolysis Verified EDA"></a>'
+        ),
     }
 
 

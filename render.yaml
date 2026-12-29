@@ -52,6 +52,12 @@ services:
         value: "50"
       - key: ENABLE_AGENT_MODE
         value: "false"
+      - key: BILLING_ENABLED
+        value: "false"
+      - key: ENABLE_CONNECTORS
+        value: "false"
+      - key: ENABLE_PERSISTENT_STORAGE
+        value: "false"
       - key: REQUIRE_AUTH
         value: "true"
       - key: ALLOW_GUEST_DEMO

@@ -25,35 +25,59 @@ def require_connectors_enabled() -> None:
 
 
 def is_blocked_ip(ip_str: str) -> bool:
-    """Return True for loopback, private RFC1918, link-local/metadata, multicast, or reserved IPs."""
+    """Return True for non-global, loopback, private, link-local/metadata, multicast, or reserved IPs."""
     ip = ipaddress.ip_address(ip_str)
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
         return True
-    # Explicitly guard cloud metadata IPv4/IPv6 addresses
-    if str(ip) in {"169.254.169.254", "fd00:ec2::254"}:
+    # Explicitly guard cloud metadata IPv4/IPv6 addresses (including Alibaba 100.100.100.200)
+    if str(ip) in {"169.254.169.254", "100.100.100.200", "fd00:ec2::254"}:
         return True
     return False
 
 
-def validate_safe_host(hostname: str, resolve_dns: bool = True) -> None:
-    """Reject localhost, IP literals in private/metadata ranges, and DNS entries resolving there."""
+def _is_non_canonical_ipv4_literal(host: str) -> bool:
+    """Detect decimal, hex, octal, or shortened IPv4 literals (e.g. 2130706433, 0x7f000001, 127.1)."""
+    parts = host.split(".")
+    if not parts or len(parts) > 4:
+        return False
+    if not all(p.isdigit() or p.startswith("0x") for p in parts):
+        return False
+    if len(parts) < 4:
+        return True
+    return any(p.startswith("0x") or (len(p) > 1 and p.startswith("0")) for p in parts)
+
+
+def validate_safe_host(hostname: str, resolve_dns: bool = True) -> list[str]:
+    """Reject internal/metadata hosts and return validated public IP strings when DNS is resolved."""
     clean = (hostname or "").strip().lower().strip("[]")
     if not clean:
         raise ValueError("Hostname is required.")
     if clean in {"localhost", "localhost.localdomain", "metadata.google.internal"}:
         raise ValueError(f"Blocked internal hostname: {clean}.")
+    if _is_non_canonical_ipv4_literal(clean):
+        raise ValueError(f"Blocked non-canonical IPv4 literal: {clean}.")
 
     # Direct IP literal check
     try:
         if is_blocked_ip(clean):
             raise ValueError(f"Blocked private or metadata IP address: {clean}.")
-        return
+        return [str(ipaddress.ip_address(clean))]
     except ValueError as exc:
         if "Blocked" in str(exc):
             raise
 
     if not resolve_dns:
-        return
+        return []
 
     try:
         infos = socket.getaddrinfo(clean, None)
@@ -61,10 +85,14 @@ def validate_safe_host(hostname: str, resolve_dns: bool = True) -> None:
         raise ValueError(f"Could not resolve hostname: {clean}.") from exc
     if not infos:
         raise ValueError(f"Hostname resolved to no addresses: {clean}.")
+    resolved: list[str] = []
     for info in infos:
         addr = info[4][0]
         if is_blocked_ip(addr):
             raise ValueError(f"Hostname {clean} resolves to a blocked internal IP ({addr}).")
+        if addr not in resolved:
+            resolved.append(addr)
+    return resolved
 
 
 def validate_https_url(url: str, allowed_hosts: set[str] | None = None, resolve_dns: bool = True) -> str:

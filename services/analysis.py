@@ -195,6 +195,7 @@ def read_dataset(
             if df.height > MAX_ROWS:
                 df = df.head(MAX_ROWS)
         elif ext == "xlsx":
+            _validate_xlsx_archive(file_path)
             if preflight_fixes is not None:
                 from services.messy_preflight import apply_xlsx_preflight_fixes
                 df, _ = apply_xlsx_preflight_fixes(

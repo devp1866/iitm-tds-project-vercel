@@ -24,6 +24,7 @@ from services.storage import storage_repo
 logger = structlog.get_logger()
 
 VALID_ROLES = {"owner", "admin", "editor", "viewer"}
+VALID_REGIONS = {"ap-southeast-1", "us-east-1", "eu-central-1"}
 VALID_SCOPES = {"read:reports", "write:jobs", "admin:workspaces"}
 PLAN_LIMITS = {
     "free": {
@@ -230,6 +231,9 @@ class WorkspaceRepository:
         actor_role = self.get_member_role(workspace_id, actor_id)
         if actor_role not in {"owner", "admin"}:
             raise PermissionError("Only workspace owners or admins can manage members.")
+        target_current_role = self.get_member_role(workspace_id, target_user_id)
+        if target_current_role == "owner":
+            raise PermissionError("Cannot change workspace owner's role; use transfer ownership instead.")
 
         now = _now_utc()
         pool = db._get_postgres_pool()
@@ -345,6 +349,11 @@ class ApiKeyRepository:
         clean_scopes = [s for s in (scopes or ["read:reports", "write:jobs"]) if s in VALID_SCOPES]
         if not clean_scopes:
             raise ValueError(f"Scopes must include at least one of: {', '.join(sorted(VALID_SCOPES))}")
+
+        if workspace_id is not None:
+            workspace_id = str(workspace_id).strip() or None
+        if workspace_id and workspaces_repo.get_member_role(workspace_id, owner_id) not in {"owner", "admin"}:
+            raise ValueError("API key workspace_id must reference a workspace where you are owner or admin.")
 
         prefix = secrets.token_hex(4)
         raw_secret = f"auto_{prefix}_{secrets.token_urlsafe(24)}"
@@ -666,7 +675,7 @@ def revoke_report(job_id: str, owner_id: str) -> bool:
     if pool:
         with pool.connection() as conn:
             conn.execute(
-                "UPDATE autolysis_reports SET share_token = NULL, expires_at = NOW() WHERE job_id = %s AND owner_id = %s",
+                "DELETE FROM autolysis_reports WHERE job_id = %s AND owner_id = %s",
                 (job_id, owner_id),
             )
     else:
@@ -678,7 +687,10 @@ def revoke_report(job_id: str, owner_id: str) -> bool:
             client.delete(db._key("reports", job_id))
             if share_token:
                 client.delete(db._key("tokens", share_token))
-    storage_repo.delete_object(f"reports/{job_id}.parquet")
+    if storage_repo.backend_name == "local-disk":
+        storage_repo.delete_object(f"reports/{job_id}.parquet")
+    else:
+        logger.warning("storage_delete_skipped_s3_unimplemented", job_id=job_id)
     AuditRepository().log_event(owner_id, "report.revoked", "report", job_id)
     return True
 
@@ -689,6 +701,9 @@ def delete_user_data(owner_id: str) -> dict:
     pool = db._get_postgres_pool()
     if pool:
         with pool.connection() as conn:
+            job_rows = conn.execute(
+                "SELECT id FROM autolysis_jobs WHERE owner_id = %s", (owner_id,)
+            ).fetchall()
             r1 = conn.execute("DELETE FROM autolysis_reports WHERE owner_id = %s", (owner_id,))
             r2 = conn.execute("DELETE FROM autolysis_jobs WHERE owner_id = %s", (owner_id,))
             r3 = conn.execute("DELETE FROM autolysis_api_keys WHERE owner_id = %s", (owner_id,))
@@ -699,6 +714,11 @@ def delete_user_data(owner_id: str) -> dict:
             deleted["jobs"] = r2.rowcount
             deleted["api_keys"] = r3.rowcount
             deleted["workspaces"] = r4.rowcount
+        if storage_repo.backend_name == "local-disk":
+            for (jid,) in job_rows:
+                storage_repo.delete_object(f"reports/{jid}.parquet")
+        elif job_rows:
+            logger.warning("storage_delete_skipped_s3_unimplemented", count=len(job_rows))
     else:
         reports_map = db._mock_store.get("reports", {})
         for jid in [k for k, v in reports_map.items() if v.get("owner_id") == owner_id]:
@@ -706,7 +726,8 @@ def delete_user_data(owner_id: str) -> dict:
             if tok:
                 db._mock_store.get("tokens", {}).pop(tok, None)
             reports_map.pop(jid, None)
-            storage_repo.delete_object(f"reports/{jid}.parquet")
+            if storage_repo.backend_name == "local-disk":
+                storage_repo.delete_object(f"reports/{jid}.parquet")
             deleted["reports"] += 1
 
         jobs_map = db._mock_store.get("jobs", {})

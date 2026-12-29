@@ -41,7 +41,7 @@ from services.llm import generate_story, get_llm_config
 from services.cleaning import auto_clean
 from services.metrics import record_job_event
 from services.storage import storage_repo
-from models.db import create_job, update_job_status, save_report
+from models.db import create_job, get_job, update_job_status, save_report
 from models.repositories import usage_repo, audit_repo
 
 logger = structlog.get_logger()
@@ -238,6 +238,14 @@ def _run_analysis_job(
     charts = None
     df_parquet_b64 = None
     report_data = None
+    deadline = started + max(30, int(os.getenv("JOB_TIMEOUT_SECONDS", "300")))
+
+    def _check_abort() -> bool:
+        if time.perf_counter() > deadline:
+            raise TimeoutError(f"Analysis exceeded {int(os.getenv('JOB_TIMEOUT_SECONDS', '300'))}s limit.")
+        current = get_job(job_id)
+        return bool(current and current.get("status") == "cancelled")
+
     try:
         # ── Stage 1: Read dataset ──────────────────────────────────────────
         _progress(job_id, 5, "Reading dataset...")
@@ -247,6 +255,8 @@ def _run_analysis_job(
         if preflight_fixes is not None:
             read_kwargs["preflight_fixes"] = preflight_fixes
         df: pl.DataFrame = read_dataset(file_path, file_ext, **read_kwargs)
+        if _check_abort():
+            return
 
         # ── Stage 1b: Optional auto-cleaning ──────────────────────────────
         cleaning_report: dict = {}
@@ -284,13 +294,18 @@ def _run_analysis_job(
         context = build_analysis_context(
             df, column_info, outliers, anomaly_data, clustering, filename
         )
+        context["execution_mode"] = "fast"
         if cleaning_report:
             context["cleaning_report"] = cleaning_report
 
+        if _check_abort():
+            return
         # ── Stage 7: Charts  ───────────────────────────────────────────────
         _progress(job_id, 75, "Generating interactive charts...")
         charts = generate_smart_charts(df, anomaly_data)
 
+        if _check_abort():
+            return
         # ── Stage 8: LLM Narrative ─────────────────────────────────────────
         _progress(job_id, 85, "Generating AI narrative...")
         readme = generate_story(context)
@@ -318,6 +333,8 @@ def _run_analysis_job(
         else:
             logger.info("agent_payload_skipped", job_id=job_id, reason="dataset_size")
 
+        if _check_abort():
+            return
         # ── Stage 9: Save to Firestore ─────────────────────────────────────
         _progress(job_id, 95, "Saving report...")
         report_data = {
@@ -402,24 +419,16 @@ def _build_full_readme(
     md = f"# Analysis Report — `{filename}`\n\n"
     md += narrative + "\n\n"
 
-    # Anomaly table
-    if (
-        anomaly_data
-        and anomaly_data.get("top_anomalies")
-        and anomaly_data.get("anomaly_count", 0) > 0
-    ):
-        md += "---\n\n## 🚨 Top Anomalies Detected\n\n"
+    # Anomaly summary (counts only — never embed raw anomaly rows inside shared markdown)
+    if anomaly_data and anomaly_data.get("anomaly_count", 0) > 0:
+        md += "---\n\n## 🚨 Anomalies Summary\n\n"
         count = anomaly_data["anomaly_count"]
         pct   = anomaly_data.get("anomaly_pct", 0)
         md += (
-            f"Isolation Forest detected **{count}** anomalies "
-            f"(**{pct}%** of rows). Most extreme cases:\n\n"
+            f"Isolation Forest flagged **{count}** anomalies "
+            f"(**{pct}%** of rows). Raw anomaly rows are omitted from shared narrative markdown "
+            "to keep public links aggregate-only.\n\n"
         )
-        try:
-            top_df = pl.from_dicts(anomaly_data["top_anomalies"])
-            md += _df_to_markdown(top_df) + "\n\n"
-        except Exception:
-            pass
 
     # Summary statistics (Polars describe)
     md += "---\n\n## 📊 Detailed Statistics\n\n"

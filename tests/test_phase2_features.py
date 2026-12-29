@@ -150,6 +150,7 @@ def test_generate_story_falls_back_when_llm_returns_empty():
 def test_metrics_endpoint_and_trace_context(monkeypatch):
     """GET /metrics exposes operational counters, optional token gate, and W3C traceparent."""
     monkeypatch.delenv("METRICS_TOKEN", raising=False)
+    monkeypatch.setenv("REQUIRE_AUTH", "false")
     client = app.test_client()
     trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
     res = client.get("/metrics", headers={"traceparent": f"00-{trace_id}-00f067aa0ba902b7-01"})

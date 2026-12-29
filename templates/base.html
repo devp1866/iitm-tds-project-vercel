@@ -7,7 +7,7 @@
   <meta name="description" content="{% block description %}Autolysis: Upload CSV, TSV, JSON, Parquet, or XLSX datasets for instant aggregate-only AI insights, interactive Plotly charts, ML anomaly detection, and shareable reports.{% endblock %}">
   <meta name="keywords" content="data analysis, AI analysis, automated EDA, CSV analysis, Parquet, XLSX, machine learning, data visualization, Plotly charts, anomaly detection">
   <meta name="author" content="Devkumar Patel">
-  <meta name="robots" content="index, follow">
+  <meta name="robots" content="{% block robots %}index, follow{% endblock %}">
   <link rel="canonical" href="{{ site_url }}{% block canonical_path %}/{% endblock %}">
 
   <!-- Open Graph / Facebook -->
@@ -16,6 +16,7 @@
   <meta property="og:title" content="{% block og_title %}Autolysis — Precision Automated Data Analysis{% endblock %}">
   <meta property="og:description" content="{% block og_description %}Upload CSV, TSV, JSON, Parquet, or XLSX datasets and get instant statistics, interactive charts, and inspectable aggregate-only AI insights.{% endblock %}">
   <meta property="og:image" content="{{ site_url }}/static/og-image.png">
+  <meta property="og:image:alt" content="Autolysis — Automated Data Analysis Workbench">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:site_name" content="Autolysis">
@@ -28,6 +29,7 @@
   <meta name="twitter:title" content="{% block tw_title %}Autolysis — Precision Automated Data Analysis{% endblock %}">
   <meta name="twitter:description" content="Upload CSV, TSV, JSON, Parquet, or XLSX datasets for instant statistics, interactive charts, and aggregate-only AI reports.">
   <meta name="twitter:image" content="{{ site_url }}/static/og-image.png">
+  <meta name="twitter:image:alt" content="Autolysis — Automated Data Analysis Workbench">
 
   <!-- Favicon -->
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
@@ -37,6 +39,15 @@
   <meta name="msapplication-TileColor" content="#081119">
 
   <script>
+    (function () {
+      try {
+        var savedLang = localStorage.getItem('autolysis_lang');
+        if (savedLang && /^(en|es|hi|fr|de|pt|ar)$/.test(savedLang)) {
+          document.documentElement.lang = savedLang;
+          document.documentElement.dir = savedLang === 'ar' ? 'rtl' : 'ltr';
+        }
+      } catch (e) {}
+    })();
     window.AUTOLYSIS_CONFIG = {
       firebase: {{ firebase_web_config|tojson }},
       requireAuth: {{ require_auth|tojson }},
@@ -57,7 +68,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
 
   <!-- Styles -->
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
 
   <!-- External Libraries (deferred so they don't block paint) -->
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js" defer></script>
@@ -72,7 +83,7 @@
     "@context": "https://schema.org",
     "@type": "WebApplication",
     "name": "Autolysis",
-    "url": "https://iitm-tds-project-vercel.vercel.app",
+    "url": "{{ site_url }}",
     "description": "AI-powered automated data analysis platform. Upload CSV, TSV, JSON, Parquet, or XLSX datasets for instant insights, charts, and reports.",
     "applicationCategory": "DataApplication",
     "operatingSystem": "Any",
@@ -106,13 +117,15 @@
       <span class="nav-logo-text">Autolysis</span>
     </a>
 
-    <div class="nav-links">
+    <div class="nav-tabs" role="list">
       <a href="/" class="nav-link {% if request.path == '/' %}active{% endif %}" {% if request.path == '/' %}aria-current="page"{% endif %} data-i18n="nav_home">Home</a>
       <a href="/workspace" class="nav-link {% if request.path == '/workspace' %}active{% endif %}" {% if request.path == '/workspace' %}aria-current="page"{% endif %} data-i18n="nav_workspace">Workspace</a>
       <a href="/pricing" class="nav-link {% if request.path == '/pricing' %}active{% endif %}" {% if request.path == '/pricing' %}aria-current="page"{% endif %} data-i18n="nav_pricing">Pricing</a>
       <a href="/about" class="nav-link {% if request.path == '/about' %}active{% endif %}" {% if request.path == '/about' %}aria-current="page"{% endif %} data-i18n="nav_about">About</a>
+    </div>
+
+    <div class="nav-actions">
       {% block nav_extra %}{% endblock %}
-      <span class="nav-divider" aria-hidden="true"></span>
       <select id="lang-select" class="lang-select" aria-label="Language">
         <option value="en">EN</option>
         <option value="es">ES</option>
@@ -122,7 +135,7 @@
         <option value="pt">PT</option>
         <option value="ar">AR</option>
       </select>
-      <div id="auth-controls" class="auth-controls">
+      <div id="auth-controls" class="auth-controls{% if firebase_web_config.apiKey %} auth-loading{% endif %}">
         <button id="auth-open-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="nav_signin">Sign in</button>
         <div id="auth-signed-in" class="auth-signed-in hidden">
           <button
@@ -222,18 +235,18 @@
   </div>
 </footer>
 
-<!-- Scripts (order matters: sanitize → i18n → auth → charts → duckdb → join → chat → export → app) -->
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-<script src="{{ url_for('static', filename='js/sanitize.js') }}"></script>
-<script src="{{ url_for('static', filename='js/i18n.js') }}"></script>
-<script src="{{ url_for('static', filename='js/auth.js') }}"></script>
-<script src="{{ url_for('static', filename='js/charts.js') }}"></script>
-<script src="{{ url_for('static', filename='js/duckdb_worker_client.js') }}"></script>
-<script src="{{ url_for('static', filename='js/join_assistant.js') }}"></script>
-<script src="{{ url_for('static', filename='js/chat.js') }}"></script>
-<script src="{{ url_for('static', filename='js/export.js') }}"></script>
-<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+<!-- Scripts (deferred to avoid blocking FCP/LCP; HTML spec preserves exact execution order) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" defer></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" defer></script>
+<script src="{{ url_for('static', filename='js/sanitize.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/i18n.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/auth.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/charts.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/duckdb_worker_client.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/join_assistant.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/chat.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/export.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/app.js', v=asset_version) }}" defer></script>
 
 {% block scripts %}{% endblock %}
 

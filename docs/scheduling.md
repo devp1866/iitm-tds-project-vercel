@@ -19,6 +19,10 @@ Set `SCHEDULE_WEBHOOK_SECRET` in Render env vars (at least 32 random chars).
 | `X-Autolysis-Signature` | `sha256=<HMAC-SHA256(secret, "{timestamp}.{raw_body}")>` |
 | `X-Autolysis-Idempotency-Key` | Unique delivery ID (retries with same key send **only 1** digest) |
 
+## Delivery & Idempotency Note (Beta)
+- Until a dedicated transactional email provider (e.g., Resend/SES) is wired, this webhook uses the existing Web3Forms contact transport (which sends to the site owner's configured inbox rather than directly to arbitrary `recipient_email` addresses).
+- The idempotency cache is bounded (`10,000` keys, 24h TTL) in process memory and records keys only after delivery succeeds (so transient send failures can be retried safely). Persist deliveries in Postgres before relying on multi-worker or restart-proof SLA deduplication.
+
 ## Example Body
 ```json
 {

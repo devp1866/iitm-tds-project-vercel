@@ -17,7 +17,11 @@ logger = structlog.get_logger()
 
 
 def _signing_secret() -> bytes:
-    secret = (os.getenv("SECRET_KEY") or "").strip() or "dev-secret-key-change-in-prod"
+    secret = (os.getenv("SECRET_KEY") or "").strip()
+    if not secret:
+        if os.getenv("REQUIRE_AUTH", "false").strip().lower() == "true":
+            raise RuntimeError("SECRET_KEY must be set when REQUIRE_AUTH=true.")
+        secret = "dev-secret-key-change-in-prod"
     return secret.encode("utf-8")
 
 
@@ -46,8 +50,16 @@ class StorageRepository:
     def backend_name(self) -> str:
         return "s3-compatible" if (self.bucket and self.endpoint) else "local-disk"
 
+    def _require_local_backend(self) -> None:
+        if self.backend_name == "s3-compatible":
+            raise NotImplementedError(
+                "S3-compatible object storage client is not yet configured; "
+                "unset STORAGE_BUCKET/STORAGE_ENDPOINT_URL or wire an S3 SDK."
+            )
+
     def put_object(self, object_key: str, data: bytes) -> dict:
         """Persist bytes externally by key and return storage metadata."""
+        self._require_local_backend()
         key = _safe_key(object_key)
         dest = os.path.join(_local_root(), key.replace("/", os.sep))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -57,6 +69,7 @@ class StorageRepository:
         return {"key": key, "bytes": len(data), "backend": self.backend_name}
 
     def get_object(self, object_key: str) -> bytes | None:
+        self._require_local_backend()
         key = _safe_key(object_key)
         dest = os.path.join(_local_root(), key.replace("/", os.sep))
         if not os.path.exists(dest):
@@ -65,6 +78,7 @@ class StorageRepository:
             return handle.read()
 
     def delete_object(self, object_key: str) -> bool:
+        self._require_local_backend()
         key = _safe_key(object_key)
         dest = os.path.join(_local_root(), key.replace("/", os.sep))
         if os.path.exists(dest):

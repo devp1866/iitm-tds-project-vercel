@@ -505,24 +505,37 @@
     const blocks = [];
     const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
     let inCode = false;
-    for (const raw of lines) {
-      const trimmed = raw.trim();
-      if (trimmed.startsWith('```')) { inCode = !inCode; continue; }
-      if (!trimmed) continue;
-      if (inCode) { blocks.push({ type: 'code', text: trimmed }); continue; }
-      if (/^---+$/.test(trimmed)) { blocks.push({ type: 'hr' }); continue; }
-      if (trimmed.startsWith('### ')) { blocks.push({ type: 'h3', text: _stripInlineMd(trimmed.slice(4)) }); continue; }
-      if (trimmed.startsWith('## ')) { blocks.push({ type: 'h2', text: _stripInlineMd(trimmed.slice(3)) }); continue; }
-      if (trimmed.startsWith('# ')) { blocks.push({ type: 'h1', text: _stripInlineMd(trimmed.slice(2)) }); continue; }
-      if (/^[-*+]\s+/.test(trimmed)) { blocks.push({ type: 'li', text: `- ${_stripInlineMd(trimmed.replace(/^[-*+]\s+/, ''))}` }); continue; }
-      if (/^\d+\.\s+/.test(trimmed)) { blocks.push({ type: 'li', text: _stripInlineMd(trimmed) }); continue; }
+    let i = 0;
+    while (i < lines.length) {
+      const trimmed = lines[i].trim();
+      if (trimmed.startsWith('```')) { inCode = !inCode; i += 1; continue; }
+      if (!trimmed) { i += 1; continue; }
+      if (inCode) { blocks.push({ type: 'code', text: trimmed }); i += 1; continue; }
+      if (/^---+$/.test(trimmed)) { blocks.push({ type: 'hr' }); i += 1; continue; }
+      if (trimmed.startsWith('### ')) { blocks.push({ type: 'h3', text: _stripInlineMd(trimmed.slice(4)) }); i += 1; continue; }
+      if (trimmed.startsWith('## ')) { blocks.push({ type: 'h2', text: _stripInlineMd(trimmed.slice(3)) }); i += 1; continue; }
+      if (trimmed.startsWith('# ')) { blocks.push({ type: 'h1', text: _stripInlineMd(trimmed.slice(2)) }); i += 1; continue; }
+      if (/^[-*+]\s+/.test(trimmed)) { blocks.push({ type: 'li', text: `- ${_stripInlineMd(trimmed.replace(/^[-*+]\s+/, ''))}` }); i += 1; continue; }
+      if (/^\d+\.\s+/.test(trimmed)) { blocks.push({ type: 'li', text: _stripInlineMd(trimmed) }); i += 1; continue; }
       if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-        if (/^\|[\s|:-]+\|$/.test(trimmed)) continue;
-        const cells = trimmed.slice(1, -1).split('|').map(c => _stripInlineMd(c.trim()));
-        blocks.push({ type: 'code', text: cells.join('  |  ') });
+        const tableLines = [];
+        while (i < lines.length) {
+          const cur = lines[i].trim();
+          if (cur.startsWith('|') && cur.endsWith('|')) { tableLines.push(cur); i += 1; }
+          else break;
+        }
+        const parsedRows = [];
+        for (const tl of tableLines) {
+          if (/^\|[\s|:-]+\|$/.test(tl)) continue;
+          parsedRows.push(tl.slice(1, -1).split('|').map(c => _stripInlineMd(c.trim())));
+        }
+        if (parsedRows.length >= 1) {
+          blocks.push({ type: 'table', headers: parsedRows[0], rows: parsedRows.slice(1) });
+        }
         continue;
       }
       blocks.push({ type: 'p', text: _stripInlineMd(trimmed.replace(/^>\s*/, '')) });
+      i += 1;
     }
     return blocks;
   }
@@ -702,6 +715,47 @@
     return traces;
   }
 
+  async function _stampChartWatermark(dataUrl) {
+    if (typeof document.createElement !== 'function' || typeof Image === 'undefined') return dataUrl;
+    return await new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width || 1600;
+          canvas.height = img.height || 840;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          // Bake diagonal semi-transparent Autolysis watermark into chart pixels
+          ctx.save();
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate(-Math.PI / 6);
+          ctx.font = `700 ${Math.round(canvas.width * 0.032)}px Helvetica, Arial, sans-serif`;
+          ctx.fillStyle = 'rgba(14, 26, 38, 0.065)';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('AUTOLYSIS  •  VERIFIED EDA', 0, 0);
+          ctx.restore();
+
+          // Crisp corner brand mark
+          ctx.save();
+          ctx.font = `600 ${Math.round(canvas.width * 0.0125)}px Helvetica, Arial, sans-serif`;
+          ctx.fillStyle = 'rgba(14, 26, 38, 0.42)';
+          ctx.textAlign = 'right';
+          ctx.fillText('autolysis.report', canvas.width - 18, canvas.height - 10);
+          ctx.restore();
+
+          resolve(canvas.toDataURL('image/png'));
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
   async function _renderChartLightPng(chart) {
     if (!window.Plotly || !chart?.figure) throw new Error('Plotly unavailable');
     const div = document.createElement('div');
@@ -711,7 +765,8 @@
       const data = _cloneLightTraces(chart.figure.data);
       const layout = _buildLightLayout(chart.figure.layout, chart.type, data);
       await window.Plotly.newPlot(div, data, layout, { staticPlot: true, responsive: false });
-      return await window.Plotly.toImage(div, { format: 'png', scale: 2, width: 800, height: 420 });
+      const rawUrl = await window.Plotly.toImage(div, { format: 'png', scale: 2, width: 800, height: 420 });
+      return await _stampChartWatermark(rawUrl);
     } finally {
       try { window.Plotly.purge(div); } catch {}
       div.remove();
@@ -727,6 +782,172 @@
     }
     const blob = await res.blob();
     _triggerBlobDownload(blob, `autolysis_${_safeStem(filename, 'report')}.pdf`);
+  }
+
+  function _computeColWidths(headers, rows, contentW) {
+    const colCount = Math.max(1, headers.length);
+    const weights = headers.map((h, ci) => {
+      let maxLen = String(h || '').length;
+      for (let ri = 0; ri < Math.min(rows.length, 40); ri++) {
+        maxLen = Math.max(maxLen, String(rows[ri]?.[ci] ?? '').length);
+      }
+      return Math.max(6, Math.min(maxLen, 36));
+    });
+    const sumW = weights.reduce((a, b) => a + b, 0) || colCount;
+    const minColW = Math.min(34, contentW / colCount);
+    let widths = weights.map(w => Math.max(minColW, (w / sumW) * contentW));
+    const total = widths.reduce((a, b) => a + b, 0);
+    if (total > 0) widths = widths.map(w => (w / total) * contentW);
+    return widths;
+  }
+
+  function _drawPdfTable(doc, headers, rows, state, opts = {}) {
+    if (!Array.isArray(headers) || !headers.length) return;
+    const { margin, contentW, pageH } = state;
+    const safeHeaders = headers.map(h => String(h ?? ''));
+    const safeRows = (Array.isArray(rows) ? rows : []).map(r => safeHeaders.map((_, ci) => String(r?.[ci] ?? '')));
+    // Split very wide tables (>8 cols) into crisp side-by-side column chunks so text never crushes
+    const chunkSize = safeHeaders.length > 8 ? 6 : safeHeaders.length;
+    for (let startCol = 0; startCol < safeHeaders.length; startCol += chunkSize) {
+      const endCol = Math.min(safeHeaders.length, startCol + chunkSize);
+      const subHeaders = startCol > 0
+        ? [safeHeaders[0], ...safeHeaders.slice(startCol, endCol)]
+        : safeHeaders.slice(startCol, endCol);
+      const subRows = safeRows.map(r => startCol > 0
+        ? [r[0], ...r.slice(startCol, endCol)]
+        : r.slice(startCol, endCol));
+
+      const colWidths = opts.fixedWidths && startCol === 0 && subHeaders.length === opts.fixedWidths.length
+        ? opts.fixedWidths
+        : _computeColWidths(subHeaders, subRows, contentW);
+      const fontSize = subHeaders.length >= 7 ? 7.2 : 8.0;
+      const lineStep = Math.round(fontSize * 1.32 * 10) / 10;
+      const padX = 4.5;
+      const padY = 4.5;
+
+      const measureRow = (cells, isHeader) => {
+        const preps = cells.map((cell, ci) => _preparePdfText(doc, cell, {
+          fontSize: isHeader ? fontSize : fontSize,
+          bold: isHeader,
+          color: isHeader ? '#eaf3fa' : '#1e293b',
+          rgb: isHeader ? [234, 243, 250] : [30, 41, 59],
+          widthPt: Math.max(18, colWidths[ci] - padX * 2),
+          stepPt: lineStep,
+          align: 'left',
+        }));
+        const maxH = Math.max(fontSize + 4, ...preps.map(p => p.heightPt));
+        return { preps, rowH: maxH + padY * 2 };
+      };
+
+      const renderRow = (measured, bgRgb, isHeader) => {
+        let cx = margin;
+        if (bgRgb) {
+          doc.setFillColor(bgRgb[0], bgRgb[1], bgRgb[2]);
+        } else {
+          doc.setFillColor(255, 255, 255);
+        }
+        doc.setDrawColor(isHeader ? 14 : 203, isHeader ? 26 : 213, isHeader ? 38 : 225);
+        doc.setLineWidth(0.5);
+        doc.rect(margin, state.y, contentW, measured.rowH, 'FD');
+
+        colWidths.forEach((cw, ci) => {
+          if (ci > 0) {
+            doc.setDrawColor(isHeader ? 41 : 226, isHeader ? 65 : 232, isHeader ? 88 : 240);
+            doc.line(cx, state.y, cx, state.y + measured.rowH);
+          }
+          const prep = measured.preps[ci];
+          _drawPreparedText(doc, prep, cx + padX, state.y + padY + fontSize * 0.78, {
+            fontSize,
+            bold: isHeader,
+            rgb: isHeader ? [234, 243, 250] : [30, 41, 59],
+          });
+          cx += cw;
+        });
+        state.y += measured.rowH;
+      };
+
+      const headerMeasured = measureRow(subHeaders, true);
+      if (state.y + headerMeasured.rowH + 24 > pageH - 46) {
+        doc.addPage();
+        state.y = state.topY;
+      }
+      if (startCol > 0) {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`(continued columns ${startCol + 1}–${endCol} of ${safeHeaders.length})`, margin, state.y - 3);
+      }
+      renderRow(headerMeasured, [14, 26, 38], true);
+
+      subRows.forEach((rowCells, rIdx) => {
+        const measured = measureRow(rowCells, false);
+        if (state.y + measured.rowH > pageH - 46) {
+          doc.addPage();
+          state.y = state.topY;
+          renderRow(headerMeasured, [14, 26, 38], true);
+        }
+        renderRow(measured, rIdx % 2 === 1 ? [248, 250, 252] : [255, 255, 255], false);
+      });
+      state.y += 12;
+    }
+  }
+
+  function _applyPdfBrandingAndWatermark(doc, { filename, reportId, analyzedAt, pageW, pageH, margin }) {
+    const totalPages = doc.getNumberOfPages();
+    const safeFn = _pdfSafeText(filename || 'Dataset Report').slice(0, 48);
+    for (let p = 1; p <= totalPages; p++) {
+      doc.setPage(p);
+
+      // Persistent diagonal watermark stamped across every page
+      doc.saveGraphicsState();
+      if (typeof doc.GState === 'function') {
+        doc.setGState(new doc.GState({ opacity: 0.065 }));
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(28);
+      doc.setTextColor(14, 26, 38);
+      const positions = [
+        [pageW * 0.5, pageH * 0.30],
+        [pageW * 0.5, pageH * 0.58],
+        [pageW * 0.5, pageH * 0.82],
+      ];
+      positions.forEach(([wx, wy]) => {
+        doc.text('AUTOLYSIS  •  VERIFIED REPORT', wx, wy, { align: 'center', angle: 30 });
+      });
+      doc.restoreGraphicsState();
+
+      // Branded running header on content pages (pages 2+)
+      if (p > 1) {
+        doc.setFillColor(14, 26, 38);
+        doc.rect(0, 0, pageW, 28, 'F');
+        doc.setFillColor(92, 176, 245);
+        doc.rect(0, 28, pageW, 2, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(234, 243, 250);
+        doc.text('AUTOLYSIS  //  DATA OBSERVATORY', margin, 17.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(168, 195, 216);
+        doc.text(safeFn, pageW - margin, 17.5, { align: 'right' });
+      }
+
+      // Solid branded running footer on every page
+      doc.setFillColor(241, 245, 249);
+      doc.rect(0, pageH - 34, pageW, 34, 'F');
+      doc.setDrawColor(92, 176, 245);
+      doc.setLineWidth(0.8);
+      doc.line(0, pageH - 34, pageW, pageH - 34);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(14, 26, 38);
+      doc.text('Autolysis v2', margin, pageH - 18);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(71, 85, 105);
+      doc.text(`Aggregate-only AI | ID: ${reportId} | ${_pdfSafeText(analyzedAt).slice(0, 20)}`, margin + 54, pageH - 18);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(14, 26, 38);
+      doc.text(`Page ${p} of ${totalPages}`, pageW - margin, pageH - 18, { align: 'right' });
+    }
   }
 
   async function exportChartPdf({ results, jobId, authFetch }) {
@@ -747,38 +968,45 @@
     const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
     const pageW = doc.internal.pageSize.getWidth();
     const pageH = doc.internal.pageSize.getHeight();
-    const margin = 42;
+    const margin = 40;
     const contentW = pageW - margin * 2;
-    let y = margin;
+    const contentTopY = 50; // clears branded running header on pages 2+
+    const state = { y: margin, margin, contentW, pageH, topY: contentTopY };
 
     const ensureSpace = needed => {
-      if (y + needed > pageH - 48) {
+      if (state.y + needed > pageH - 48) {
         doc.addPage();
-        y = margin;
+        state.y = contentTopY;
       }
     };
 
-    // Cover header banner (ink-efficient light page with dark Slate accent bar)
+    // Cover header banner (ink-efficient light page with dark Slate observatory bar)
     doc.setFillColor(14, 26, 38);
-    doc.rect(0, 0, pageW, 92, 'F');
+    doc.rect(0, 0, pageW, 104, 'F');
     doc.setFillColor(92, 176, 245);
-    doc.rect(0, 92, pageW, 4, 'F');
-    doc.setTextColor(234, 243, 250);
+    doc.rect(0, 104, pageW, 4, 'F');
     doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(126, 242, 224);
+    doc.text('AUTOLYSIS  //  DATA OBSERVATORY  •  VERIFIED REPORT', margin, 26);
+    doc.setTextColor(234, 243, 250);
     doc.setFontSize(22);
-    doc.text('Autolysis Analysis Report', margin, 42);
+    doc.text('Dataset Analysis Report', margin, 56);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(11);
-    doc.setTextColor(168, 195, 216);
     const fnPrep = _preparePdfText(doc, results?.filename || 'Dataset Report', { fontSize: 11, color: '#a8c3d8', rgb: [168, 195, 216], widthPt: contentW, align: textAlign });
-    _drawPreparedText(doc, fnPrep, margin, 66, { fontSize: 11, rgb: [168, 195, 216] });
-    doc.text('Aggregate-only AI insights | Generated client-side', margin, 82);
+    _drawPreparedText(doc, fnPrep, margin, 77, { fontSize: 11, rgb: [168, 195, 216] });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(148, 184, 212);
+    doc.text('Aggregate-only AI insights  |  Deterministic Polars stats  |  Client-side branded PDF', margin, 94);
 
-    y = 122;
+    state.y = 128;
     const colEntries = Object.entries(results?.column_info || {});
     const cr = results?.cleaning_report || null;
     const anom = results?.anomaly_data || null;
     const analyzedAt = results?.created_at ? new Date(results.created_at).toLocaleString() : new Date().toLocaleString();
+    const reportId = String(results?.share_token || jobId || 'local').slice(0, 12);
 
     // Metadata KPI strip
     const kpis = [
@@ -792,179 +1020,167 @@
       const bx = margin + i * (boxW + 8);
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(203, 213, 225);
-      doc.roundedRect(bx, y, boxW, 48, 4, 4, 'FD');
+      doc.roundedRect(bx, state.y, boxW, 48, 4, 4, 'FD');
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
+      doc.setFontSize(7.5);
       doc.setTextColor(71, 85, 105);
-      doc.text(k.label.toUpperCase(), bx + 8, y + 16);
+      doc.text(k.label.toUpperCase(), bx + 8, state.y + 16);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
       doc.setTextColor(15, 23, 42);
-      doc.text(doc.splitTextToSize(k.value, boxW - 14)[0] || '', bx + 8, y + 34);
+      doc.text(doc.splitTextToSize(k.value, boxW - 14)[0] || '', bx + 8, state.y + 34);
     });
-    y += 68;
+    state.y += 68;
 
-    // Cleaning summary
+    // Cleaning summary (rendered as a clean bordered table)
     if (cr && (cr.actions?.length || cr.rule_results?.length || cr.rows_before !== undefined)) {
+      ensureSpace(48);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(13);
       doc.setTextColor(14, 26, 38);
-      doc.text('Data Cleaning Summary', margin, y);
-      y += 16;
+      doc.text('Data Cleaning Summary', margin, state.y);
+      state.y += 8;
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9.5);
-      doc.setTextColor(51, 65, 85);
-      doc.text(`Rows: ${cr.rows_before ?? '--'} -> ${cr.rows_after ?? '--'} | Columns: ${cr.cols_before ?? '--'} -> ${cr.cols_after ?? '--'}`, margin, y);
-      y += 14;
-      const lines = (cr.rule_results?.length ? cr.rule_results.map(r => `[${r.enabled ? 'ON' : 'OFF'}] ${r.rule}: ${r.summary}`) : (cr.actions || []));
-      for (const ln of lines.slice(0, 12)) {
-        const wrapped = doc.splitTextToSize(_pdfSafeText(ln), contentW - 8);
-        ensureSpace(wrapped.length * 12 + 4);
-        doc.text(wrapped, margin + 6, y);
-        y += wrapped.length * 12 + 2;
+      doc.setFontSize(9);
+      doc.setTextColor(71, 85, 105);
+      doc.text(`Rows: ${cr.rows_before ?? '--'} -> ${cr.rows_after ?? '--'}  |  Columns: ${cr.cols_before ?? '--'} -> ${cr.cols_after ?? '--'}`, margin, state.y + 8);
+      state.y += 18;
+      if (cr.rule_results?.length) {
+        _drawPdfTable(
+          doc,
+          ['Rule', 'State', 'Result Summary'],
+          cr.rule_results.slice(0, 12).map(r => [r.rule || '', r.enabled ? 'ON' : 'OFF', r.summary || '']),
+          state
+        );
+      } else if (cr.actions?.length) {
+        _drawPdfTable(
+          doc,
+          ['Action Applied'],
+          cr.actions.slice(0, 12).map(a => [String(a)]),
+          state
+        );
       }
-      y += 12;
     }
 
-    // Executive AI narrative
+    // Executive AI narrative (with real bordered Markdown tables!)
     const blocks = _markdownToBlocks(results?.readme || '');
     if (blocks.length) {
-      ensureSpace(36);
+      ensureSpace(40);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(14);
       doc.setTextColor(14, 26, 38);
-      doc.text('Executive Narrative', margin, y);
-      doc.setDrawColor(203, 213, 225);
-      doc.line(margin, y + 5, pageW - margin, y + 5);
-      y += 22;
+      doc.text('Executive Narrative', margin, state.y);
+      doc.setDrawColor(92, 176, 245);
+      doc.setLineWidth(1.2);
+      doc.line(margin, state.y + 5, pageW - margin, state.y + 5);
+      state.y += 22;
 
       for (const b of blocks) {
         if (b.type === 'hr') {
           ensureSpace(12);
           doc.setDrawColor(226, 232, 240);
-          doc.line(margin, y, pageW - margin, y);
-          y += 10;
+          doc.setLineWidth(0.6);
+          doc.line(margin, state.y, pageW - margin, state.y);
+          state.y += 10;
+          continue;
+        }
+        if (b.type === 'table') {
+          _drawPdfTable(doc, b.headers, b.rows, state);
           continue;
         }
         const bStyle = b.type === 'h1' ? { fontSize: 13, bold: true, color: '#0f172a', rgb: [15, 23, 42], stepPt: 16 }
           : b.type === 'h2' ? { fontSize: 11.5, bold: true, color: '#0284c7', rgb: [2, 132, 199], stepPt: 15 }
-          : b.type === 'h3' ? { fontSize: 10.5, bold: true, color: '#0d9488', rgb: [13, 148, 136], stepPt: 15 }
-          : b.type === 'code' ? { fontSize: 8, bold: false, mono: true, color: '#1e293b', rgb: [30, 41, 59], stepPt: 10.5 }
-          : { fontSize: 9.5, bold: false, color: '#334155', rgb: [51, 65, 85], stepPt: 13 };
+          : b.type === 'h3' ? { fontSize: 10.2, bold: true, color: '#0d9488', rgb: [13, 148, 136], stepPt: 14.5 }
+          : b.type === 'code' ? { fontSize: 8, bold: false, mono: true, color: '#1e293b', rgb: [30, 41, 59], stepPt: 11 }
+          : { fontSize: 9.2, bold: false, color: '#334155', rgb: [51, 65, 85], stepPt: 12.8 };
         const indent = b.type === 'li' ? 10 : 0;
         const prep = _preparePdfText(doc, b.text, { ...bStyle, widthPt: contentW - indent, align: textAlign });
         if (!prep.raster && !prep.lines.length) continue;
         ensureSpace(prep.heightPt + 6);
-        _drawPreparedText(doc, prep, margin + (isRtl ? 0 : indent), y, bStyle);
-        y += prep.heightPt + (b.type.startsWith('h') ? 6 : 4);
+        _drawPreparedText(doc, prep, margin + (isRtl ? 0 : indent), state.y, bStyle);
+        state.y += prep.heightPt + (b.type.startsWith('h') ? 6 : 4);
       }
     }
 
-    // Numeric & column stats table
+    // Column Statistics Table (bordered, multi-line wrapped — zero truncation/overlap!)
     if (colEntries.length) {
       doc.addPage();
-      y = margin;
+      state.y = contentTopY;
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(14);
       doc.setTextColor(14, 26, 38);
-      doc.text('Column Statistics', margin, y);
-      y += 20;
+      doc.text('Column Statistics', margin, state.y);
+      doc.setDrawColor(92, 176, 245);
+      doc.setLineWidth(1.2);
+      doc.line(margin, state.y + 5, pageW - margin, state.y + 5);
+      state.y += 18;
 
-      const cols = [
-        { label: 'Column', x: margin, w: 155 },
-        { label: 'Type', x: margin + 158, w: 72 },
-        { label: 'Unique', x: margin + 234, w: 58 },
-        { label: 'Missing', x: margin + 296, w: 76 },
-        { label: 'Summary', x: margin + 376, w: contentW - 376 },
-      ];
-      const drawHeader = () => {
-        doc.setFillColor(241, 245, 249);
-        doc.rect(margin, y, contentW, 20, 'F');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.5);
-        doc.setTextColor(15, 23, 42);
-        cols.forEach(c => doc.text(c.label, c.x + 4, y + 13));
-        y += 20;
-      };
-      drawHeader();
-
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.2);
-      colEntries.forEach(([name, info], idx) => {
-        const useBidiName = _needsBidiRaster(name);
-        const namePrep = useBidiName ? _preparePdfText(doc, String(name).slice(0, 28), { fontSize: 8.2, color: '#0f172a', rgb: [15, 23, 42], widthPt: cols[0].w - 6, align: 'left' }) : null;
-        const rowH = namePrep?.raster ? Math.max(18, namePrep.heightPt + 6) : 18;
-        if (y + rowH > pageH - 48) { doc.addPage(); y = margin; drawHeader(); }
-        if (idx % 2 === 1) { doc.setFillColor(248, 250, 252); doc.rect(margin, y, contentW, rowH, 'F'); }
+      const statRows = colEntries.map(([name, info]) => {
         const dtype = String(info?.dtype || '').replace('datetime64[ns]', 'datetime').replace('object', 'text').replace('float64', 'float').replace('int64', 'int');
         const miss = info?.n_missing ? `${info.n_missing} (${info.pct_missing ?? 0}%)` : '0';
         const summary = info?.is_numeric
-          ? `mean=${Number(info.mean).toFixed(2)} med=${Number(info.median).toFixed(2)} std=${Number(info.std).toFixed(2)}`
-          : Object.keys(info?.top_values || {}).slice(0, 2).join(', ');
-        if (namePrep) {
-          _drawPreparedText(doc, namePrep, cols[0].x + 4, y + 12, { fontSize: 8.2, rgb: [15, 23, 42] });
-        } else {
-          doc.setTextColor(15, 23, 42);
-          doc.text(_pdfSafeText(name).slice(0, 28), cols[0].x + 4, y + 12);
-        }
-        doc.setTextColor(71, 85, 105);
-        doc.text(_pdfSafeText(dtype).slice(0, 12), cols[1].x + 4, y + 12);
-        doc.text(String(info?.n_unique ?? 0), cols[2].x + 4, y + 12);
-        doc.text(_pdfSafeText(miss).slice(0, 14), cols[3].x + 4, y + 12);
-        doc.text(_pdfSafeText(summary).slice(0, 28), cols[4].x + 4, y + 12);
-        y += rowH;
+          ? `mean: ${Number(info.mean).toFixed(2)}\nmedian: ${Number(info.median).toFixed(2)}\nstd: ${Number(info.std).toFixed(2)}`
+          : Object.keys(info?.top_values || {}).slice(0, 3).join(', ') || 'categorical';
+        return [String(name), dtype, String(info?.n_unique ?? 0), miss, summary];
       });
+      _drawPdfTable(
+        doc,
+        ['Column', 'Type', 'Unique', 'Missing', 'Key Statistics'],
+        statRows,
+        state,
+        { fixedWidths: [138, 64, 52, 74, contentW - 328] }
+      );
     }
 
-    // Embedded high-res Plotly PNG charts (2 per page)
+    // Embedded high-res Plotly PNG charts (2 per page, watermarked)
     const charts = Array.isArray(results?.charts) ? results.charts : [];
     let chartsEmbedded = 0;
     let chartsFailed = 0;
     if (charts.length) {
       doc.addPage();
-      y = margin;
+      state.y = contentTopY;
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(14);
       doc.setTextColor(14, 26, 38);
-      doc.text('Visualizations', margin, y);
-      y += 20;
+      doc.text('Visualizations', margin, state.y);
+      doc.setDrawColor(92, 176, 245);
+      doc.setLineWidth(1.2);
+      doc.line(margin, state.y + 5, pageW - margin, state.y + 5);
+      state.y += 18;
 
-      const imgH = 266;
+      const imgH = 262;
       for (let i = 0; i < charts.length; i++) {
         const ch = charts[i];
-        ensureSpace(imgH + 34);
+        ensureSpace(imgH + 38);
         doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.7);
         doc.setFillColor(255, 255, 255);
-        doc.roundedRect(margin, y, contentW, imgH + 22, 4, 4, 'FD');
+        doc.roundedRect(margin, state.y, contentW, imgH + 26, 4, 4, 'FD');
         const titlePrep = _preparePdfText(doc, ch?.title || `Chart ${i + 1}`, { fontSize: 9.5, bold: true, color: '#0f172a', rgb: [15, 23, 42], widthPt: contentW - 20, align: textAlign });
-        _drawPreparedText(doc, titlePrep, margin + 10, y + 14, { fontSize: 9.5, bold: true, rgb: [15, 23, 42] });
+        _drawPreparedText(doc, titlePrep, margin + 10, state.y + 15, { fontSize: 9.5, bold: true, rgb: [15, 23, 42] });
         try {
           const dataUrl = await _renderChartLightPng(ch);
-          doc.addImage(dataUrl, 'PNG', margin + 8, y + 20, contentW - 16, imgH - 4, undefined, 'FAST');
+          doc.addImage(dataUrl, 'PNG', margin + 8, state.y + 22, contentW - 16, imgH - 4, undefined, 'FAST');
           chartsEmbedded += 1;
         } catch {
           chartsFailed += 1;
           doc.setFont('helvetica', 'italic');
           doc.setFontSize(9);
           doc.setTextColor(100, 116, 139);
-          doc.text('Chart image could not be rendered in this browser.', margin + 16, y + imgH / 2);
+          doc.text('Chart image could not be rendered in this browser.', margin + 16, state.y + imgH / 2);
         }
-        y += imgH + 34;
+        state.y += imgH + 38;
       }
     }
 
-    // Running page footers
-    const totalPages = doc.getNumberOfPages();
-    for (let p = 1; p <= totalPages; p++) {
-      doc.setPage(p);
-      doc.setDrawColor(226, 232, 240);
-      doc.line(margin, pageH - 32, pageW - margin, pageH - 32);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(100, 116, 139);
-      doc.text('Autolysis v2 -- Aggregate-only AI insights', margin, pageH - 18);
-      doc.text(`Page ${p} of ${totalPages}`, pageW - margin, pageH - 18, { align: 'right' });
-    }
+    _applyPdfBrandingAndWatermark(doc, {
+      filename: results?.filename || 'Dataset Report',
+      reportId,
+      analyzedAt,
+      pageW,
+      pageH,
+      margin,
+    });
 
     doc.save(`autolysis_${_safeStem(results?.filename, 'report')}.pdf`);
     return { mode: 'client', chartsEmbedded, chartsFailed, durationMs: Math.round(performance.now() - started) };
@@ -1076,7 +1292,7 @@ ${cleanHtml}
 ${anomHtml}
 <section class="card"><h2>Column Statistics</h2><div class="table-wrap"><table><thead><tr><th>Column</th><th>Type</th><th>Unique</th><th>Missing</th><th>Summary</th></tr></thead><tbody>${colRows}</tbody></table></div></section>
 <section class="card"><h2>Interactive Charts</h2><div id="charts-offline-note" class="offline" hidden>Plotly CDN could not be loaded (offline mode). Tables, narrative, and cleaning recipe remain fully readable.</div><div class="charts">${chartSlots || '<p class="meta">No charts in this report.</p>'}</div></section>
-<footer class="meta">Methodology: Polars deterministic statistics, scikit-learn Isolation Forest &amp; KMeans (seeded, capped sample), and aggregate-only AI narrative. Zero raw rows embedded in narrative metadata.</footer>
+<footer class="meta">Methodology: Polars deterministic statistics, scikit-learn Isolation Forest &amp; KMeans (seeded, capped sample), and aggregate-only AI narrative. Note: If an anomalies table appears above, it contains flagged sample rows from your own exported dataset.</footer>
 </div>
 <script type="application/json" id="autolysis-chart-data">${safeChartsJson}</script>
 <script>

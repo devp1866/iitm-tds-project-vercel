@@ -51,6 +51,194 @@
     corr_bar: 'Correlation',
   };
 
+  // ─── Accessible Portal Info Popovers (Charts + Anomalies) ───────────────────
+  const CHART_INFO_GUIDES = {
+    heatmap: {
+      title: 'Correlation Heatmap',
+      shows: 'How strongly every pair of numeric columns moves together, from -1 to +1.',
+      read: 'Values near +1 move up together; near -1 move opposite; near 0 have little linear link.',
+      check: 'Very high correlations (>0.9) may signal duplicate columns or data leakage before modeling.',
+    },
+    histogram: {
+      title: 'Distribution',
+      shows: 'How often values fall into equal numeric ranges (bins) for one column.',
+      read: 'Tall bars mark common values. A long tail shows skew or rare extreme entries.',
+      check: 'Multiple peaks suggest mixed groups; sudden spikes at 0 or max often mean default placeholders.',
+    },
+    timeseries: {
+      title: 'Time Series',
+      shows: 'How a metric changes over time across dates or timestamps.',
+      read: 'Follow the line left-to-right (or right-to-left in RTL) to spot upward/downward trends and repeating cycles.',
+      check: 'Sharp drops or sudden flatlines often indicate missing reporting days or tracking outages.',
+    },
+    bar: {
+      title: 'Bar Chart',
+      shows: 'Counts or totals comparing discrete categories side by side.',
+      read: 'Longer bars represent larger values. Categories are usually ordered to highlight top contributors.',
+      check: 'Look for dominant top categories or misspelled duplicate labels (e.g., "USA" vs "usa").',
+    },
+    scatter: {
+      title: 'Scatter Plot',
+      shows: 'Individual row pairs plotted across two numeric columns.',
+      read: 'Tight upward/downward bands show strong relationships; round clouds indicate weak links.',
+      check: 'Isolated points far from the main cloud are outliers worth inspecting individually.',
+    },
+    boxplot: {
+      title: 'Box Plot',
+      shows: 'Data spread using the median, middle 50% (box), whiskers, and extreme points.',
+      read: 'The center line is the median; a taller box means wider spread across typical rows.',
+      check: 'Dots outside the whiskers exceed 1.5x IQR — check whether they are real VIPs or entry errors.',
+    },
+    anomaly_scatter: {
+      title: 'Anomaly Detection Plot',
+      shows: 'Rows flagged by Isolation Forest as statistically unusual across numeric columns.',
+      read: 'Highlighted markers deviate from the normal cluster density even if no single column looks extreme.',
+      check: 'Verify flagged rows for fraud, sensor glitches, typos, or genuine high-value edge cases.',
+    },
+    cluster_scatter: {
+      title: 'Cluster Plot',
+      shows: 'Natural groups found by KMeans across standardized numeric features.',
+      read: 'Colors mark rows sharing similar numeric profiles; separation shows how distinct each group is.',
+      check: 'Heavily overlapping colors mean weak grouping — one extreme outlier can skew centroids.',
+    },
+    missing_heatmap: {
+      title: 'Missing Data Map',
+      shows: 'Where blank/null cells appear across columns and row positions.',
+      read: 'Solid blocks or bands highlight missing streaks rather than scattered random gaps.',
+      check: 'Columns mostly empty (>85%) add noise and can usually be dropped or imputed safely.',
+    },
+    pie: {
+      title: 'Pie Chart',
+      shows: 'Each category’s percentage share of a single whole.',
+      read: 'Compare slice angles against 25% (quarter) and 50% (half) benchmarks.',
+      check: 'Tiny slivers merge poorly — prefer a Bar Chart when there are more than ~6 categories.',
+    },
+    corr_bar: {
+      title: 'Top Correlations',
+      shows: 'Strongest positive and negative numeric relationships ranked in order.',
+      read: 'Bars extending away from 0 indicate stronger linear association; sign shows direction.',
+      check: 'Correlation does not prove causation — check dates and confounding segments first.',
+    },
+    anomalies: {
+      title: 'Isolation Forest Anomalies',
+      shows: 'Count, dataset share, and contamination rate of rows flagged as unusual.',
+      read: 'Lower decision scores mean more extreme combinations across numeric columns. Contamination caps the expected outlier share.',
+      check: 'Expect 1–5% flagged even on clean data. Cross-check flagged metrics on the Charts tab before deleting rows.',
+    },
+  };
+
+  let _popEl = null;
+  let _popBackdrop = null;
+  let _popTrigger = null;
+
+  function _infoText(key, field, fallback) {
+    const k = `info_${key}_${field}`;
+    if (window.I18N?.t) {
+      const v = I18N.t(k);
+      if (v && v !== k) return v;
+    }
+    return fallback;
+  }
+
+  function _ensurePopover() {
+    if (_popEl) return;
+    _popBackdrop = document.createElement('div');
+    _popBackdrop.className = 'info-popover-backdrop';
+    _popBackdrop.addEventListener('click', () => closeInfoPopover(true));
+
+    _popEl = document.createElement('div');
+    _popEl.id = 'autolysis-info-popover';
+    _popEl.className = 'info-popover';
+    _popEl.setAttribute('role', 'dialog');
+    _popEl.setAttribute('aria-modal', 'false');
+    _popEl.setAttribute('aria-labelledby', 'info-popover-title');
+    _popEl.innerHTML = `
+      <div class="info-popover-head">
+        <span class="info-popover-title" id="info-popover-title"></span>
+        <button type="button" class="info-popover-close" aria-label="Close explanation">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="info-popover-block"><span class="info-popover-label">What it shows</span><span id="info-popover-shows"></span></div>
+      <div class="info-popover-block"><span class="info-popover-label">How to read it</span><span id="info-popover-read"></span></div>
+      <div class="info-popover-block"><span class="info-popover-label">What to check</span><span id="info-popover-check"></span></div>`;
+    _popEl.querySelector('.info-popover-close').addEventListener('click', () => closeInfoPopover(true));
+
+    document.body.appendChild(_popBackdrop);
+    document.body.appendChild(_popEl);
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && _popEl.classList.contains('open')) {
+        e.stopPropagation();
+        closeInfoPopover(true);
+      }
+    });
+    document.addEventListener('click', e => {
+      if (!_popEl.classList.contains('open')) return;
+      if (_popEl.contains(e.target) || (_popTrigger && _popTrigger.contains(e.target))) return;
+      closeInfoPopover(false);
+    });
+    window.addEventListener('resize', () => {
+      if (_popEl.classList.contains('open') && _popTrigger) _positionPopover(_popTrigger);
+    });
+  }
+
+  function _positionPopover(trigger) {
+    if (!_popEl || window.innerWidth <= 580) {
+      _popBackdrop?.classList.add('open');
+      return;
+    }
+    _popBackdrop?.classList.remove('open');
+    const r = trigger.getBoundingClientRect();
+    const isRtl = document.documentElement.dir === 'rtl';
+    const popW = _popEl.offsetWidth || 340;
+    const popH = _popEl.offsetHeight || 220;
+    const top = (r.bottom + 8 + popH > window.innerHeight - 12)
+      ? Math.max(12, r.top - popH - 8)
+      : r.bottom + 8;
+    let left = isRtl ? r.left : r.right - popW;
+    left = Math.max(12, Math.min(window.innerWidth - popW - 12, left));
+    _popEl.style.top = `${Math.round(top)}px`;
+    _popEl.style.left = `${Math.round(left)}px`;
+    _popEl.style.right = 'auto';
+  }
+
+  function toggleInfoPopover(key, triggerEl) {
+    _ensurePopover();
+    const sameOpen = _popEl.classList.contains('open') && _popTrigger === triggerEl;
+    if (sameOpen) { closeInfoPopover(true); return; }
+    if (_popTrigger) _popTrigger.setAttribute('aria-expanded', 'false');
+
+    const guide = CHART_INFO_GUIDES[key] || {
+      title: 'About this view',
+      shows: 'Visual summary computed directly from your dataset.',
+      read: 'Hover or tap bars/points to inspect exact values and labels.',
+      check: 'Look for unusual spikes, gaps, or skewed groups before drawing conclusions.',
+    };
+    _popEl.querySelector('#info-popover-title').textContent = _infoText(key, 'title', guide.title);
+    _popEl.querySelector('#info-popover-shows').textContent = _infoText(key, 'shows', guide.shows);
+    _popEl.querySelector('#info-popover-read').textContent = _infoText(key, 'read', guide.read);
+    _popEl.querySelector('#info-popover-check').textContent = _infoText(key, 'check', guide.check);
+
+    _popTrigger = triggerEl;
+    _popTrigger?.setAttribute('aria-expanded', 'true');
+    _popEl.classList.add('open');
+    if (triggerEl) _positionPopover(triggerEl);
+    _popEl.querySelector('.info-popover-close')?.focus();
+  }
+
+  function closeInfoPopover(restoreFocus = false) {
+    if (!_popEl) return;
+    _popEl.classList.remove('open');
+    _popBackdrop?.classList.remove('open');
+    const prev = _popTrigger;
+    if (prev) prev.setAttribute('aria-expanded', 'false');
+    _popTrigger = null;
+    if (restoreFocus && prev && typeof prev.focus === 'function') prev.focus();
+  }
+
+  window.InfoPopover = { toggle: toggleInfoPopover, close: closeInfoPopover };
+
   function _typeLabel(type) {
     if (!type) return window.I18N?.t?.('tab_charts') || 'Chart';
     const key = `chart_type_${type}`;
@@ -75,16 +263,21 @@
       <div style="width:100%;max-width:1200px;height:85vh;display:flex;flex-direction:column;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
           <span id="expand-title" style="font-size:1rem;font-weight:700;color:var(--clr-text)"></span>
-          <button id="expand-close-btn" style="
-            background:var(--clr-bg-card); border:1px solid var(--clr-border); border-radius:var(--radius-md);
-            color:var(--clr-text-muted); padding:8px 14px; cursor:pointer; font-size:0.875rem;
-            display:flex; align-items:center; gap:6px;
-          ">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-            Close
-          </button>
+          <div class="chart-header-actions">
+            <button type="button" id="expand-info-btn" class="info-icon-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="autolysis-info-popover" title="About this chart" aria-label="Explain expanded chart">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+            <button id="expand-close-btn" style="
+              background:var(--clr-bg-card); border:1px solid var(--clr-border); border-radius:var(--radius-md);
+              color:var(--clr-text-muted); padding:8px 14px; cursor:pointer; font-size:0.875rem;
+              display:flex; align-items:center; gap:6px;
+            ">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+              Close
+            </button>
+          </div>
         </div>
         <div id="expand-chart-mount" style="flex:1;background:var(--clr-bg-card);border:1px solid var(--clr-border);border-radius:var(--radius-lg);overflow:hidden;"></div>
       </div>
@@ -94,9 +287,13 @@
     _expandModal.addEventListener('click', e => {
       if (e.target === _expandModal) _closeExpand();
     });
+    document.getElementById('expand-info-btn')?.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleInfoPopover(_activeExpandChart?.type || '', e.currentTarget);
+    });
     document.getElementById('expand-close-btn').addEventListener('click', _closeExpand);
     document.addEventListener('keydown', e => {
-      if (e.key === 'Escape') _closeExpand();
+      if (e.key === 'Escape' && !_popEl?.classList.contains('open')) _closeExpand();
     });
   }
 
@@ -250,17 +447,26 @@
            <div class="chart-card-title">${escapeHtml(chart.title || `Chart ${idx + 1}`)}</div>
            <div class="chart-card-type">${escapeHtml(typeLabel)}</div>
          </div>
-         <button class="chart-expand-btn" data-idx="${idx}" title="Expand chart" aria-label="Expand ${escapeHtml(chart.title || `Chart ${idx + 1}`)}">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>
-            <line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
-          </svg>
-        </button>
+         <div class="chart-header-actions">
+           <button type="button" class="info-icon-btn chart-info-btn" data-info-key="${escapeHtml(chart.type || '')}" aria-haspopup="dialog" aria-expanded="false" aria-controls="autolysis-info-popover" title="About this chart" aria-label="Explain ${escapeHtml(chart.title || typeLabel)}">
+             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+           </button>
+           <button class="chart-expand-btn" data-idx="${idx}" title="Expand chart" aria-label="Expand ${escapeHtml(chart.title || `Chart ${idx + 1}`)}">
+             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+               <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>
+               <line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
+             </svg>
+           </button>
+         </div>
       </div>
       <div class="chart-container" id="${id}" role="img" aria-label="${escapeHtml(chart.title || `Chart ${idx + 1}`)}"></div>
     `;
 
-    // Expand button
+    // Info popover & Expand button
+    card.querySelector('.chart-info-btn').addEventListener('click', e => {
+      e.stopPropagation();
+      toggleInfoPopover(chart.type || '', e.currentTarget);
+    });
     card.querySelector('.chart-expand-btn').addEventListener('click', () => {
       _openExpand(chart);
     });

@@ -31,7 +31,10 @@
         <li><strong>Local guest schema preview:</strong> When unsigned guests pick a <code>.csv</code>, <code>.tsv</code>, or <code>.json</code> file, schema inspection runs completely inside the browser with <strong>0 bytes uploaded</strong>. Only the built-in Demo CSV submits to <code>/submit/demo</code> without signing in.</li>
         <li><strong>Temporary server uploads:</strong> Uploaded files are saved to <code>/tmp</code> on the server <strong>only for the duration of analysis</strong> and deleted immediately afterward in the job <code>finally</code> block. Uploaded datasets are never written to Postgres or object storage.</li>
         <li><strong>Queue transport (deployment-dependent):</strong> When Redis worker mode is enabled (non-512 MB deployments), uploads up to <code>MAX_QUEUED_UPLOAD_MB</code> (10 MB) may be base64-queued in Upstash Redis with a TTL up to 2 hours (<code>TRANSIENT_TTL_SECONDS=7200</code>) and deleted once processed. On the default Render 512 MB single-process setup (<code>JOB_QUEUE_MODE=thread</code>), uploads never enter the Redis queue.</li>
-        <li><strong>Ephemeral results:</strong> Analysis results (narrative, charts, statistics, and anomaly summary) expire automatically after a <strong>2-hour TTL</strong>.</li>
+        <li><strong>Ephemeral results (default):</strong> Analysis results (narrative, charts, statistics, and anomaly summary) expire automatically after a <strong>2-hour TTL</strong>.</li>
+        <li><strong>Opt-in persistent workspaces:</strong> On <code>/workspace</code>, signed-in users may explicitly create persistent workspaces with configurable retention days and RBAC roles. Persistence is never enabled by default on Home.</li>
+        <li><strong>Local DuckDB-WASM SQL &amp; multi-file joins:</strong> When you enable Local SQL or multi-file joins, queries execute entirely inside your browser via single-threaded DuckDB-WASM (~5.0 MB one-time download). Raw rows stay on your device.</li>
+        <li><strong>Audit receipts &amp; badges:</strong> Shared reports optionally expose <code>/receipt/&lt;share_token&gt;</code> and <code>/badge/&lt;share_token&gt;.svg</code>. Revoking a share token invalidates both immediately (HTTP 404).</li>
       </ul>
     </section>
 
@@ -77,20 +80,20 @@
     <section id="rights" class="privacy-card">
       <h2>Your data rights</h2>
       <ul>
-        <li><strong>Cancel running jobs:</strong> Cancel any active job while processing to stop it immediately. Completed transient results expire automatically after 2 hours.</li>
-        <li><strong>Delete account:</strong> Submit the <a href="/about#contact">contact form</a> with your account email to request deletion of your Firebase account and associated records within 7 days.</li>
-        <li><strong>Export results:</strong> Download completed analysis reports as PDF, or export the cleaned CSV when auto-cleaning was enabled.</li>
+        <li><strong>Cancel running jobs:</strong> Cancelling a job marks it <code>cancelled</code> and stops subsequent pipeline stages (and skips saving/finalizing the report). Completed transient results expire automatically after 2 hours.</li>
+        <li><strong>Delete account or workspace data:</strong> Signed-in users can delete their workspaces, API keys, jobs, and reports immediately from <a href="/workspace">/workspace</a>, or submit the <a href="/about#contact">contact form</a> with your account email to request Firebase account deletion within 7 days.</li>
+        <li><strong>Export results:</strong> Download completed analysis reports as client-side PDF with charts, server PDF fallback, standalone HTML, reproducible Python/Jupyter/SQL recipes, or cleaned CSV (on Postgres deployments without Parquet storage, cleaned CSV export falls back to the sanitized local preview rows).</li>
       </ul>
     </section>
 
     <section id="terms" class="privacy-card">
       <h2>Terms of use</h2>
       <ul>
-        <li>Autolysis is provided <strong>as-is</strong>, free of charge, as a beta service with no uptime SLA.</li>
+        <li>Autolysis is provided <strong>as-is</strong>, free of charge, as a beta service with no uptime SLA. Online checkout is currently disabled (<code>BILLING_ENABLED=false</code>); Razorpay is the planned gateway when paid tiers launch (no payment card details are collected on this site today).</li>
         <li>Do not upload files containing personal health information, government IDs, payment card numbers, or other regulated sensitive data.</li>
         <li>AI-generated narratives may contain errors. Always verify conclusions against the underlying statistics before making decisions.</li>
         <li>Autolysis may be updated, limited, or discontinued at any time.</li>
-        <li>Rate limits apply: 10 analyses and 30 chat messages per hour per user.</li>
+        <li>Rate limits apply per IP address: 10 analyses, 30 Fast chat messages, and 30 Local SQL generations per hour. Failed AI queries never debit monthly quota.</li>
       </ul>
     </section>
 

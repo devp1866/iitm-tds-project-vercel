@@ -483,7 +483,10 @@ def _detect_datetime_cols(df: pd.DataFrame) -> list:
                 sample = df[col].dropna().head(20)
                 if sample.empty:
                     continue
-                pd.to_datetime(sample, errors="raise")
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    pd.to_datetime(sample, errors="raise")
                 result.append(col)
             except Exception:
                 pass

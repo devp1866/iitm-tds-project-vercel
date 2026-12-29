@@ -289,6 +289,7 @@
     _db = null;
     _worker = null;
     _initPromise = null;
+    _tables.clear();
   }
 
   async function _inspectTable(tableName) {

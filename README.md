@@ -12,17 +12,20 @@
 
 | Feature | Details |
 |---|---|
-| **CSV Upload** | Supports large CSV files (up to 50MB) |
-| **Interactive Plotly Charts** | Zoomable, hoverable, exportable charts — auto-selected by data type |
-| **AI Report** | Gemini Flash generated narrative with structured sections |
-| **AI Chat** | Ask questions about your data after analysis |
+| **Multi-Format Upload** | CSV, TSV, JSON, Parquet, and XLSX (up to 50 MB) with messy spreadsheet preflight fixes |
+| **Interactive Plotly Charts** | Zoomable, hoverable, PNG-exportable charts with Arabic RTL mirroring and `hi-IN` formatting |
+| **AI Report & Verifier** | Gemini aggregate-only narrative with deterministic numeric claim post-check (max 1 retry) |
+| **Fast Chat & Local SQL** | Streaming aggregate-only Fast mode + lazy single-threaded DuckDB-WASM SQL & 2–3 file joins |
+| **Rich Exports & Recipes** | Client-side PDF with charts (jsPDF + Plotly), standalone HTML, `.py`/`.ipynb`/`.sql` recipes, cleaned CSV |
+| **Trust & Audit** | `GET /api/payload/<job_id>` JSON inspector, `/receipt/<token>`, and XML-escaped `/badge/<token>.svg` |
 | **ML Anomaly Detection** | Isolation Forest with auto-contamination rate |
 | **Smart Clustering** | KMeans with elbow method to auto-select optimal k |
 | **Column Deep Dive** | Click any column for AI insights + focused charts |
-| **Async Processing** | Non-blocking analysis with real-time progress stages |
-| **Transient Sharing** | Optional short-lived sharing can be enabled explicitly |
+| **Async Processing** | Non-blocking analysis with real-time progress stages (single-process thread default on 512 MB) |
+| **Opt-In Workspaces** | Ephemeral 2-hour default on `/`; opt-in persistent `/workspace` with RBAC, API keys & audit logs |
+| **Pricing & Zero Error Burn** | `/pricing` with Monthly/Annual/India PPP (`BILLING_ENABLED=false`; Razorpay selected for future checkout) |
+| **7 Languages + RTL** | `en`, `es`, `hi`, `fr`, `de`, `pt`, `ar` with 100% key parity |
 | **Working Contact Form** | Web3Forms powered email delivery |
-| **Transient State** | Jobs and results expire automatically; no report storage by default |
 
 ## 🔒 Data Privacy & Limits
 
@@ -71,6 +74,8 @@ cp .env.example .env
 | `UPSTASH_REDIS_TOKEN` | ⚠️ Optional | Upstash token |
 | `SECRET_KEY` | ✅ | Random string for Flask security |
 | `ENABLE_AGENT_MODE` | ⚠️ Optional | Keep `false` unless LangChain runs in an isolated worker |
+| `BILLING_ENABLED` | ⚠️ Optional | Keep `false` until live Razorpay KYC & checkout are enabled |
+| `ENABLE_CONNECTORS` | ⚠️ Optional | Keep `false` until `cryptography` is approved and `CONNECTOR_ENCRYPTION_KEY` is set |
 | `REQUIRE_AUTH` | Production | Set `true` to require Firebase email/password authentication |
 | `FIREBASE_WEB_*` | Production | Public Firebase Web App configuration used by the browser |
 | `TRANSIENT_TTL_SECONDS` | ⚠️ Optional | Lifetime of temporary jobs/results; default 2 hours |

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}Workspace Console — Autolysis{% endblock %}
+{% block robots %}noindex, nofollow{% endblock %}
 {% block description %}Opt-in persistent workspaces, retention controls, scoped API keys, usage quotas, and audit logs for Autolysis.{% endblock %}
 {% block canonical_path %}/workspace{% endblock %}
 
@@ -23,6 +24,33 @@
         <a href="/" class="btn btn-ghost btn-sm" data-i18n="ws_back_analyze">Back to Analyzer</a>
       </div>
     </header>
+
+    <!-- Loading Skeleton (shown immediately while Firebase Auth & /api/v1 resolve) -->
+    <section id="ws-loading-state" class="ws-console" aria-busy="true" aria-label="Loading workspace">
+      <div class="card card-pad">
+        <div class="skel-line skel-title"></div>
+        <div class="skel-line skel-sub"></div>
+        <div class="ws-kpi-grid mt-md">
+          <div class="skel-kpi"></div><div class="skel-kpi"></div><div class="skel-kpi"></div>
+          <div class="skel-kpi"></div><div class="skel-kpi"></div>
+        </div>
+      </div>
+      <div class="card card-pad">
+        <div class="skel-line skel-title"></div>
+        <div class="skel-card"></div>
+        <div class="skel-card"></div>
+      </div>
+    </section>
+
+    <!-- Top-Level Error / Retry Banner -->
+    <div id="ws-error-banner" class="ws-error-banner hidden" role="alert">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent-danger)" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      <div class="ws-error-copy">
+        <strong data-i18n="ws_error_title">Could not load workspace data</strong>
+        <p id="ws-error-text"></p>
+      </div>
+      <button type="button" id="ws-error-retry-btn" class="btn btn-secondary btn-sm" data-i18n="ws_retry_btn">Retry</button>
+    </div>
 
     <!-- Guest Sign-In Gate -->
     <section id="ws-guest-state" class="card card-pad ws-guest-card hidden" aria-label="Sign in required">
@@ -108,7 +136,7 @@
         <div class="ws-section-head">
           <div>
             <h2 id="ws-keys-heading" class="ws-section-title" data-i18n="ws_keys_title">Scoped API Keys</h2>
-            <p class="ws-section-sub" data-i18n="ws_keys_sub">Use least-privilege keys (`auto_...`) for CI or backend automation. Secrets are shown once.</p>
+            <p class="ws-section-sub" data-i18n="ws_keys_sub">Use least-privilege keys (<code dir="ltr">auto_...</code>) for CI or backend automation. Secrets are shown once.</p>
           </div>
         </div>
 

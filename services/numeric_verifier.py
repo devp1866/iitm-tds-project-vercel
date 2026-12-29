@@ -111,15 +111,13 @@ def verify_story_claims(
     anomaly = payload.get("anomaly_summary") or {}
     top_corr = payload.get("top_correlations") or []
 
-    checked = 0
-    matched = 0
+    counts: dict[str, int] = {"checked": 0, "matched": 0}
     mismatches: list[dict[str, Any]] = []
 
     def _record(claim: str, column: str | None, metric: str, stated: float, expected: float, decimals: int) -> None:
-        nonlocal checked, matched
-        checked += 1
+        counts["checked"] += 1
         if _within_tolerance(stated, expected, decimals, tolerance_pct):
-            matched += 1
+            counts["matched"] += 1
             return
         rel_err = abs(stated - expected) / max(abs(expected), 1e-9) * 100.0
         mismatches.append({
@@ -183,13 +181,16 @@ def verify_story_claims(
             continue
         _record(m.group(0), f"{m.group(1)}↔{m.group(2)}", "correlation", stated, corr_map[pair], dec)
 
-    rate = (matched / checked) if checked > 0 else 1.0
+    checked = counts["checked"]
+    matched = counts["matched"]
+    rate = (matched / checked) if checked else None
     return {
         "verified": len(mismatches) == 0,
+        "status": "no_claims" if not checked else ("verified" if not mismatches else "mismatch"),
         "checked_count": checked,
         "matched_count": matched,
         "mismatches": mismatches,
-        "verification_rate": round(rate, 4),
+        "verification_rate": round(rate, 4) if rate is not None else 0.0,
     }
 
 

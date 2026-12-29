@@ -5,6 +5,7 @@ All business logic lives in services/ and jobs/.
 """
 
 import os
+import hmac
 import json
 import re
 import uuid
@@ -92,11 +93,12 @@ app = Flask(
     template_folder=os.path.join(ROOT_DIR, "templates"),
 )
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
-_secret_key = (os.getenv("SECRET_KEY") or "").strip() or "dev-secret-key-change-in-prod"
-if auth_required() and (
-    _secret_key in {"dev-secret-key-change-in-prod", "your-secret-key-change-in-production"}
-    or len(_secret_key) < 16
-):
+_secret_key = (os.getenv("SECRET_KEY") or "").strip()
+_WEAK_SECRETS = {"", "dev-secret-key-change-in-prod", "your-secret-key-change-in-production"}
+if auth_required() and (_secret_key in _WEAK_SECRETS or len(_secret_key) < 16):
+    raise RuntimeError("SECRET_KEY must be set to a strong random value (>=16 chars) when REQUIRE_AUTH=true.")
+if not _secret_key:
+    _secret_key = "dev-secret-key-change-in-prod"
     logger.warning("insecure_secret_key_configured", hint="Set a strong random SECRET_KEY (>=32 chars) in production.")
 app.secret_key = _secret_key
 app.config.update(
@@ -153,6 +155,24 @@ def add_request_metadata(response):
     return response
 
 
+def _compute_static_version() -> str:
+    """Compute a deterministic cache-busting tag from static asset mtimes once at boot."""
+    newest = 0
+    for sub in ("css", "js"):
+        folder = os.path.join(ROOT_DIR, "static", sub)
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            try:
+                newest = max(newest, int(os.path.getmtime(os.path.join(folder, name))))
+            except OSError:
+                pass
+    return str(newest or "1")
+
+
+STATIC_ASSET_VERSION = _compute_static_version()
+
+
 @app.context_processor
 def inject_client_config():
     """Expose only Firebase's public web configuration and non-secret app metadata."""
@@ -173,6 +193,7 @@ def inject_client_config():
         "llm_backend": llm_cfg["backend"],
         "csrf_token": session.setdefault("csrf_token", secrets.token_urlsafe(32)),
         "site_url": os.getenv("SITE_URL", "https://autolysis.onrender.com"),
+        "asset_version": STATIC_ASSET_VERSION,
     }
 
 
@@ -322,7 +343,7 @@ def verified_badge_svg(share_token: str):
     receipt = build_receipt_data(report, share_token, os.getenv("SITE_URL", "https://autolysis.onrender.com"))
     svg = render_verified_badge_svg(receipt)
     resp = Response(svg, mimetype="image/svg+xml; charset=utf-8")
-    resp.headers["Cache-Control"] = "public, max-age=300"
+    resp.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
     return resp
 
 
@@ -346,10 +367,13 @@ def health():
 def metrics_endpoint():
     """Operational telemetry endpoint (no PII or dataset content)."""
     expected_token = os.getenv("METRICS_TOKEN", "").strip()
-    if expected_token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header != f"Bearer {expected_token}":
-            return jsonify({"error": "Unauthorized."}), 401
+    if not expected_token:
+        if auth_required():
+            return jsonify({"error": "Metrics endpoint disabled until METRICS_TOKEN is configured."}), 503
+        return jsonify(get_metrics_snapshot())
+    auth_header = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(auth_header, f"Bearer {expected_token}"):
+        return jsonify({"error": "Unauthorized."}), 401
     return jsonify(get_metrics_snapshot())
 
 
@@ -360,7 +384,8 @@ def robots_txt():
     base_url = (os.getenv("SITE_URL") or request.url_root).strip().rstrip("/")
     body = (
         "User-agent: *\n"
-        "Allow: /\nAllow: /about\nAllow: /privacy\nAllow: /report/\n\n"
+        "Allow: /\nAllow: /pricing\nAllow: /about\nAllow: /privacy\nAllow: /report/\n\n"
+        "Disallow: /workspace\nDisallow: /receipt/\nDisallow: /badge/\n"
         "Disallow: /submit\nDisallow: /status/\nDisallow: /result/\n"
         "Disallow: /chat\nDisallow: /column-analyze\nDisallow: /contact\n"
         "Disallow: /api/\nDisallow: /health\nDisallow: /metrics\nDisallow: /static/\n\n"
@@ -380,6 +405,7 @@ def sitemap_xml():
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
         f"  <url><loc>{base_url}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n"
+        f"  <url><loc>{base_url}/pricing</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>\n"
         f"  <url><loc>{base_url}/about</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>\n"
         f"  <url><loc>{base_url}/privacy</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>\n"
         "</urlset>\n"
@@ -1243,7 +1269,7 @@ def contact():
     csrf_token = request.form.get("csrf_token", "")
 
     if (
-        not csrf_token or csrf_token != session.get("csrf_token")
+        not csrf_token or not hmac.compare_digest(csrf_token, session.get("csrf_token") or "")
         or
         not name or not email or not message
         or len(name) > 120
