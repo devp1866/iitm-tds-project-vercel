@@ -9,7 +9,10 @@
   'use strict';
 
   const MAX_FILES = 3;
-  const ALLOWED_EXT_RE = /\.(csv|tsv|json|parquet)$/i;
+  const XLSX_MAX_MB = 10;
+  const REQUEST_TIMEOUT_MS = 15000;
+  const ALLOWED_EXT_RE = /\.(csv|tsv|json|parquet|xlsx)$/i;
+  let _pendingXlsx = null; // { file, sheets: string[] }
 
   let _entries = []; // [{ tableName, filename, sizeBytes, rowCount, columns }]
   let _joinType = 'LEFT';
@@ -99,8 +102,208 @@
     if (fileInfo) fileInfo.textContent = _jt('join_modal_subtitle', 'In-browser DuckDB-WASM join (2–3 files)');
     overlay.classList.remove('hidden');
     overlay.classList.add('open');
-    overlay.setAttribute('aria-hidden', 'false');
+    window.ModalFocus?.open(overlay, {
+      onClose: () => window.dismissSchemaPreview?.(),
+    });
     setPreviewTab('join');
+  }
+
+  function _authFetch(url, options = {}) {
+    const fn = window.AuthModule?.authenticatedFetch
+      ? AuthModule.authenticatedFetch.bind(AuthModule)
+      : fetch;
+    return fn(url, options);
+  }
+
+  async function _fetchWithTimeout(url, options = {}) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      return await _authFetch(url, { ...options, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function _safeNamePart(raw, fallback = 'sheet') {
+    const cleaned = String(raw || fallback).replace(/[\\/:*?"<>|]+/g, '_').trim();
+    return cleaned.slice(0, 64) || fallback;
+  }
+
+  function _closeXlsxPicker() {
+    _pendingXlsx = null;
+    const picker = document.getElementById('join-xlsx-picker');
+    if (!picker) return;
+    picker.classList.add('hidden');
+    picker.innerHTML = '';
+  }
+
+  function _renderXlsxPicker(file, sheets) {
+    const picker = document.getElementById('join-xlsx-picker');
+    if (!picker) return;
+    const remaining = Math.max(0, MAX_FILES - _entries.length);
+    _pendingXlsx = { file, sheets };
+
+    picker.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'join-xlsx-head';
+    const title = document.createElement('strong');
+    title.textContent = `${_jt('join_xlsx_pick_title', 'Select Excel sheets to add')}: ${file.name}`;
+    const limit = document.createElement('span');
+    limit.className = 'join-xlsx-limit';
+    limit.textContent = `${_jt('join_xlsx_pick_limit', 'Slots remaining')}: ${remaining}`;
+    head.appendChild(title);
+    head.appendChild(limit);
+
+    const note = document.createElement('p');
+    note.className = 'join-xlsx-note';
+    note.textContent = _jt(
+      'join_xlsx_privacy_note',
+      'XLSX sheet extraction uses /preview/xlsx on the server temporarily (deleted immediately). CSV, TSV, JSON, and Parquet stay 100% in your browser.'
+    );
+
+    const list = document.createElement('div');
+    list.className = 'join-xlsx-list';
+    const boxes = [];
+    sheets.forEach((sheetName, idx) => {
+      const label = document.createElement('label');
+      label.className = 'join-xlsx-sheet-chip';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = sheetName;
+      cb.checked = idx < Math.min(remaining, sheets.length);
+      const text = document.createElement('span');
+      text.textContent = sheetName;
+      label.appendChild(cb);
+      label.appendChild(text);
+      list.appendChild(label);
+      boxes.push(cb);
+    });
+
+    const actions = document.createElement('div');
+    actions.className = 'join-xlsx-actions';
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-primary btn-sm';
+    addBtn.textContent = _jt('join_xlsx_add_btn', 'Add selected sheets');
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-ghost btn-sm';
+    cancelBtn.textContent = _jt('join_xlsx_cancel_btn', 'Cancel');
+
+    const syncChecks = () => {
+      const checked = boxes.filter(b => b.checked);
+      boxes.forEach(b => { b.disabled = !b.checked && checked.length >= remaining; });
+      addBtn.disabled = _busy || checked.length === 0 || remaining === 0;
+    };
+    boxes.forEach(b => b.addEventListener('change', syncChecks));
+    cancelBtn.addEventListener('click', _closeXlsxPicker);
+    addBtn.addEventListener('click', async () => {
+      const selected = boxes.filter(b => b.checked).map(b => b.value);
+      if (!selected.length) return;
+      _busy = true;
+      syncChecks();
+      addBtn.textContent = _jt('join_xlsx_adding', 'Adding sheets…');
+      try {
+        const stem = _safeNamePart(file.name.replace(/\.xlsx$/i, ''), 'workbook');
+        for (const sheetName of selected) {
+          const fd = new FormData();
+          fd.append('file', file);
+          fd.append('sheet_name', sheetName);
+          const resp = await _fetchWithTimeout('/preview/xlsx/csv', { method: 'POST', body: fd });
+          if (resp.status === 401) {
+            _setNotice('warn', _jt('join_xlsx_guest_msg', 'Sign in to extract Excel worksheets for joining.'));
+            window.AuthModule?.open?.(_jt('join_xlsx_guest_msg', 'Sign in to extract Excel worksheets for joining.'));
+            return;
+          }
+          if (!resp.ok) {
+            let errMsg = `HTTP ${resp.status}`;
+            try {
+              const j = await resp.json();
+              if (j?.error) errMsg = j.error;
+            } catch {}
+            throw new Error(errMsg);
+          }
+          const csvBlob = await resp.blob();
+          const outName = `${stem}__${_safeNamePart(sheetName)}.csv`;
+          const csvFile = new File([csvBlob], outName, { type: 'text/csv' });
+          const tableName = _uniqueTableName(outName);
+          const info = await DuckDBClient.registerFile(tableName, csvFile, msg => _setNotice('info', String(msg)));
+          _entries.push({
+            tableName: info.name,
+            filename: `${file.name} [${sheetName}]`,
+            sizeBytes: csvFile.size,
+            rowCount: info.rowCount,
+            columns: info.columns,
+          });
+        }
+        _closeXlsxPicker();
+        _renderFilesList();
+        _syncTableSelectors();
+        _setNotice('ok', _entries.length >= 2
+          ? `${_entries.length} tables loaded locally. Review join keys & fan-out warning below.`
+          : 'Loaded 1 sheet. Add at least 1 more file or sheet to configure a join.');
+        if (_entries.length >= 2) await _detectAndPreview();
+      } catch (err) {
+        _setNotice('warn', `${_jt('join_xlsx_error', 'Could not extract Excel sheets')}: ${err.message || err}`);
+      } finally {
+        _busy = false;
+        addBtn.textContent = _jt('join_xlsx_add_btn', 'Add selected sheets');
+        syncChecks();
+        _setActionButtons(Boolean(_lastPreview));
+      }
+    });
+
+    picker.onkeydown = e => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        _closeXlsxPicker();
+      }
+    };
+
+    actions.appendChild(addBtn);
+    actions.appendChild(cancelBtn);
+    picker.appendChild(head);
+    picker.appendChild(note);
+    picker.appendChild(list);
+    picker.appendChild(actions);
+    picker.classList.remove('hidden');
+    syncChecks();
+    (boxes[0] || cancelBtn).focus();
+  }
+
+  async function _handleXlsxFile(file) {
+    if (file.size > XLSX_MAX_MB * 1024 * 1024) {
+      _setNotice('warn', _jt('join_xlsx_too_large', `Excel file exceeds the ${XLSX_MAX_MB} MB preview limit. Export target sheets to CSV instead.`));
+      return;
+    }
+    if (window.AUTOLYSIS_CONFIG?.requireAuth && !window.AuthModule?.getUser?.()) {
+      const msg = _jt('join_xlsx_guest_msg', 'Sign in to extract Excel worksheets for multi-sheet joining (or export sheets to CSV to stay 100% local).');
+      _setNotice('warn', msg);
+      window.AuthModule?.open?.(msg);
+      return;
+    }
+    _setNotice('info', _jt('join_xlsx_loading', `Scanning worksheets in "${file.name}"…`));
+    const fd = new FormData();
+    fd.append('file', file);
+    const resp = await _fetchWithTimeout('/preview/xlsx', { method: 'POST', body: fd });
+    if (resp.status === 401) {
+      const msg = _jt('join_xlsx_guest_msg', 'Sign in to extract Excel worksheets for multi-sheet joining.');
+      _setNotice('warn', msg);
+      window.AuthModule?.open?.(msg);
+      return;
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error || `HTTP ${resp.status}`);
+    }
+    const sheets = Array.isArray(data.sheets) ? data.sheets : [];
+    if (!sheets.length) {
+      _setNotice('warn', _jt('join_xlsx_empty', 'This Excel workbook contains no readable worksheets.'));
+      return;
+    }
+    _setNotice('info', _jt('join_xlsx_privacy_note', 'Choose worksheets below to register locally in DuckDB-WASM.'));
+    _renderXlsxPicker(file, sheets);
   }
 
   function _uniqueTableName(filename) {
@@ -126,7 +329,7 @@
       _setNotice('warn', _jt('sql_wasm_unsupported', 'WebAssembly is unavailable in this browser.'));
       return;
     }
-    if (_entries.length + incoming.length > MAX_FILES) {
+    if (_entries.length >= MAX_FILES) {
       _setNotice('warn', `You can join up to ${MAX_FILES} files at a time. Remove one before adding another.`);
       return;
     }
@@ -136,8 +339,16 @@
     try {
       for (const file of incoming) {
         if (!ALLOWED_EXT_RE.test(file.name)) {
-          _setNotice('warn', `Skipped "${file.name}". Supported formats: CSV, TSV, JSON, Parquet.`);
+          _setNotice('warn', `Skipped "${file.name}". Supported formats: CSV, TSV, JSON, Parquet, XLSX.`);
           continue;
+        }
+        if (/\.xlsx$/i.test(file.name)) {
+          await _handleXlsxFile(file);
+          continue;
+        }
+        if (_entries.length >= MAX_FILES) {
+          _setNotice('warn', `Reached the ${MAX_FILES}-table join limit. Remove one to add more.`);
+          break;
         }
         const tableName = _uniqueTableName(file.name);
         _setNotice('info', `Loading "${file.name}" into DuckDB-WASM…`);
@@ -150,9 +361,11 @@
           columns: info.columns,
         });
       }
-      _setNotice('ok', _entries.length >= 2
-        ? `${_entries.length} tables loaded locally. Review join keys & fan-out warning below.`
-        : `Loaded 1 table. Add at least 1 more file to configure a join.`);
+      if (!_pendingXlsx) {
+        _setNotice('ok', _entries.length >= 2
+          ? `${_entries.length} tables loaded locally. Review join keys & fan-out warning below.`
+          : `Loaded 1 table. Add at least 1 more file to configure a join.`);
+      }
       _renderFilesList();
       _syncTableSelectors();
       if (_entries.length >= 2) {

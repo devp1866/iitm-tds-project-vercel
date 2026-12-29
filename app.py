@@ -47,6 +47,7 @@ from services.cleaning import parse_cleaning_recipe
 from services.messy_preflight import parse_preflight_fixes
 from services.recipe_export import generate_recipe
 from services.badge import build_receipt_data, render_verified_badge_svg
+from services.storage import storage_repo
 from models.repositories import PLAN_LIMITS, usage_repo
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required, allow_guest_demo, current_user, get_or_create_guest_uid, grant_guest_demo_job
@@ -77,6 +78,8 @@ logger.info(
     "llm_config",
     llm_backend=_startup_llm_cfg["backend"],
     llm_model=_startup_llm_cfg["primary_model"],
+    paid_zero_training_tier=_startup_llm_cfg["paid_zero_training_tier"],
+    ai_tier_label=_startup_llm_cfg["ai_tier_label"],
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -191,6 +194,8 @@ def inject_client_config():
         "config_require_verified_email": os.getenv("REQUIRE_VERIFIED_EMAIL", "true").lower() == "true",
         "gemini_primary_model": llm_cfg["primary_model"],
         "llm_backend": llm_cfg["backend"],
+        "paid_zero_training_tier": llm_cfg["paid_zero_training_tier"],
+        "ai_tier_label": llm_cfg["ai_tier_label"],
         "csrf_token": session.setdefault("csrf_token", secrets.token_urlsafe(32)),
         "site_url": os.getenv("SITE_URL", "https://autolysis.onrender.com"),
         "asset_version": STATIC_ASSET_VERSION,
@@ -425,6 +430,62 @@ def favicon():
 # ─────────────────────────────────────────────────────────────────────────────
 # ANALYSIS API
 # ─────────────────────────────────────────────────────────────────────────────
+
+@app.route("/preview/xlsx/csv", methods=["POST"])
+@limiter.limit("30 per hour")
+@require_auth
+def preview_xlsx_sheet_csv():
+    """Convert one bounded XLSX worksheet to UTF-8 CSV for local DuckDB-WASM multi-sheet joins."""
+    import io
+
+    if "file" not in request.files:
+        return jsonify({"error": "No file uploaded."}), 400
+    file = request.files["file"]
+    if not file or _get_ext(file.filename or "") != "xlsx":
+        return jsonify({"error": "Please upload a valid .xlsx file."}), 400
+
+    requested_sheet = (request.form.get("sheet_name") or "").strip() or None
+    max_preview_mb = int(os.getenv("MAX_XLSX_PREVIEW_MB", "10"))
+    tmp_path = os.path.join(app.config["UPLOAD_FOLDER"], f"join_{uuid.uuid4().hex}.xlsx")
+    try:
+        file.save(tmp_path)
+        size_bytes = os.path.getsize(tmp_path)
+        if size_bytes == 0:
+            return jsonify({"error": "The uploaded XLSX file is empty."}), 400
+        if size_bytes > max_preview_mb * 1024 * 1024:
+            return jsonify({
+                "error": f"XLSX file exceeds the {max_preview_mb} MB preview limit. Export target sheets to CSV instead."
+            }), 413
+
+        sheets = list_excel_sheets(tmp_path)
+        if not sheets:
+            return jsonify({"error": "Workbook contains no sheets."}), 400
+        active_sheet = requested_sheet if requested_sheet in sheets else sheets[0]
+        df = read_dataset(tmp_path, file_type="xlsx", sheet_name=active_sheet)
+        buf = io.BytesIO()
+        df.write_csv(buf)
+        safe_sheet = _safe_download_stem(active_sheet, fallback="sheet")
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_sheet}.csv"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        logger.error("preview_xlsx_csv_failed", error=str(exc)[:160])
+        return jsonify({"error": "Failed to convert Excel sheet for joining."}), 500
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
 
 @app.route("/preview/xlsx", methods=["POST"])
 @limiter.limit("30 per hour")
@@ -713,7 +774,9 @@ def get_result(job_id: str):
         context = {}
 
     cleaning_report = context.get("cleaning_report") or None
-    has_cleaned_csv = bool(cleaning_report and report.get("df_parquet"))
+    has_cleaned_csv = bool(
+        cleaning_report and (report.get("df_parquet") or report.get("parquet_object_key"))
+    )
 
     return jsonify({
         "job_id": job_id,
@@ -948,6 +1011,9 @@ def api_llm_payload(job_id: str):
         "job_id": job_id,
         "llm_backend": llm_cfg["backend"],
         "llm_model": llm_cfg["primary_model"],
+        "paid_zero_training_tier": llm_cfg["paid_zero_training_tier"],
+        "ai_tier_label": llm_cfg["ai_tier_label"],
+        "zdr_policy_url": llm_cfg["zdr_policy_url"],
         "raw_rows_included": 0,
         "payload": safe_payload,
     })
@@ -1188,6 +1254,13 @@ def export_cleaned_csv(job_id: str):
         return jsonify({"error": "Report not found."}), 404
 
     df_parquet_bytes = report.get("df_parquet")
+    parquet_object_key = report.get("parquet_object_key")
+    if not df_parquet_bytes and parquet_object_key:
+        try:
+            df_parquet_bytes = storage_repo.get_object(parquet_object_key)
+        except Exception as exc:
+            logger.warning("cleaned_csv_storage_fetch_failed", job_id=job_id, error=str(exc)[:120])
+            df_parquet_bytes = None
     if not df_parquet_bytes:
         return jsonify({"error": "Cleaned dataset download is not available for this job."}), 404
 

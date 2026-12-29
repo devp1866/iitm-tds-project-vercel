@@ -244,3 +244,35 @@ def test_canary_never_reaches_gemini_story_chat_or_column_prompts():
     # Ensure synthesized column info still carries aggregate stats into analyze_column
     assert "mean=100" in captured_prompts[2]
     assert "Float64" in captured_prompts[2]
+
+
+def test_is_paid_zero_training_tier_all_combinations(monkeypatch):
+    """Verify all 4 combinations of GEMINI_BACKEND x GEMINI_PAID_TIER."""
+    from services.llm import get_llm_config, is_paid_zero_training_tier
+
+    monkeypatch.setenv("GEMINI_BACKEND", "aistudio")
+    monkeypatch.setenv("GEMINI_PAID_TIER", "false")
+    assert is_paid_zero_training_tier() is False
+    cfg = get_llm_config()
+    assert cfg["paid_zero_training_tier"] is False
+    assert "Free Tier" in cfg["ai_tier_label"]
+
+    monkeypatch.setenv("GEMINI_PAID_TIER", "true")
+    assert is_paid_zero_training_tier() is True
+    cfg = get_llm_config()
+    assert cfg["paid_zero_training_tier"] is True
+    assert "Paid Tier" in cfg["ai_tier_label"]
+
+    monkeypatch.setenv("GEMINI_BACKEND", "vertex")
+    monkeypatch.setenv("GEMINI_PAID_TIER", "false")
+    assert is_paid_zero_training_tier() is True
+    cfg = get_llm_config()
+    assert cfg["paid_zero_training_tier"] is True
+    assert "Vertex AI" in cfg["ai_tier_label"]
+
+    monkeypatch.setenv("GEMINI_PAID_TIER", "true")
+    assert is_paid_zero_training_tier() is True
+
+    monkeypatch.setenv("GEMINI_BACKEND", "bogus")
+    assert is_paid_zero_training_tier() is False
+    assert get_llm_config()["backend"] == "invalid"

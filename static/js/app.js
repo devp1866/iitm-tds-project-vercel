@@ -92,22 +92,66 @@ function _getFocusableElements(container) {
   if (!container) return [];
   return Array.from(
     container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
-  ).filter(el => el.offsetParent !== null);
+  ).filter(el => el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== 'hidden');
 }
 
+// Shared modal focus stack (MED-13): handles Tab trapping, Escape dismissal, and focus restoration.
+const _modalStack = []; // [{ overlay, trigger, onClose }]
+
+function _isOverlayVisible(overlay) {
+  if (!overlay) return false;
+  if (overlay.classList.contains('hidden')) return false;
+  if (overlay.style?.display === 'none') return false;
+  return overlay.classList.contains('open') || overlay.style?.display === 'flex' || overlay.getClientRects().length > 0;
+}
+
+window.ModalFocus = {
+  open(overlay, { trigger = null, initialFocus = null, onClose = null } = {}) {
+    if (!overlay) return;
+    const existingIdx = _modalStack.findIndex(item => item.overlay === overlay);
+    if (existingIdx !== -1) _modalStack.splice(existingIdx, 1);
+    const savedTrigger = trigger || document.activeElement;
+    _modalStack.push({ overlay, trigger: savedTrigger, onClose });
+    overlay.setAttribute('aria-hidden', 'false');
+    setTimeout(() => {
+      const target = initialFocus || _getFocusableElements(overlay)[0];
+      if (target && typeof target.focus === 'function') target.focus();
+    }, 25);
+  },
+  close(overlay, { restoreFocus = true } = {}) {
+    if (!overlay) return;
+    const idx = _modalStack.findIndex(item => item.overlay === overlay);
+    const entry = idx !== -1 ? _modalStack.splice(idx, 1)[0] : null;
+    overlay.setAttribute('aria-hidden', 'true');
+    if (restoreFocus && entry?.trigger && typeof entry.trigger.focus === 'function') {
+      try { entry.trigger.focus(); } catch {}
+    }
+  },
+  trapTab(e, overlay) {
+    if (e.key !== 'Tab' || !_isOverlayVisible(overlay)) return;
+    const focusables = _getFocusableElements(overlay);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !overlay.contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !overlay.contains(document.activeElement))) {
+      e.preventDefault();
+      first.focus();
+    }
+  },
+  top() {
+    for (let i = _modalStack.length - 1; i >= 0; i--) {
+      if (_isOverlayVisible(_modalStack[i].overlay)) return _modalStack[i];
+      _modalStack.splice(i, 1);
+    }
+    return null;
+  },
+};
+
 function _trapFocusInOverlay(e, overlay) {
-  if (e.key !== 'Tab' || !overlay || overlay.classList.contains('hidden')) return;
-  const focusables = _getFocusableElements(overlay);
-  if (!focusables.length) return;
-  const first = focusables[0];
-  const last = focusables[focusables.length - 1];
-  if (e.shiftKey && document.activeElement === first) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && document.activeElement === last) {
-    e.preventDefault();
-    first.focus();
-  }
+  window.ModalFocus.trapTab(e, overlay);
 }
 
 // ─── Toast System ─────────────────────────────────────────────────────────────
@@ -320,6 +364,19 @@ function initModalHandlers() {
   });
 
   document.addEventListener('keydown', e => {
+    const topEntry = window.ModalFocus.top();
+    if (topEntry) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (typeof topEntry.onClose === 'function') topEntry.onClose();
+        return;
+      }
+      if (e.key === 'Tab') {
+        window.ModalFocus.trapTab(e, topEntry.overlay);
+        return;
+      }
+    }
+
     const pOverlay = document.getElementById('payload-modal-overlay');
     if (pOverlay && !pOverlay.classList.contains('hidden')) {
       if (e.key === 'Escape') {
@@ -471,8 +528,11 @@ function openPayloadModal(triggerEl = null) {
   _payloadTriggerEl = triggerEl || document.activeElement;
   overlay.classList.remove('hidden');
   overlay.classList.add('open');
-  overlay.setAttribute('aria-hidden', 'false');
-  setTimeout(() => document.getElementById('payload-close-btn')?.focus(), 25);
+  window.ModalFocus.open(overlay, {
+    trigger: _payloadTriggerEl,
+    initialFocus: document.getElementById('payload-close-btn'),
+    onClose: () => closePayloadModal(true),
+  });
   _fetchPayload();
 }
 
@@ -485,10 +545,7 @@ function closePayloadModal(restoreFocus = true) {
   if (!overlay) return;
   overlay.classList.remove('open');
   overlay.classList.add('hidden');
-  overlay.setAttribute('aria-hidden', 'true');
-  if (restoreFocus && _payloadTriggerEl && typeof _payloadTriggerEl.focus === 'function') {
-    _payloadTriggerEl.focus();
-  }
+  window.ModalFocus.close(overlay, { restoreFocus });
   _payloadTriggerEl = null;
 }
 
@@ -536,8 +593,11 @@ function openBadgeModal(triggerEl = null) {
 
   overlay.classList.remove('hidden');
   overlay.classList.add('open');
-  overlay.setAttribute('aria-hidden', 'false');
-  setTimeout(() => document.getElementById('badge-close-btn')?.focus(), 25);
+  window.ModalFocus.open(overlay, {
+    trigger: _badgeTriggerEl,
+    initialFocus: document.getElementById('badge-close-btn'),
+    onClose: () => closeBadgeModal(true),
+  });
 }
 
 function closeBadgeModal(restoreFocus = true) {
@@ -545,10 +605,7 @@ function closeBadgeModal(restoreFocus = true) {
   if (!overlay) return;
   overlay.classList.remove('open');
   overlay.classList.add('hidden');
-  overlay.setAttribute('aria-hidden', 'true');
-  if (restoreFocus && _badgeTriggerEl && typeof _badgeTriggerEl.focus === 'function') {
-    _badgeTriggerEl.focus();
-  }
+  window.ModalFocus.close(overlay, { restoreFocus });
   _badgeTriggerEl = null;
 }
 
@@ -1256,8 +1313,11 @@ function _showSchemaPreview(file) {
   body.innerHTML = '<p class="text-muted" style="padding:12px 0;">Parsing dataset locally…</p>';
   overlay.classList.remove('hidden');
   overlay.classList.add('open');
-  overlay.setAttribute('aria-hidden', 'false');
-  setTimeout(() => document.getElementById('schema-confirm-btn')?.focus(), 25);
+  window.ModalFocus.open(overlay, {
+    trigger: _schemaTriggerEl,
+    initialFocus: document.getElementById('schema-confirm-btn'),
+    onClose: () => dismissSchemaPreview(),
+  });
 
   if (ext === 'parquet') {
     if (_isGuestCustomPreview) {
@@ -1398,12 +1458,9 @@ function dismissSchemaPreview() {
   if (overlay) {
     overlay.classList.add('hidden');
     overlay.classList.remove('open');
-    overlay.setAttribute('aria-hidden', 'true');
+    window.ModalFocus.close(overlay, { restoreFocus: true });
   }
   _clearPreview();
-  if (_schemaTriggerEl && typeof _schemaTriggerEl.focus === 'function') {
-    _schemaTriggerEl.focus();
-  }
   _schemaTriggerEl = null;
 }
 
@@ -1429,7 +1486,7 @@ function confirmSchemaAndSubmit() {
   if (overlay) {
     overlay.classList.add('hidden');
     overlay.classList.remove('open');
-    overlay.setAttribute('aria-hidden', 'true');
+    window.ModalFocus.close(overlay, { restoreFocus: false });
   }
 
   _selectedSheet = null;

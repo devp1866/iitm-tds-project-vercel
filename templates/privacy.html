@@ -66,7 +66,9 @@
       </ul>
       <p>
         {% if llm_backend == 'vertex' %}
-        This deployment is configured to use <strong>Google Cloud Vertex AI</strong>, where data handling follows your Google Cloud / Vertex AI enterprise terms.
+        This deployment is configured to use <strong>Google Cloud Vertex AI</strong>, where data handling follows your Google Cloud / Vertex AI enterprise terms (inputs are not used to train foundation models).
+        {% elif paid_zero_training_tier %}
+        This deployment is configured with a <strong>Google AI Studio Paid Tier</strong> key (<code>GEMINI_PAID_TIER=true</code>). Under Google's paid Gemini API Terms, submitted prompts and aggregate summaries are not used to train Google's models.
         {% else %}
         <strong>Free-tier API notice:</strong> The current Render deployment uses a <strong>Google AI Studio free-tier</strong> API key. Under Google's free-tier Gemini API Terms, submitted prompts and aggregate summaries (including filenames, column names, category labels, and anything you type in chat) may be reviewed or used by Google to improve its services. Do not include personal or confidential information in column names, category values, filenames, or chat messages.
         {% endif %}
@@ -82,7 +84,8 @@
       <ul>
         <li><strong>Cancel running jobs:</strong> Cancelling a job marks it <code>cancelled</code> and stops subsequent pipeline stages (and skips saving/finalizing the report). Completed transient results expire automatically after 2 hours.</li>
         <li><strong>Delete account or workspace data:</strong> Signed-in users can delete their workspaces, API keys, jobs, and reports immediately from <a href="/workspace">/workspace</a>, or submit the <a href="/about#contact">contact form</a> with your account email to request Firebase account deletion within 7 days.</li>
-        <li><strong>Export results:</strong> Download completed analysis reports as client-side PDF with charts, server PDF fallback, standalone HTML, reproducible Python/Jupyter/SQL recipes, or cleaned CSV (on Postgres deployments without Parquet storage, cleaned CSV export falls back to the sanitized local preview rows).</li>
+        <li><strong>Export results:</strong> Download completed analysis reports as client-side PDF with charts, server PDF fallback, standalone HTML, reproducible Python/Jupyter/SQL recipes, or cleaned CSV (when <code>ENABLE_PERSISTENT_STORAGE=true</code>, cleaned Parquet persists in configured S3-compatible object storage until expiry or deletion; otherwise cleaned CSV falls back to sanitized local preview rows on Postgres deployments).</li>
+        <li><strong>India DPDP notice readiness:</strong> A draft bilingual (English &amp; Hindi) Digital Personal Data Protection Rules 2025 notice is maintained in repository documentation (<code>docs/dpdp_notice_draft.md</code>) pending formal legal review before live billing launches.</li>
       </ul>
     </section>
 

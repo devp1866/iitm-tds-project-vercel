@@ -336,6 +336,54 @@ def _build_issues_from_columns(col_names: list[str], data_rows: list[list[Any]])
     return issues
 
 
+def detect_csv_title_row(
+    file_path: str,
+    encoding: str = "utf-8",
+    separator: str = ",",
+    max_lines: int = MAX_HEADER_SEARCH_ROWS,
+) -> int:
+    """Detect the 0-based physical line index of the true header row in a CSV/TSV.
+
+    Reads a bounded 64 KB prefix and preserves blank-line counts so callers can pass
+    the returned offset directly to ``polars.read_csv(..., skip_rows=...)``.
+    """
+    import csv
+
+    try:
+        with open(file_path, "rb") as handle:
+            raw = handle.read(65_536)
+        text = raw.decode(encoding if encoding != "utf8-lossy" else "utf-8", errors="replace")
+    except OSError:
+        return 0
+
+    raw_lines = text.splitlines()
+    if len(raw_lines) < 2:
+        return 0
+
+    # Map non-blank scanned rows back to their physical line index for skip_rows.
+    non_empty_rows: list[list[str]] = []
+    phys_indices: list[int] = []
+    for phys_idx, line in enumerate(raw_lines):
+        if not line.strip():
+            continue
+        try:
+            parsed = next(csv.reader([line], delimiter=separator))
+        except Exception:
+            parsed = line.split(separator)
+        non_empty_rows.append(parsed)
+        phys_indices.append(phys_idx)
+        if len(non_empty_rows) >= max(2, min(max_lines, MAX_HEADER_SEARCH_ROWS)):
+            break
+
+    if len(non_empty_rows) < 2:
+        return 0
+
+    best_rel = _detect_header_row_index(non_empty_rows)
+    if best_rel <= 0:
+        return 0
+    return phys_indices[best_rel]
+
+
 def detect_xlsx_messiness(
     file_path: str,
     sheet_name: str | None = None,

@@ -37,7 +37,7 @@ process.stdout.write(JSON.stringify({{ locales, count: base.length, diffs, hasCh
     data = json.loads(proc.stdout)
     assert set(data["locales"]) == {"en", "es", "hi", "fr", "de", "pt", "ar"}
     assert data["diffs"] == {}
-    assert data["count"] >= 140
+    assert data["count"] >= 260
     assert data["hasChartBar"] is True
 
 

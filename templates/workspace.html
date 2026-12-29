@@ -261,5 +261,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/workspace.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/workspace.js', v=asset_version) }}" defer></script>
 {% endblock %}

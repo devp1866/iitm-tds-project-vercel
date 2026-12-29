@@ -130,10 +130,14 @@ def _ensure_postgres_schema(pool):
             summary_context JSONB NOT NULL DEFAULT '{}'::jsonb,
             column_info JSONB NOT NULL DEFAULT '{}'::jsonb,
             anomaly_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+            parquet_object_key TEXT,
+            parquet_bytes INTEGER,
             created_at TIMESTAMPTZ NOT NULL,
             expires_at TIMESTAMPTZ NOT NULL
         )
         """,
+        "ALTER TABLE autolysis_reports ADD COLUMN IF NOT EXISTS parquet_object_key TEXT",
+        "ALTER TABLE autolysis_reports ADD COLUMN IF NOT EXISTS parquet_bytes INTEGER",
         "CREATE INDEX IF NOT EXISTS autolysis_jobs_expiry_idx ON autolysis_jobs (expires_at)",
         "CREATE INDEX IF NOT EXISTS autolysis_reports_expiry_idx ON autolysis_reports (expires_at)",
         "CREATE INDEX IF NOT EXISTS autolysis_reports_share_token_idx ON autolysis_reports (share_token)",
@@ -170,6 +174,8 @@ def _postgres_report(row) -> dict:
         "filename": row[3], "readme": row[4], "charts_json": json.dumps(row[5]),
         "summary_context": json.dumps(row[6]), "column_info": json.dumps(row[7]),
         "anomaly_data": json.dumps(row[8]), "created_at": row[9].isoformat(),
+        "parquet_object_key": row[10] if len(row) > 10 else None,
+        "parquet_bytes": row[11] if len(row) > 11 else None,
     }
 
 
@@ -337,6 +343,8 @@ def save_report(job_id: str, report_data: dict, owner_id: str = "local-dev") -> 
         "column_info": json.dumps(report_data.get("column_info", {})),
         "anomaly_data": json.dumps(report_data.get("anomaly_data", {})),
         "df_parquet": report_data.get("df_parquet"),   # base64 Parquet for agent mode
+        "parquet_object_key": report_data.get("parquet_object_key"),
+        "parquet_bytes": report_data.get("parquet_bytes"),
         "created_at": now.isoformat(),
     }
     pool = _get_postgres_pool()
@@ -346,20 +354,24 @@ def save_report(job_id: str, report_data: dict, owner_id: str = "local-dev") -> 
                 """
                 INSERT INTO autolysis_reports
                     (job_id, owner_id, share_token, filename, readme, charts_json,
-                     summary_context, column_info, anomaly_data, created_at, expires_at)
+                     summary_context, column_info, anomaly_data,
+                     parquet_object_key, parquet_bytes, created_at, expires_at)
                 VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb,
-                        %s::jsonb, %s, %s)
+                        %s::jsonb, %s, %s, %s, %s)
                 ON CONFLICT (job_id) DO UPDATE SET owner_id = EXCLUDED.owner_id,
                     share_token = EXCLUDED.share_token, filename = EXCLUDED.filename,
                     readme = EXCLUDED.readme, charts_json = EXCLUDED.charts_json,
                     summary_context = EXCLUDED.summary_context,
                     column_info = EXCLUDED.column_info, anomaly_data = EXCLUDED.anomaly_data,
+                    parquet_object_key = EXCLUDED.parquet_object_key,
+                    parquet_bytes = EXCLUDED.parquet_bytes,
                     created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at
                 """,
                 (
                     job_id, owner_id, share_token or None, report["filename"],
                     report["readme"], report["charts_json"], report["summary_context"],
-                    report["column_info"], report["anomaly_data"], now,
+                    report["column_info"], report["anomaly_data"],
+                    report["parquet_object_key"], report["parquet_bytes"], now,
                     now + timedelta(seconds=TRANSIENT_TTL_SECONDS),
                 ),
             )
@@ -375,7 +387,8 @@ def get_report_by_job(job_id: str, owner_id: str | None = None) -> dict | None:
     if pool:
         query = (
             "SELECT job_id, owner_id, share_token, filename, readme, charts_json, "
-            "summary_context, column_info, anomaly_data, created_at "
+            "summary_context, column_info, anomaly_data, created_at, "
+            "parquet_object_key, parquet_bytes "
             "FROM autolysis_reports WHERE job_id = %s AND expires_at > NOW()"
         )
         params = [job_id]
@@ -398,7 +411,8 @@ def get_report_by_token(share_token: str) -> dict | None:
             row = connection.execute(
                 """
                 SELECT job_id, owner_id, share_token, filename, readme, charts_json,
-                       summary_context, column_info, anomaly_data, created_at
+                       summary_context, column_info, anomaly_data, created_at,
+                       parquet_object_key, parquet_bytes
                 FROM autolysis_reports
                 WHERE share_token = %s AND expires_at > NOW()
                 """,

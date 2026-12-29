@@ -99,7 +99,7 @@ def test_schedule_webhook_hmac_replay_and_idempotency(monkeypatch):
     assert r_old.status_code == 401
 
     # Valid call sends exactly once; retry with same idempotency key does NOT re-send
-    with patch("services.api_v1.send_contact_email", return_value=(True, "sent")) as mock_send:
+    with patch("services.api_v1.send_transactional_email", return_value=(True, "sent")) as mock_send:
         headers = {
             "X-Autolysis-Timestamp": str(now),
             "X-Autolysis-Signature": _sign(secret, now, raw),

@@ -69,3 +69,34 @@ def test_receipt_and_badge_return_404_when_revoked(monkeypatch):
     assert revoke_report("job_b3", "u_badge") is True
     assert client.get(f"/badge/{tok}.svg").status_code == 404
     assert client.get(f"/receipt/{tok}").status_code == 404
+
+
+def test_paid_zero_training_env_swap_updates_privacy_receipt_and_badge(monkeypatch):
+    """Flipping GEMINI_PAID_TIER / GEMINI_BACKEND updates /privacy, /receipt, and /badge dynamically."""
+    tok = _seed_shared_report(monkeypatch, "job_tier_1", execution_mode="fast")
+    client = app.test_client()
+
+    monkeypatch.setenv("GEMINI_BACKEND", "aistudio")
+    monkeypatch.setenv("GEMINI_PAID_TIER", "false")
+    priv_free = client.get("/privacy").get_data(as_text=True)
+    rec_free = client.get(f"/receipt/{tok}").get_data(as_text=True)
+    svg_free = client.get(f"/badge/{tok}.svg").get_data(as_text=True)
+    assert "Free-tier API notice" in priv_free
+    assert "AI Studio Free Tier" in rec_free
+    assert "AI Studio Free Tier" in svg_free
+
+    monkeypatch.setenv("GEMINI_PAID_TIER", "true")
+    priv_paid = client.get("/privacy").get_data(as_text=True)
+    rec_paid = client.get(f"/receipt/{tok}").get_data(as_text=True)
+    svg_paid = client.get(f"/badge/{tok}.svg").get_data(as_text=True)
+    assert "Free-tier API notice" not in priv_paid
+    assert "Google AI Studio Paid Tier" in priv_paid
+    assert "AI Studio Paid Tier (No Training)" in rec_paid
+    assert "AI Studio Paid Tier (No Training)" in svg_paid
+
+    monkeypatch.setenv("GEMINI_BACKEND", "vertex")
+    monkeypatch.setenv("GEMINI_PAID_TIER", "false")
+    priv_vtx = client.get("/privacy").get_data(as_text=True)
+    rec_vtx = client.get(f"/receipt/{tok}").get_data(as_text=True)
+    assert "Google Cloud Vertex AI" in priv_vtx
+    assert "Vertex AI (Enterprise Terms)" in rec_vtx

@@ -159,9 +159,9 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
-      <div class="info-popover-block"><span class="info-popover-label">What it shows</span><span id="info-popover-shows"></span></div>
-      <div class="info-popover-block"><span class="info-popover-label">How to read it</span><span id="info-popover-read"></span></div>
-      <div class="info-popover-block"><span class="info-popover-label">What to check</span><span id="info-popover-check"></span></div>`;
+      <div class="info-popover-block"><span class="info-popover-label" id="info-popover-label-shows">What it shows</span><span id="info-popover-shows"></span></div>
+      <div class="info-popover-block"><span class="info-popover-label" id="info-popover-label-read">How to read it</span><span id="info-popover-read"></span></div>
+      <div class="info-popover-block"><span class="info-popover-label" id="info-popover-label-check">What to check</span><span id="info-popover-check"></span></div>`;
     _popEl.querySelector('.info-popover-close').addEventListener('click', () => closeInfoPopover(true));
 
     document.body.appendChild(_popBackdrop);
@@ -215,6 +215,9 @@
       read: 'Hover or tap bars/points to inspect exact values and labels.',
       check: 'Look for unusual spikes, gaps, or skewed groups before drawing conclusions.',
     };
+    _popEl.querySelector('#info-popover-label-shows').textContent = window.I18N?.t?.('info_label_shows') !== 'info_label_shows' ? I18N.t('info_label_shows') : 'What it shows';
+    _popEl.querySelector('#info-popover-label-read').textContent = window.I18N?.t?.('info_label_read') !== 'info_label_read' ? I18N.t('info_label_read') : 'How to read it';
+    _popEl.querySelector('#info-popover-label-check').textContent = window.I18N?.t?.('info_label_check') !== 'info_label_check' ? I18N.t('info_label_check') : 'What to check';
     _popEl.querySelector('#info-popover-title').textContent = _infoText(key, 'title', guide.title);
     _popEl.querySelector('#info-popover-shows').textContent = _infoText(key, 'shows', guide.shows);
     _popEl.querySelector('#info-popover-read').textContent = _infoText(key, 'read', guide.read);
@@ -254,6 +257,10 @@
     if (_expandModal) return;
     _expandModal = document.createElement('div');
     _expandModal.id = 'chart-expand-overlay';
+    _expandModal.setAttribute('role', 'dialog');
+    _expandModal.setAttribute('aria-modal', 'true');
+    _expandModal.setAttribute('aria-hidden', 'true');
+    _expandModal.setAttribute('aria-labelledby', 'expand-title');
     _expandModal.style.cssText = `
       position:fixed; inset:0; z-index:500;
       background:rgba(10,21,32,0.95); backdrop-filter:blur(12px);
@@ -371,6 +378,10 @@
     _activeExpandChart = chart;
     _expandModal.style.display = 'flex';
     document.getElementById('expand-title').textContent = chart.title || 'Chart';
+    window.ModalFocus?.open(_expandModal, {
+      initialFocus: document.getElementById('expand-close-btn'),
+      onClose: _closeExpand,
+    });
 
     const mount = document.getElementById('expand-chart-mount');
     mount.innerHTML = '';
@@ -393,6 +404,7 @@
     if (!_expandModal) return;
     _activeExpandChart = null;
     _expandModal.style.display = 'none';
+    window.ModalFocus?.close(_expandModal, { restoreFocus: true });
     const mount = document.getElementById('expand-chart-mount');
     if (mount) { Plotly.purge(mount); mount.innerHTML = ''; }
   }
@@ -548,6 +560,10 @@
       </div>`;
     chartsEl.innerHTML = '';
     overlay.classList.add('open');
+    window.ModalFocus?.open(overlay, {
+      initialFocus: overlay.querySelector('.modal-header button'),
+      onClose: closeColumnModal,
+    });
 
     try {
       const res = await (window.AuthModule ? AuthModule.authenticatedFetch('/column-analyze', {
@@ -604,7 +620,10 @@
 
   function closeColumnModal() {
     const overlay = document.getElementById('column-modal-overlay');
-    if (overlay) overlay.classList.remove('open');
+    if (overlay) {
+      overlay.classList.remove('open');
+      window.ModalFocus?.close(overlay, { restoreFocus: true });
+    }
     // Purge Plotly instances in modal to free memory
     document.querySelectorAll('[id^="col-chart-"]').forEach(el => {
       try { Plotly.purge(el); } catch {}

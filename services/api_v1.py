@@ -8,6 +8,7 @@ and an OpenAPI 3.1 specification.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import os
@@ -17,6 +18,7 @@ import time
 from flask import Blueprint, g, jsonify, request
 import structlog
 
+from models import db
 from models.repositories import (
     workspaces_repo,
     api_keys_repo,
@@ -27,7 +29,7 @@ from models.repositories import (
 )
 from services.auth import require_auth
 from services.connectors import connectors_enabled
-from services.email_service import send_contact_email
+from services.email_service import send_transactional_email, render_digest_email_html
 
 logger = structlog.get_logger()
 
@@ -348,11 +350,103 @@ def list_connectors():
     })
 
 
+_IDEMPOTENCY_TTL_S = 86_400
+
+
+def _claim_schedule_delivery(schedule_id: str, idem_key: str) -> str:
+    """Atomically claim a delivery slot. Returns 'claimed' or 'duplicate'."""
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=_IDEMPOTENCY_TTL_S)
+    pool = db._get_postgres_pool()
+    if pool:
+        try:
+            with pool.connection() as conn:
+                conn.execute("DELETE FROM autolysis_schedule_deliveries WHERE expires_at <= NOW()")
+                cur = conn.execute(
+                    """
+                    INSERT INTO autolysis_schedule_deliveries
+                        (schedule_id, idempotency_key, status, expires_at)
+                    VALUES (%s, %s, 'in_flight', %s)
+                    ON CONFLICT (schedule_id, idempotency_key) DO NOTHING
+                    """,
+                    (schedule_id, idem_key, expires),
+                )
+                return "claimed" if cur.rowcount == 1 else "duplicate"
+        except Exception as exc:
+            logger.warning("schedule_idempotency_pg_fallback", error=str(exc)[:120])
+
+    redis_client = db._get_transient_redis()
+    if redis_client:
+        try:
+            rkey = f"autolysis:schedule_idem:{schedule_id}:{idem_key}"
+            ok = redis_client.set(rkey, "in_flight", nx=True, ex=_IDEMPOTENCY_TTL_S)
+            return "claimed" if ok else "duplicate"
+        except Exception as exc:
+            logger.warning("schedule_idempotency_redis_fallback", error=str(exc)[:120])
+
+    cache_key = f"{schedule_id}:{idem_key}"
+    now_ts = time.time()
+    with _IDEMPOTENCY_LOCK:
+        stale = [k for k, ts in _SEEN_IDEMPOTENCY_KEYS.items() if now_ts - ts > _IDEMPOTENCY_TTL_S]
+        for k in stale:
+            _SEEN_IDEMPOTENCY_KEYS.pop(k, None)
+        if cache_key in _SEEN_IDEMPOTENCY_KEYS:
+            return "duplicate"
+        if len(_SEEN_IDEMPOTENCY_KEYS) >= _MAX_IDEMPOTENCY_KEYS:
+            oldest = sorted(_SEEN_IDEMPOTENCY_KEYS.items(), key=lambda kv: kv[1])[:1000]
+            for k, _ in oldest:
+                _SEEN_IDEMPOTENCY_KEYS.pop(k, None)
+        _SEEN_IDEMPOTENCY_KEYS[cache_key] = now_ts
+        return "claimed"
+
+
+def _finalize_schedule_delivery(schedule_id: str, idem_key: str, delivered: bool) -> None:
+    """Mark delivery 'sent' on success or release the lease on failure so retries succeed."""
+    pool = db._get_postgres_pool()
+    if pool:
+        try:
+            with pool.connection() as conn:
+                if delivered:
+                    conn.execute(
+                        "UPDATE autolysis_schedule_deliveries SET status = 'sent', delivered_at = NOW() "
+                        "WHERE schedule_id = %s AND idempotency_key = %s",
+                        (schedule_id, idem_key),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM autolysis_schedule_deliveries "
+                        "WHERE schedule_id = %s AND idempotency_key = %s AND status = 'in_flight'",
+                        (schedule_id, idem_key),
+                    )
+            return
+        except Exception as exc:
+            logger.warning("schedule_idempotency_pg_finalize_failed", error=str(exc)[:120])
+
+    redis_client = db._get_transient_redis()
+    if redis_client:
+        try:
+            rkey = f"autolysis:schedule_idem:{schedule_id}:{idem_key}"
+            if delivered:
+                redis_client.set(rkey, "sent", ex=_IDEMPOTENCY_TTL_S)
+            else:
+                redis_client.delete(rkey)
+            return
+        except Exception as exc:
+            logger.warning("schedule_idempotency_redis_finalize_failed", error=str(exc)[:120])
+
+    cache_key = f"{schedule_id}:{idem_key}"
+    with _IDEMPOTENCY_LOCK:
+        if delivered:
+            _SEEN_IDEMPOTENCY_KEYS[cache_key] = time.time()
+        else:
+            _SEEN_IDEMPOTENCY_KEYS.pop(cache_key, None)
+
+
 @api_v1_bp.route("/schedules/<schedule_id>/trigger", methods=["POST"])
 def trigger_scheduled_digest(schedule_id: str):
     """Trigger a scheduled digest from an external cron/GitHub Actions caller.
 
-    Protected by HMAC-SHA256 signature, ±300s replay window, and idempotency key.
+    Protected by HMAC-SHA256 signature, ±300s replay window, and persistent idempotency key.
     """
     raw_body = request.get_data(cache=True) or b""
     ok, err = _verify_schedule_hmac(
@@ -367,33 +461,22 @@ def trigger_scheduled_digest(schedule_id: str):
     if not idem_key or len(idem_key) > 128:
         return jsonify({"error": "X-Autolysis-Idempotency-Key header is required."}), 400
 
-    cache_key = f"{schedule_id}:{idem_key}"
-    now = time.time()
-    with _IDEMPOTENCY_LOCK:
-        # Prune stale keys older than 24h
-        stale = [k for k, ts in _SEEN_IDEMPOTENCY_KEYS.items() if now - ts > 86_400]
-        for k in stale:
-            _SEEN_IDEMPOTENCY_KEYS.pop(k, None)
-        if cache_key in _SEEN_IDEMPOTENCY_KEYS:
-            return jsonify({
-                "status": "duplicate",
-                "schedule_id": schedule_id,
-                "delivered": False,
-            }), 200
+    claim = _claim_schedule_delivery(schedule_id, idem_key)
+    if claim == "duplicate":
+        return jsonify({
+            "status": "duplicate",
+            "schedule_id": schedule_id,
+            "delivered": False,
+        }), 200
 
     body = request.get_json(silent=True) or {}
     recipient = str(body.get("recipient_email") or "digest@autolysis.local").strip()
     title = str(body.get("report_title") or f"Scheduled Digest ({schedule_id})").strip()[:120]
     summary = str(body.get("summary") or "Automated digest triggered successfully.").strip()[:1000]
 
-    sent, msg = send_contact_email(title, recipient, summary)
-    if sent:
-        with _IDEMPOTENCY_LOCK:
-            if len(_SEEN_IDEMPOTENCY_KEYS) >= _MAX_IDEMPOTENCY_KEYS:
-                oldest = sorted(_SEEN_IDEMPOTENCY_KEYS.items(), key=lambda kv: kv[1])[:1000]
-                for k, _ in oldest:
-                    _SEEN_IDEMPOTENCY_KEYS.pop(k, None)
-            _SEEN_IDEMPOTENCY_KEYS[cache_key] = time.time()
+    html_body = render_digest_email_html(title, summary)
+    sent, msg = send_transactional_email(recipient, title, html_body, text_body=summary)
+    _finalize_schedule_delivery(schedule_id, idem_key, delivered=sent)
     audit_repo.log_event(
         actor_id=f"schedule:{schedule_id}",
         action="schedule.triggered",

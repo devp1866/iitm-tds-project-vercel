@@ -19,9 +19,12 @@ Set `SCHEDULE_WEBHOOK_SECRET` in Render env vars (at least 32 random chars).
 | `X-Autolysis-Signature` | `sha256=<HMAC-SHA256(secret, "{timestamp}.{raw_body}")>` |
 | `X-Autolysis-Idempotency-Key` | Unique delivery ID (retries with same key send **only 1** digest) |
 
-## Delivery & Idempotency Note (Beta)
-- Until a dedicated transactional email provider (e.g., Resend/SES) is wired, this webhook uses the existing Web3Forms contact transport (which sends to the site owner's configured inbox rather than directly to arbitrary `recipient_email` addresses).
-- The idempotency cache is bounded (`10,000` keys, 24h TTL) in process memory and records keys only after delivery succeeds (so transient send failures can be retried safely). Persist deliveries in Postgres before relying on multi-worker or restart-proof SLA deduplication.
+## Delivery & Idempotency
+- **Pluggable email transport (`EMAIL_PROVIDER`):**
+  - `web3forms` *(default on free portfolio deploys)* — routes to the site owner's configured Web3Forms inbox (not arbitrary `recipient_email`).
+  - `resend` — direct HTTPS REST (`RESEND_API_KEY`, `EMAIL_FROM`).
+  - `brevo` — direct HTTPS REST (`BREVO_API_KEY`, `EMAIL_FROM`).
+- **Persistent idempotency (`autolysis_schedule_deliveries`):** Claims an atomic `in_flight` lease in Postgres (fallback: Redis `SET NX EX 86400`, then bounded in-memory dict for unit tests). Failed sends release the lease so legitimate retries succeed; successful sends mark `status='sent'` for 24 hours.
 
 ## Example Body
 ```json

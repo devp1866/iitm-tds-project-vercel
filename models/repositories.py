@@ -687,10 +687,11 @@ def revoke_report(job_id: str, owner_id: str) -> bool:
             client.delete(db._key("reports", job_id))
             if share_token:
                 client.delete(db._key("tokens", share_token))
-    if storage_repo.backend_name == "local-disk":
-        storage_repo.delete_object(f"reports/{job_id}.parquet")
-    else:
-        logger.warning("storage_delete_skipped_s3_unimplemented", job_id=job_id)
+    parquet_key = report.get("parquet_object_key") or f"reports/{job_id}.parquet"
+    try:
+        storage_repo.delete_object(parquet_key)
+    except Exception as exc:
+        logger.warning("storage_delete_failed", job_id=job_id, error=str(exc)[:120])
     AuditRepository().log_event(owner_id, "report.revoked", "report", job_id)
     return True
 
@@ -701,6 +702,10 @@ def delete_user_data(owner_id: str) -> dict:
     pool = db._get_postgres_pool()
     if pool:
         with pool.connection() as conn:
+            report_keys = conn.execute(
+                "SELECT job_id, parquet_object_key FROM autolysis_reports WHERE owner_id = %s",
+                (owner_id,),
+            ).fetchall()
             job_rows = conn.execute(
                 "SELECT id FROM autolysis_jobs WHERE owner_id = %s", (owner_id,)
             ).fetchall()
@@ -714,20 +719,27 @@ def delete_user_data(owner_id: str) -> dict:
             deleted["jobs"] = r2.rowcount
             deleted["api_keys"] = r3.rowcount
             deleted["workspaces"] = r4.rowcount
-        if storage_repo.backend_name == "local-disk":
-            for (jid,) in job_rows:
-                storage_repo.delete_object(f"reports/{jid}.parquet")
-        elif job_rows:
-            logger.warning("storage_delete_skipped_s3_unimplemented", count=len(job_rows))
+        keys_to_delete = {
+            (row[1] or f"reports/{row[0]}.parquet") for row in report_keys
+        } | {f"reports/{jid}.parquet" for (jid,) in job_rows}
+        for obj_key in keys_to_delete:
+            try:
+                storage_repo.delete_object(obj_key)
+            except Exception as exc:
+                logger.warning("storage_delete_failed", key=obj_key, error=str(exc)[:120])
     else:
         reports_map = db._mock_store.get("reports", {})
         for jid in [k for k, v in reports_map.items() if v.get("owner_id") == owner_id]:
-            tok = reports_map[jid].get("share_token")
+            rep = reports_map[jid]
+            tok = rep.get("share_token")
             if tok:
                 db._mock_store.get("tokens", {}).pop(tok, None)
+            obj_key = rep.get("parquet_object_key") or f"reports/{jid}.parquet"
             reports_map.pop(jid, None)
-            if storage_repo.backend_name == "local-disk":
-                storage_repo.delete_object(f"reports/{jid}.parquet")
+            try:
+                storage_repo.delete_object(obj_key)
+            except Exception as exc:
+                logger.warning("storage_delete_failed", key=obj_key, error=str(exc)[:120])
             deleted["reports"] += 1
 
         jobs_map = db._mock_store.get("jobs", {})

@@ -1,7 +1,7 @@
 # Autolysis v2 — Phase 1 Privacy & Zero-Leakage Audit
 
-**Last updated:** 2026-12-28  
-**Scope:** Production hosting (Render free tier, 512 MB RAM, Singapore) + Gemini backend + transient storage + cookies.
+**Last updated:** 2026-12-29  
+**Scope:** Production hosting (Render free tier, 512 MB RAM, Singapore) + Gemini env-swappable tier + transient/optional S3 storage + cookies.
 
 ---
 
@@ -10,11 +10,11 @@
 | Check | Status | Notes |
 | :--- | :--- | :--- |
 | Live Render `GOOGLE_API_KEY` billing tier | **Free Tier (AI Studio) — confirmed by owner** | Not on a paid-tier project. Under Google's free-tier Gemini API Terms, submitted aggregate summaries/prompts may be used by Google to improve services. `templates/privacy.html` now discloses this explicitly. Do **not** market "zero training" until Paid Tier billing or Vertex AI is enabled. |
-| `GEMINI_BACKEND=vertex` readiness | **Implemented (code)** | Set `GEMINI_BACKEND=vertex`, `GOOGLE_CLOUD_PROJECT`, and `GOOGLE_CLOUD_LOCATION` to route requests through Vertex AI (requires a billing-enabled Google Cloud project). |
+| `GEMINI_BACKEND=vertex` / `GEMINI_PAID_TIER=true` readiness | **Implemented (code, env-swap)** | `services.llm.is_paid_zero_training_tier()` drives `templates/privacy.html`, `/receipt/<token>`, `/badge/<token>.svg`, `/api/payload/<job_id>`, and startup logs. Live Render keeps `GEMINI_PAID_TIER=false` until Paid Tier billing or `GEMINI_BACKEND=vertex` (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`) is enabled. |
 | Monthly Cloud billing alert (`$5–$10`) | **Pending (when upgrading)** | Set a budget alert in Google Cloud Billing before enabling Paid Tier or Vertex AI. |
 | Contact address `dev@autolysis.app` | **Removed (unmonitored)** | Owner confirmed mailbox monitoring is unknown. `templates/privacy.html` now routes all privacy/deletion requests to the working `/about#contact` form (Web3Forms). Confirm `WEB3FORMS_KEY` on Render delivers to your active inbox. |
 
-> **Note:** Startup logs emit only `llm_backend` and `llm_model` (never API keys or credential JSON).
+> **Note:** Startup logs emit only `llm_backend`, `llm_model`, `paid_zero_training_tier`, and `ai_tier_label` (never API keys or credential JSON).
 
 ---
 

@@ -56,7 +56,9 @@
       reportSharingEnabled: {{ report_sharing_enabled|default(false)|tojson }},
       requireVerifiedEmail: {{ (config_require_verified_email|default(true))|tojson }},
       geminiModel: {{ (gemini_primary_model|default('gemini-3.5-flash-lite'))|tojson }},
-      llmBackend: {{ (llm_backend|default('aistudio'))|tojson }}
+      llmBackend: {{ (llm_backend|default('aistudio'))|tojson }},
+      paidZeroTrainingTier: {{ (paid_zero_training_tier|default(false))|tojson }},
+      aiTierLabel: {{ (ai_tier_label|default('AI Studio Free Tier (Training Terms Apply)'))|tojson }}
     };
   </script>
 
@@ -71,10 +73,10 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
 
   <!-- External Libraries (Plotly is lazy-loaded when charts render to keep landing LCP fast) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.2/marked.min.js" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.2/marked.min.js" integrity="sha512-rfX4p3RNnxdwLT3wWP1K0NR3ztTobn+sISlT9WhxDDK00zNYbQ6MCHA5OHm0hqKAzEMXYCgFrp8iY/ER5MkXqA==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" integrity="sha512-jB0TkTBeQC9ZSkBqDhdmfTv1qdfbWpGE72yJ/01Srq6hEzZIz2xkz1e57p9ai7IeHMwEG7HpzG6NdptChif5Pg==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/4.2.1/jspdf.umd.min.js" integrity="sha512-plOdviVmws4Y3JAvbnpfKb2hVxKM1lCwsi3vmElYRj+tiDLffZ4FVUj5a8vyKJ9pIgl8JCAHEJ4D1iUKBecswg==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js" integrity="sha512-dfX5uYVXzyU8+KHqj8bjo7UkOdg18PaOtpa48djpNbZHwExddghZ+ZmzWT06R5v6NSk3ZUfsH6FNEDepLx9hPQ==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
 
   <!-- JSON-LD Structured Data -->
   <script type="application/ld+json">
@@ -235,8 +237,8 @@
 </footer>
 
 <!-- Scripts (deferred to avoid blocking FCP/LCP; HTML spec preserves exact execution order) -->
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" defer></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" defer></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" integrity="sha512-Yrw7ztFRXm0qD2HrAho1rUbbXCX16j8yv0hkW3YqS3lsjztLN6lhCl3t25W5opdgWRVDV6S1lxnhPfWDvkDKFQ==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" integrity="sha512-P8ev+oQntDuw/wAyezVmxuMiPt2zWjBZtc4NfWY2ysVHzBamOdVngcef+zJhecPC+UppO14qYaGYMwG9v/rEMg==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
 <script src="{{ url_for('static', filename='js/sanitize.js', v=asset_version) }}" defer></script>
 <script src="{{ url_for('static', filename='js/i18n.js', v=asset_version) }}" defer></script>
 <script src="{{ url_for('static', filename='js/auth.js', v=asset_version) }}" defer></script>

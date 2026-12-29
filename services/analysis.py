@@ -176,10 +176,17 @@ def read_dataset(
         if ext in ("csv", "tsv"):
             encoding = _detect_encoding(file_path)
             separator = "\t" if ext == "tsv" else _detect_csv_delimiter(file_path, encoding)
+            skip_rows = 0
+            if preflight_fixes is not None and preflight_fixes.get("skip_title_rows", True):
+                from services.messy_preflight import detect_csv_title_row
+                skip_rows = detect_csv_title_row(
+                    file_path, encoding=encoding, separator=separator
+                )
             df = pl.read_csv(
                 file_path,
                 encoding=encoding,
                 separator=separator,
+                skip_rows=skip_rows,
                 infer_schema_length=2000,
                 try_parse_dates=(preflight_fixes is None),
                 ignore_errors=True,

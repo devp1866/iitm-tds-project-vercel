@@ -316,6 +316,8 @@ def _run_analysis_job(
         # document limit. Larger datasets still use the accurate stats chat.
         MAX_AGENT_PARQUET_BYTES = 650_000
         df_parquet_b64 = None
+        parquet_object_key = None
+        parquet_bytes_len = None
         if df.height <= 20_000 and df.width <= 100:
             try:
                 buf = io.BytesIO()
@@ -327,7 +329,13 @@ def _run_analysis_job(
                     logger.info("agent_payload_skipped", job_id=job_id, bytes=len(parquet_bytes))
                 # Store externally via storage abstraction only when persistent storage is enabled
                 if os.getenv("ENABLE_PERSISTENT_STORAGE", "false").lower() == "true":
-                    storage_repo.put_object(f"reports/{job_id}.parquet", parquet_bytes)
+                    meta = storage_repo.put_object(
+                        f"reports/{job_id}.parquet",
+                        parquet_bytes,
+                        content_type="application/octet-stream",
+                    )
+                    parquet_object_key = meta["key"]
+                    parquet_bytes_len = meta["bytes"]
             except Exception as e:
                 logger.warning("parquet_serialize_failed", error=str(e))
         else:
@@ -345,6 +353,8 @@ def _run_analysis_job(
             "column_info": column_info,
             "anomaly_data": anomaly_data,
             "df_parquet":  df_parquet_b64,   # for /chat/agent
+            "parquet_object_key": parquet_object_key,
+            "parquet_bytes": parquet_bytes_len,
         }
         share_token = save_report(job_id, report_data, owner_id=owner_id)
 

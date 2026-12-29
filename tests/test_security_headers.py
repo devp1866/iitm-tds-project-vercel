@@ -162,3 +162,60 @@ def test_generate_sql_query_never_forwards_top_anomalies(monkeypatch):
     assert "999999" not in captured_prompt["text"]
     assert out["sql"] == 'SELECT COUNT(*) FROM "dataset"'
 
+
+def test_all_external_scripts_have_sri_hashes():
+    """MED-09: Every external https:// <script> in base.html and report.html must carry integrity=sha..."""
+    import os
+    import re
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script_re = re.compile(r"<script\b[^>]*src=[\"']https://[^\"']+[\"'][^>]*>", re.IGNORECASE)
+    for rel in ("templates/base.html", "templates/report.html"):
+        with open(os.path.join(root, rel), encoding="utf-8") as fh:
+            html = fh.read()
+        tags = script_re.findall(html)
+        assert tags, f"Expected external scripts in {rel}"
+        for tag in tags:
+            assert re.search(r'\bintegrity=["\']sha(384|512)-[A-Za-z0-9+/=]+["\']', tag), f"Missing SRI: {tag}"
+            assert 'crossorigin="anonymous"' in tag, f"Missing crossorigin: {tag}"
+
+
+def test_preview_xlsx_csv_validates_and_converts(monkeypatch, tmp_path):
+    """Multi-sheet XLSX join helper endpoint converts one sheet to CSV safely."""
+    import io
+    import openpyxl
+
+    monkeypatch.setenv("REQUIRE_AUTH", "false")
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Orders"
+    ws1.append(["order_id", "amount"])
+    ws1.append([1, 250])
+    ws2 = wb.create_sheet("Customers")
+    ws2.append(["customer_id", "region"])
+    ws2.append([99, "APAC"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    raw_xlsx = buf.getvalue()
+
+    client = app.test_client()
+    r = client.post(
+        "/preview/xlsx/csv",
+        data={"file": (io.BytesIO(raw_xlsx), "multi.xlsx"), "sheet_name": "Customers"},
+        content_type="multipart/form-data",
+    )
+    assert r.status_code == 200
+    assert "text/csv" in r.content_type
+    assert r.headers.get("Cache-Control") == "no-store"
+    text = r.get_data(as_text=True)
+    assert "customer_id,region" in text
+    assert "99,APAC" in text
+
+    monkeypatch.setenv("REQUIRE_AUTH", "true")
+    r_auth = client.post(
+        "/preview/xlsx/csv",
+        data={"file": (io.BytesIO(raw_xlsx), "multi.xlsx"), "sheet_name": "Orders"},
+        content_type="multipart/form-data",
+    )
+    assert r_auth.status_code == 401
+

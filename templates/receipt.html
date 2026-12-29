@@ -47,6 +47,14 @@
           <dd><code dir="ltr">{{ receipt.model_id }}</code></dd>
         </div>
         <div class="receipt-field receipt-field-full">
+          <dt data-i18n="receipt_ai_tier">AI data-handling tier</dt>
+          <dd>
+            <span class="badge {{ 'badge-zero-rows' if receipt.paid_zero_training_tier else 'badge-peach' }}">
+              {{ receipt.ai_tier_label }}
+            </span>
+          </dd>
+        </div>
+        <div class="receipt-field receipt-field-full">
           <dt data-i18n="receipt_verification">Verification status</dt>
           <dd>{{ receipt.verification_label }}</dd>
         </div>

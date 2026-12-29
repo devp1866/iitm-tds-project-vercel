@@ -36,6 +36,12 @@ services:
         sync: false
       - key: GEMINI_BACKEND
         value: "aistudio"   # Set to "vertex" (+ GOOGLE_CLOUD_PROJECT/LOCATION) for Vertex AI ZDR
+      - key: GEMINI_PAID_TIER
+        value: "false"      # Flip to "true" ONLY when GOOGLE_API_KEY is on a Paid Tier project
+      - key: GOOGLE_CLOUD_PROJECT
+        sync: false
+      - key: GOOGLE_CLOUD_LOCATION
+        value: "global"
       - key: GEMINI_PRIMARY_MODEL
         value: "gemini-3.5-flash-lite"
       - key: GEMINI_FALLBACK_MODEL
@@ -58,6 +64,34 @@ services:
         value: "false"
       - key: ENABLE_PERSISTENT_STORAGE
         value: "false"
+      - key: STORAGE_BUCKET
+        sync: false
+      - key: STORAGE_ENDPOINT_URL
+        sync: false
+      - key: STORAGE_REGION
+        value: "auto"
+      - key: STORAGE_ACCESS_KEY_ID
+        sync: false
+      - key: STORAGE_SECRET_ACCESS_KEY
+        sync: false
+      - key: EMAIL_PROVIDER
+        value: "web3forms"
+      - key: RESEND_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: CONNECTOR_ENCRYPTION_KEY
+        sync: false
+      - key: SCHEDULE_WEBHOOK_SECRET
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
       - key: REQUIRE_AUTH
         value: "true"
       - key: ALLOW_GUEST_DEMO

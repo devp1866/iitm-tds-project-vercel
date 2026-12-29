@@ -61,7 +61,8 @@ def build_receipt_data(report: dict[str, Any], share_token: str, site_url: str) 
     receipt_url = f"{base}/receipt/{share_token}"
 
     from services.llm import get_llm_config
-    model_id = get_llm_config()["primary_model"]
+    llm_cfg = get_llm_config()
+    model_id = llm_cfg["primary_model"]
 
     return {
         "filename": str(report.get("filename") or "dataset"),
@@ -73,6 +74,10 @@ def build_receipt_data(report: dict[str, Any], share_token: str, site_url: str) 
         "execution_mode": execution_mode,
         "zero_raw_rows_sent": zero_raw_rows,
         "model_id": model_id,
+        "llm_backend": llm_cfg["backend"],
+        "paid_zero_training_tier": llm_cfg["paid_zero_training_tier"],
+        "ai_tier_label": llm_cfg["ai_tier_label"],
+        "zdr_policy_url": llm_cfg["zdr_policy_url"],
         "verification_label": verification_label,
         "has_unverified_warning": has_unverified,
         "badge_url": badge_url,
@@ -105,7 +110,9 @@ def render_verified_badge_svg(receipt: dict[str, Any]) -> str:
 
     esc_left = xml_escape(left_label, {'"': "&quot;", "'": "&apos;"})
     esc_right = xml_escape(right_label, {'"': "&quot;", "'": "&apos;"})
-    esc_aria = xml_escape(f"{left_label}: {right_label}", {'"': "&quot;", "'": "&apos;"})
+    tier_note = str(receipt.get("ai_tier_label") or "").strip()
+    aria_text = f"{left_label}: {right_label}" + (f" ({tier_note})" if tier_note else "")
+    esc_aria = xml_escape(aria_text, {'"': "&quot;", "'": "&apos;"})
 
     left_w = max(92, len(left_label) * 7 + 16)
     right_w = max(124, len(right_label) * 6.8 + 20)

@@ -117,7 +117,16 @@
 
   function modal(open) {
     const overlay = document.getElementById('auth-modal-overlay');
-    overlay?.classList.toggle('open', open);
+    if (!overlay) return;
+    overlay.classList.toggle('open', open);
+    if (open) {
+      window.ModalFocus?.open(overlay, {
+        initialFocus: document.getElementById('auth-email'),
+        onClose: () => modal(false),
+      });
+    } else {
+      window.ModalFocus?.close(overlay, { restoreFocus: true });
+    }
     if (open) {
       setMenuOpen(false);
       setTimeout(() => document.getElementById('auth-email')?.focus(), 40);
@@ -459,7 +468,10 @@
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape') {
         setMenuOpen(false);
-        modal(false);
+        const authOverlay = document.getElementById('auth-modal-overlay');
+        if (authOverlay?.classList.contains('open') && (!window.ModalFocus || window.ModalFocus.top()?.overlay === authOverlay)) {
+          modal(false);
+        }
       }
     });
     updateControls();

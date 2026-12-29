@@ -83,7 +83,7 @@ def test_high02_failed_digest_does_not_poison_idempotency(monkeypatch):
         "X-Autolysis-Idempotency-Key": "retry-key-1",
     }
     client = app.test_client()
-    with patch("services.api_v1.send_contact_email", side_effect=[(False, "down"), (True, "sent")]):
+    with patch("services.api_v1.send_transactional_email", side_effect=[(False, "down"), (True, "sent")]):
         r1 = client.post("/api/v1/schedules/s1/trigger", data=raw, content_type="application/json", headers=headers)
         r2 = client.post("/api/v1/schedules/s1/trigger", data=raw, content_type="application/json", headers=headers)
     assert r1.get_json()["delivered"] is False
@@ -149,9 +149,14 @@ def test_med04_med06_med07_med11_regressions(monkeypatch):
     md = _fallback_story({"filename": "empty.csv", "shape": {}})
     assert "Executive Summary" in md
 
-    # MED-11: S3 backend fails closed until real SDK is wired
+    # MED-11: S3 backend stays local-disk when flag is false, and fails closed without keys when true
+    monkeypatch.setenv("ENABLE_PERSISTENT_STORAGE", "false")
     monkeypatch.setenv("STORAGE_BUCKET", "my-bucket")
     monkeypatch.setenv("STORAGE_ENDPOINT_URL", "https://s3.example.com")
+    assert StorageRepository().backend_name == "local-disk"
+    monkeypatch.setenv("ENABLE_PERSISTENT_STORAGE", "true")
+    monkeypatch.delenv("STORAGE_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("STORAGE_SECRET_ACCESS_KEY", raising=False)
     repo = StorageRepository()
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="STORAGE_ACCESS_KEY_ID"):
         repo.put_object("reports/x.parquet", b"abc")

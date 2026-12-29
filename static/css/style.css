@@ -3437,6 +3437,69 @@ a:hover { color: var(--accent-mint); }
   color: var(--text-muted);
 }
 
+.join-xlsx-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-accent);
+  border-inline-start: 3px solid var(--accent-sky);
+  border-radius: var(--radius-md);
+  text-align: start;
+}
+.join-xlsx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+  color: var(--text-primary);
+}
+.join-xlsx-limit {
+  font-size: 0.74rem;
+  color: var(--accent-sky);
+  font-weight: 600;
+}
+.join-xlsx-note {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.join-xlsx-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.join-xlsx-sheet-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.join-xlsx-sheet-chip:has(input:checked) {
+  border-color: var(--accent-sky);
+  background: var(--accent-sky-soft);
+}
+.join-xlsx-sheet-chip:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.join-xlsx-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .join-files-list {
   display: flex;
   flex-wrap: wrap;

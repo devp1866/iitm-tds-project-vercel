@@ -76,15 +76,38 @@ def get_fallback_model() -> str:
     return os.getenv("GEMINI_FALLBACK_MODEL", FALLBACK_MODEL).strip() or FALLBACK_MODEL
 
 
+def is_paid_zero_training_tier() -> bool:
+    """Return True when the configured Gemini backend carries non-training paid/enterprise terms."""
+    backend = os.getenv("GEMINI_BACKEND", "aistudio").strip().lower() or "aistudio"
+    if backend == "vertex":
+        return True
+    if backend != "aistudio":
+        return False
+    return os.getenv("GEMINI_PAID_TIER", "false").strip().lower() == "true"
+
+
 def get_llm_config() -> dict:
     """Return non-secret LLM configuration metadata safe for UI and reports."""
     backend = os.getenv("GEMINI_BACKEND", "aistudio").strip().lower() or "aistudio"
     if backend not in _SUPPORTED_BACKENDS:
         backend = "invalid"
+    paid_zdr = is_paid_zero_training_tier()
+    if backend == "vertex":
+        ai_tier_label = "Vertex AI (Enterprise Terms)"
+        zdr_policy_url = "https://cloud.google.com/vertex-ai/generative-ai/docs/data-governance"
+    elif paid_zdr:
+        ai_tier_label = "AI Studio Paid Tier (No Training)"
+        zdr_policy_url = "https://ai.google.dev/gemini-api/terms"
+    else:
+        ai_tier_label = "AI Studio Free Tier (Training Terms Apply)"
+        zdr_policy_url = "https://ai.google.dev/gemini-api/terms"
     return {
         "backend": backend,
         "primary_model": get_primary_model(),
         "fallback_model": get_fallback_model(),
+        "paid_zero_training_tier": paid_zdr,
+        "ai_tier_label": ai_tier_label,
+        "zdr_policy_url": zdr_policy_url,
     }
 
 

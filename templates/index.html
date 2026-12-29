@@ -418,12 +418,14 @@
       <div id="join-assistant-panel" class="join-panel hidden" role="tabpanel" aria-labelledby="preview-tab-join">
         <div id="join-wasm-notice" class="wasm-notice hidden" role="status" aria-live="polite"></div>
 
-        <div class="join-dropzone" id="join-files-drop" role="button" tabindex="0" aria-label="Add CSV, TSV, JSON, or Parquet files to join">
-          <input type="file" id="join-file-input" class="hidden" multiple accept=".csv,.tsv,.json,.parquet">
+        <div class="join-dropzone" id="join-files-drop" role="button" tabindex="0" aria-label="Add CSV, TSV, JSON, Parquet, or XLSX files to join">
+          <input type="file" id="join-file-input" class="hidden" multiple accept=".csv,.tsv,.json,.parquet,.xlsx">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span data-i18n="join_drop_label">Add 2–3 files to join (CSV, TSV, JSON, Parquet)</span>
+          <span data-i18n="join_drop_label">Add 2–3 files to join (CSV, TSV, JSON, Parquet, XLSX)</span>
           <span class="join-drop-sub" data-i18n="join_drop_sub">Processed locally in DuckDB-WASM · 0 raw rows leave your device until you analyze</span>
         </div>
+
+        <div id="join-xlsx-picker" class="join-xlsx-picker hidden" role="region" aria-live="polite" aria-label="Excel worksheet picker"></div>
 
         <div id="join-files-list" class="join-files-list" aria-live="polite"></div>
 

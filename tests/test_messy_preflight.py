@@ -155,3 +155,38 @@ def test_preview_xlsx_includes_messiness_and_submit_rejects_bad_fixes(tmp_path, 
     )
     assert bad_res.status_code == 400
     assert os.path.exists(p)
+
+
+def test_csv_tsv_skip_title_rows_server_side(tmp_path):
+    """MED-05: read_dataset skips banner/metadata rows above CSV/TSV headers when enabled."""
+    from services.analysis import read_dataset
+    from services.messy_preflight import detect_csv_title_row
+
+    messy_csv = tmp_path / "banner.csv"
+    messy_csv.write_text(
+        "Acme Corp Quarterly Export\n"
+        "Generated: 2026-12-29\n"
+        "\n"
+        "region,revenue,orders\n"
+        "North,1000,10\n"
+        "South,2000,20\n",
+        encoding="utf-8",
+    )
+    assert detect_csv_title_row(str(messy_csv), encoding="utf-8", separator=",") == 3
+
+    df_fixed = read_dataset(str(messy_csv), file_type="csv", preflight_fixes={"skip_title_rows": True})
+    assert list(df_fixed.columns) == ["region", "revenue", "orders"]
+    assert df_fixed.height == 2
+
+    df_off = read_dataset(str(messy_csv), file_type="csv", preflight_fixes={"skip_title_rows": False})
+    assert list(df_off.columns) != ["region", "revenue", "orders"]
+
+    normal_csv = tmp_path / "normal.csv"
+    normal_csv.write_text("region,revenue,orders\nNorth,100,1\nSouth,200,2\n", encoding="utf-8")
+    assert detect_csv_title_row(str(normal_csv), encoding="utf-8", separator=",") == 0
+
+    messy_tsv = tmp_path / "banner.tsv"
+    messy_tsv.write_text("Report Banner\n\ncity\tsales\nMumbai\t500\nDelhi\t700\n", encoding="utf-8")
+    df_tsv = read_dataset(str(messy_tsv), file_type="tsv", preflight_fixes={"skip_title_rows": True})
+    assert list(df_tsv.columns) == ["city", "sales"]
+    assert df_tsv.height == 2
