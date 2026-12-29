@@ -101,7 +101,7 @@ PLAN_LIMITS = {
     },
 }
 
-_MEM_LOCK = threading.Lock()
+_MEM_LOCK = threading.RLock()
 _MEM_STATE = {
     "workspaces": {},      # ws_id -> dict
     "members": {},         # (ws_id, user_id) -> dict
@@ -745,10 +745,14 @@ def delete_user_data(owner_id: str) -> dict:
             conn.execute("DELETE FROM autolysis_usage_records WHERE owner_id = %s", (owner_id,))
             conn.execute("DELETE FROM autolysis_report_credits_ledger WHERE owner_id = %s", (owner_id,))
             conn.execute("DELETE FROM autolysis_subscriptions WHERE owner_id = %s", (owner_id,))
+            r_conn = conn.execute("DELETE FROM autolysis_connectors WHERE owner_id = %s", (owner_id,))
+            r_met = conn.execute("DELETE FROM autolysis_metric_definitions WHERE created_by = %s", (owner_id,))
             deleted["reports"] = r1.rowcount
             deleted["jobs"] = r2.rowcount
             deleted["api_keys"] = r3.rowcount
             deleted["workspaces"] = r4.rowcount
+            deleted["connectors"] = r_conn.rowcount
+            deleted["metrics"] = r_met.rowcount
         keys_to_delete = {
             (row[1] or f"reports/{row[0]}.parquet") for row in report_keys
         } | {f"reports/{jid}.parquet" for (jid,) in job_rows}
@@ -793,6 +797,27 @@ def delete_user_data(owner_id: str) -> dict:
             _MEM_STATE["credits_ledger"] = [
                 e for e in _MEM_STATE["credits_ledger"] if e.get("owner_id") != owner_id
             ]
+            conn_ids = [
+                cid for cid, cv in _MEM_STATE["connectors"].items()
+                if cv.get("owner_id") == owner_id or cv.get("workspace_id") in owned_ws
+            ]
+            for cid in conn_ids:
+                _MEM_STATE["connectors"].pop(cid, None)
+            met_keys = [
+                mk for mk, mv in _MEM_STATE["metrics"].items()
+                if mv.get("created_by") == owner_id or mk[0] in owned_ws
+            ]
+            for mk in met_keys:
+                _MEM_STATE["metrics"].pop(mk, None)
+            _MEM_STATE["audit_events"] = [
+                ev for ev in _MEM_STATE["audit_events"] if ev.get("actor_id") != owner_id
+            ]
+            deleted["connectors"] = len(conn_ids)
+            deleted["metrics"] = len(met_keys)
+        client = db._get_transient_redis()
+        deleted["redis_erased"] = False
+        if client is None:
+            deleted["redis_erased"] = True
 
     AuditRepository().log_event(owner_id, "account.data_deleted", "user", owner_id, metadata=deleted)
     return deleted
@@ -897,7 +922,14 @@ class MetricDictionaryRepository:
         pool = db._get_postgres_pool()
         if pool:
             with pool.connection() as conn:
-                conn.execute(
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"metrics:{workspace_id}",))
+                cnt_row = conn.execute(
+                    "SELECT COUNT(*), BOOL_OR(slug = %s) FROM autolysis_metric_definitions WHERE workspace_id = %s",
+                    (clean_slug, workspace_id),
+                ).fetchone()
+                if cnt_row and int(cnt_row[0] or 0) >= MAX_METRICS_PER_WORKSPACE and not cnt_row[1]:
+                    raise ValueError(f"Maximum of {MAX_METRICS_PER_WORKSPACE} metrics per workspace reached.")
+                row = conn.execute(
                     """
                     INSERT INTO autolysis_metric_definitions
                         (id, workspace_id, slug, label, formula_sql, description, unit, created_by, updated_at)
@@ -908,11 +940,23 @@ class MetricDictionaryRepository:
                         description = EXCLUDED.description,
                         unit = EXCLUDED.unit,
                         updated_at = EXCLUDED.updated_at
+                    RETURNING id, created_by, updated_at
                     """,
                     (rec_id, workspace_id, clean_slug, clean_label, clean_formula, clean_desc, clean_unit, actor_id, now),
-                )
+                ).fetchone()
+                if row:
+                    record["id"] = row[0]
+                    record["created_by"] = row[1]
+                    record["updated_at"] = row[2].isoformat() if hasattr(row[2], "isoformat") else str(row[2])
         else:
             with _MEM_LOCK:
+                existing_mem = [k for k in _MEM_STATE["metrics"] if k[0] == workspace_id]
+                if len(existing_mem) >= MAX_METRICS_PER_WORKSPACE and (workspace_id, clean_slug) not in _MEM_STATE["metrics"]:
+                    raise ValueError(f"Maximum of {MAX_METRICS_PER_WORKSPACE} metrics per workspace reached.")
+                prev = _MEM_STATE["metrics"].get((workspace_id, clean_slug))
+                if prev:
+                    record["id"] = prev["id"]
+                    record["created_by"] = prev["created_by"]
                 _MEM_STATE["metrics"][(workspace_id, clean_slug)] = dict(record)
         audit_repo.log_event(
             actor_id, "metric.upserted", "metric", clean_slug,
@@ -986,7 +1030,9 @@ class ConnectorRepository:
         secret_value: str,
         config_meta: dict | None = None,
     ) -> dict:
-        from services.connectors.base import encrypt_credential
+        import re as _re
+        from urllib.parse import urlparse, parse_qs
+        from services.connectors.base import encrypt_credential, validate_https_url, validate_safe_host
 
         role = workspaces_repo.get_member_role(workspace_id, actor_id)
         if role not in {"owner", "admin", "editor"}:
@@ -995,20 +1041,48 @@ class ConnectorRepository:
         if clean_kind not in VALID_CONNECTOR_KINDS:
             raise ValueError(f"Unsupported connector kind. Allowed: {', '.join(sorted(VALID_CONNECTOR_KINDS))}.")
         clean_label = _strip_ctrl(label, 80)
-        if not clean_label or not secret_value:
+        if not isinstance(secret_value, str):
+            raise ValueError("credential must be a string.")
+        secret_clean = secret_value.strip()
+        if not clean_label or not secret_clean:
             raise ValueError("label and credential are required.")
+        if len(secret_clean.encode("utf-8")) > 4096:
+            raise ValueError("credential exceeds maximum allowed length (4096 bytes).")
 
-        # Validate Stripe rk_ restriction & Postgres/Sheets rules before encrypting.
-        if clean_kind == "stripe_ro" and not secret_value.startswith("rk_"):
-            raise ValueError("Stripe connector strictly requires a restricted read-only key (rk_...).")
+        # Strict per-kind SSRF / TLS / key-prefix validation before encryption.
+        if clean_kind == "google_sheets":
+            if secret_clean.startswith(("http://", "https://")):
+                validate_https_url(
+                    secret_clean,
+                    allowed_hosts={"docs.google.com", "sheets.googleapis.com"},
+                    resolve_dns=False,
+                )
+            elif not _re.match(r"^[A-Za-z0-9_-]{16,120}$", secret_clean):
+                raise ValueError("Invalid Google Sheets URL or spreadsheet ID.")
+        elif clean_kind == "postgres_ro":
+            parsed = urlparse(secret_clean)
+            if parsed.scheme not in {"postgres", "postgresql"} or not parsed.hostname:
+                raise ValueError("Postgres connector requires a valid postgresql:// URI.")
+            sslmode = (parse_qs(parsed.query).get("sslmode") or [""])[0].lower()
+            if sslmode not in {"require", "verify-ca", "verify-full"}:
+                raise ValueError("Postgres connector requires sslmode=require, verify-ca, or verify-full.")
+            validate_safe_host(parsed.hostname, resolve_dns=False)
+        elif clean_kind == "stripe_ro":
+            if not _re.match(r"^rk_(test|live)_[A-Za-z0-9]{10,}$", secret_clean):
+                raise ValueError("Stripe connector strictly requires a restricted read-only key (rk_ prefix: test or live).")
 
-        encrypted = encrypt_credential(secret_value)
+        encrypted = encrypt_credential(secret_clean)
         conn_id = f"con_{uuid.uuid4().hex[:16]}"
         now = _now_utc()
+        allowed_meta_keys = {
+            "google_sheets": {"range"},
+            "postgres_ro": {"sql_preview"},
+            "stripe_ro": {"resource"},
+        }[clean_kind]
         safe_meta = {
-            str(k)[:40]: _strip_ctrl(v, 180)
+            str(k): _strip_ctrl(v, 180)
             for k, v in (config_meta or {}).items()
-            if k not in {"secret", "password", "token", "dsn", "api_key"}
+            if isinstance(k, str) and k in allowed_meta_keys and isinstance(v, (str, int, float, bool))
         }
         record = {
             "id": conn_id,
@@ -1180,7 +1254,8 @@ class BillingRepository:
 
         if sub and sub.get("status") == "active" and sub.get("plan_tier") in _PAID_SUB_TIERS:
             period_end = _parse_iso_dt(sub.get("current_period_end"))
-            if period_end is None or period_end > now:
+            # Fail closed on missing or invalid subscription expiry dates.
+            if period_end is not None and period_end > now:
                 tier = sub["plan_tier"]
                 return {
                     "owner_id": owner_id,
@@ -1406,7 +1481,16 @@ class BillingRepository:
             return True
 
     def reserve_job_entitlement(self, owner_id: str, job_id: str) -> dict:
-        """Enforce active plan quota or atomically reserve a Report Pack credit."""
+        """Atomically enforce monthly quota or reserve a Report Pack credit."""
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"quota:{owner_id}",))
+                return self._reserve_job_entitlement_locked(owner_id, job_id)
+        with _MEM_LOCK:
+            return self._reserve_job_entitlement_locked(owner_id, job_id)
+
+    def _reserve_job_entitlement_locked(self, owner_id: str, job_id: str) -> dict:
         ent = self.get_entitlement(owner_id)
         tier = ent["plan_tier"]
         summary = usage_repo.get_usage_summary(owner_id, plan_tier=tier)
@@ -1456,12 +1540,14 @@ class BillingRepository:
         provider_customer_id: str | None = None,
         provider_sub_id: str | None = None,
     ) -> dict:
-        """Atomically guard against webhook replay and grant Report Pack credits or subscription."""
+        """Atomically guard against webhook replay & paired-event double grants."""
         from services.billing.base import BILLING_SKUS
 
+        tier_rank = {"free": 0, "report_pack": 1, "pro": 2, "team": 3, "enterprise": 4}
         clean_provider = _strip_ctrl(provider, 32).lower()
         clean_event_id = _strip_ctrl(event_id, 128)
         clean_owner = _strip_ctrl(owner_id, 128)
+        clean_ref = _strip_ctrl(payment_ref, 128) if payment_ref else ""
         item = BILLING_SKUS.get(sku)
         if not clean_provider or not clean_event_id or not clean_owner:
             raise ValueError("provider, event_id, and owner_id are required.")
@@ -1471,10 +1557,8 @@ class BillingRepository:
         now = _now_utc()
         kind = item["kind"]
         credits_to_add = int(item.get("credits", 0)) if kind == "credits" else 0
-        period_end = None
-        if kind == "subscription":
-            days = 365 if item.get("interval") == "annual" else 30
-            period_end = now + timedelta(days=days)
+        duration_days = (365 if item.get("interval") == "annual" else 30) if kind == "subscription" else 0
+        ref_dedupe_key = f"ref:{clean_ref}" if clean_ref else None
 
         pool = db._get_postgres_pool()
         if pool:
@@ -1489,6 +1573,17 @@ class BillingRepository:
                 )
                 if cur.rowcount == 0:
                     return {"status": "duplicate", "granted": False}
+                if ref_dedupe_key:
+                    ref_cur = conn.execute(
+                        """
+                        INSERT INTO autolysis_payment_events (provider, event_id, status, payload_hash, created_at)
+                        VALUES (%s, %s, 'processed', %s, %s)
+                        ON CONFLICT (provider, event_id) DO NOTHING
+                        """,
+                        (clean_provider, ref_dedupe_key, _strip_ctrl(payload_hash, 128), now),
+                    )
+                    if ref_cur.rowcount == 0:
+                        return {"status": "duplicate", "granted": False}
                 if kind == "credits":
                     conn.execute(
                         """
@@ -1496,9 +1591,23 @@ class BillingRepository:
                             (id, owner_id, delta, reason, job_id, payment_ref, created_at)
                         VALUES (%s, %s, %s, 'purchase_report_pack', NULL, %s, %s)
                         """,
-                        (f"crd_{uuid.uuid4().hex[:16]}", clean_owner, credits_to_add, payment_ref or clean_event_id, now),
+                        (f"crd_{uuid.uuid4().hex[:16]}", clean_owner, credits_to_add, clean_ref or clean_event_id, now),
                     )
                 else:
+                    existing_sub = conn.execute(
+                        "SELECT plan_tier, current_period_end, status FROM autolysis_subscriptions WHERE owner_id = %s FOR UPDATE",
+                        (clean_owner,),
+                    ).fetchone()
+                    target_tier = item["plan_tier"]
+                    base_dt = now
+                    if existing_sub and existing_sub[2] == "active":
+                        prev_end = _parse_iso_dt(existing_sub[1])
+                        if prev_end and prev_end > now:
+                            # Refuse silent downgrade of a higher active tier.
+                            if tier_rank.get(target_tier, 0) < tier_rank.get(existing_sub[0], 0):
+                                return {"status": "ignored_downgrade", "granted": False, "plan_tier": existing_sub[0]}
+                            base_dt = prev_end
+                    period_end = base_dt + timedelta(days=duration_days)
                     conn.execute(
                         """
                         INSERT INTO autolysis_subscriptions
@@ -1513,14 +1622,17 @@ class BillingRepository:
                             current_period_end = EXCLUDED.current_period_end,
                             updated_at = EXCLUDED.updated_at
                         """,
-                        (clean_owner, item["plan_tier"], clean_provider, provider_customer_id, provider_sub_id, period_end, now),
+                        (clean_owner, target_tier, clean_provider, provider_customer_id, provider_sub_id, period_end, now),
                     )
         else:
             with _MEM_LOCK:
                 key = (clean_provider, clean_event_id)
-                if key in _MEM_STATE["payment_events"]:
+                ref_key = (clean_provider, ref_dedupe_key) if ref_dedupe_key else None
+                if key in _MEM_STATE["payment_events"] or (ref_key and ref_key in _MEM_STATE["payment_events"]):
                     return {"status": "duplicate", "granted": False}
                 _MEM_STATE["payment_events"].add(key)
+                if ref_key:
+                    _MEM_STATE["payment_events"].add(ref_key)
                 if kind == "credits":
                     _MEM_STATE["credits_ledger"].append({
                         "id": f"crd_{uuid.uuid4().hex[:16]}",
@@ -1528,18 +1640,28 @@ class BillingRepository:
                         "delta": credits_to_add,
                         "reason": "purchase_report_pack",
                         "job_id": None,
-                        "payment_ref": payment_ref or clean_event_id,
+                        "payment_ref": clean_ref or clean_event_id,
                         "created_at": now.isoformat(),
                     })
                 else:
+                    existing_sub = _MEM_STATE["subscriptions"].get(clean_owner)
+                    target_tier = item["plan_tier"]
+                    base_dt = now
+                    if existing_sub and existing_sub.get("status") == "active":
+                        prev_end = _parse_iso_dt(existing_sub.get("current_period_end"))
+                        if prev_end and prev_end > now:
+                            if tier_rank.get(target_tier, 0) < tier_rank.get(existing_sub.get("plan_tier"), 0):
+                                return {"status": "ignored_downgrade", "granted": False, "plan_tier": existing_sub.get("plan_tier")}
+                            base_dt = prev_end
+                    period_end = base_dt + timedelta(days=duration_days)
                     _MEM_STATE["subscriptions"][clean_owner] = {
                         "owner_id": clean_owner,
-                        "plan_tier": item["plan_tier"],
+                        "plan_tier": target_tier,
                         "provider": clean_provider,
                         "provider_customer_id": provider_customer_id,
                         "provider_sub_id": provider_sub_id,
                         "status": "active",
-                        "current_period_end": period_end.isoformat() if period_end else None,
+                        "current_period_end": period_end.isoformat(),
                         "updated_at": now.isoformat(),
                     }
 

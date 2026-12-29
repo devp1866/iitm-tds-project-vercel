@@ -366,9 +366,14 @@ def _run_analysis_job(
         }
         share_token = save_report(job_id, report_data, owner_id=owner_id)
 
-        update_job_status(
+        completed_transition = update_job_status(
             job_id, "done", progress=100, progress_label="Analysis complete!"
         )
+        if not completed_transition:
+            if reserved_credit:
+                billing_repo.refund_job_credit(owner_id, job_id, "refund_job_cancelled")
+            logger.info("job_complete_skipped_cancelled", job_id=job_id)
+            return
         if reserved_credit:
             billing_repo.commit_job_credit(owner_id, job_id)
         duration_ms = round((time.perf_counter() - started) * 1000, 2)

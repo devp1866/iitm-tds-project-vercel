@@ -68,4 +68,4 @@ def test_home_proof_strip_and_about_benchmark_are_honest(monkeypatch):
 
     about = client.get("/about").get_data(as_text=True)
     assert "Verified Accuracy Benchmark" in about
-    assert "Live eval pending" in about or "live_hallucination_rate" in about
+    assert "Live eval pending" in about or ("Verified run" in about and "Hallucination rate" in about)

@@ -67,8 +67,10 @@
 
   function _syncRunBtn() {
     const btn = document.getElementById('statslab-run-btn');
-    if (!btn) return;
-    btn.disabled = !_loaded || !_localFile || _columns.length < 2;
+    const hint = document.getElementById('statslab-run-hint');
+    const ready = _loaded && Boolean(_localFile) && _columns.length >= 2;
+    if (btn) btn.disabled = !ready;
+    if (hint) hint.classList.toggle('hidden', ready);
   }
 
   function _initDeviceGate() {

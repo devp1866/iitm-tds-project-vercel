@@ -249,7 +249,7 @@ def create_job(job_id: str, filename: str, file_format: str, owner_id: str = "lo
 
 
 def update_job_status(job_id: str, status: str, progress: int = None,
-                      progress_label: str = None, error_msg: str = None):
+                      progress_label: str = None, error_msg: str = None) -> bool:
     pool = _get_postgres_pool()
     if pool:
         updates = ["status = %s"]
@@ -267,19 +267,26 @@ def update_job_status(job_id: str, status: str, progress: int = None,
             updates.append("completed_at = %s")
             params.append(datetime.now(timezone.utc))
         params.append(job_id)
-        terminal_guard = "" if status == "cancelled" else " AND status != 'cancelled'"
+        terminal_guard = (
+            " AND status IN ('pending', 'running')"
+            if status == "cancelled"
+            else " AND status != 'cancelled'"
+        )
         with pool.connection() as connection:
-            connection.execute(
+            cur = connection.execute(
                 f"UPDATE autolysis_jobs SET {', '.join(updates)} "
                 f"WHERE id = %s AND expires_at > NOW(){terminal_guard}",
                 params,
             )
-        return
+            return cur.rowcount == 1
     job = _read("jobs", job_id)
     if not job:
-        return
-    if status != "cancelled" and job.get("status") == "cancelled":
-        return
+        return False
+    cur_status = job.get("status")
+    if status == "cancelled" and cur_status in ("done", "error", "cancelled"):
+        return False
+    if status != "cancelled" and cur_status == "cancelled":
+        return False
     job["status"] = status
     if progress is not None:
         job["progress"] = progress
@@ -290,21 +297,44 @@ def update_job_status(job_id: str, status: str, progress: int = None,
     if status in ("done", "error", "cancelled"):
         job["completed_at"] = datetime.now(timezone.utc).isoformat()
     _write("jobs", job_id, job)
+    return True
 
 
 def cancel_job(job_id: str, owner_id: str) -> bool | None:
-    """Mark a pending/running job as cancelled.
+    """Atomically mark a pending/running job as cancelled.
 
     Returns ``None`` if the job does not exist (or isn't owned by ``owner_id``),
     ``False`` if it is already in a terminal state, and ``True`` if cancelled.
     """
+    pool = _get_postgres_pool()
+    if pool:
+        with pool.connection() as connection:
+            cur = connection.execute(
+                """
+                UPDATE autolysis_jobs
+                SET status = 'cancelled',
+                    progress_label = 'Cancelled by user.',
+                    completed_at = %s
+                WHERE id = %s AND owner_id = %s
+                  AND expires_at > NOW()
+                  AND status IN ('pending', 'running')
+                """,
+                (datetime.now(timezone.utc), job_id, owner_id),
+            )
+            if cur.rowcount == 1:
+                return True
+            exists = connection.execute(
+                "SELECT 1 FROM autolysis_jobs WHERE id = %s AND owner_id = %s AND expires_at > NOW()",
+                (job_id, owner_id),
+            ).fetchone()
+            return False if exists else None
+
     job = get_job(job_id, owner_id)
     if not job:
         return None
     if job.get("status") in ("done", "error", "cancelled"):
         return False   # already terminal
-    update_job_status(job_id, "cancelled", progress_label="Cancelled by user.")
-    return True
+    return update_job_status(job_id, "cancelled", progress_label="Cancelled by user.")
 
 
 def get_job(job_id: str, owner_id: str | None = None) -> dict | None:

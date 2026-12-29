@@ -129,6 +129,10 @@ def test_webhook_hmac_replay_protection_and_activation(monkeypatch):
             "payment": {
                 "entity": {
                     "id": "pay_pack_001",
+                    "order_id": "order_pack_001",
+                    "status": "captured",
+                    "amount": 49900,
+                    "currency": "INR",
                     "notes": {"owner_id": "u_buy", "sku": "report_pack"},
                 }
             }
@@ -146,32 +150,106 @@ def test_webhook_hmac_replay_protection_and_activation(monkeypatch):
     assert billing_repo.get_credit_balance("u_buy") == 5
     assert billing_repo.get_entitlement("u_buy")["unbranded_exports"] is True
 
-    # Valid Pro subscription charge -> activates Pro entitlement.
-    raw_sub = json.dumps({
+    # Paired order.paid event for the SAME payment with a DIFFERENT event_id -> duplicate (H1).
+    raw_paired = json.dumps({
+        "event": "order.paid",
+        "payload": {
+            "payment": {"entity": {"id": "pay_pack_001", "status": "captured", "amount": 49900, "currency": "INR"}},
+            "order": {"entity": {"id": "order_pack_001", "status": "paid", "amount": 49900, "currency": "INR", "notes": {"owner_id": "u_buy", "sku": "report_pack"}}},
+        },
+    }).encode("utf-8")
+    r_pair = client.post(
+        "/api/v1/webhooks/razorpay",
+        data=raw_paired,
+        content_type="application/json",
+        headers={
+            "X-Razorpay-Signature": _sign_rzp(secret, raw_paired),
+            "X-Razorpay-Event-Id": "evt_order_paid_001",
+        },
+    )
+    assert r_pair.status_code == 200 and r_pair.get_json()["status"] == "duplicate"
+    assert billing_repo.get_credit_balance("u_buy") == 5
+
+    # Mismatched amount -> 400 (H2).
+    raw_underpaid = json.dumps({
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_cheap_001",
+                    "status": "captured",
+                    "amount": 100,
+                    "currency": "INR",
+                    "notes": {"owner_id": "u_buy", "sku": "report_pack"},
+                }
+            }
+        },
+    }).encode("utf-8")
+    r_under = client.post(
+        "/api/v1/webhooks/razorpay",
+        data=raw_underpaid,
+        content_type="application/json",
+        headers={"X-Razorpay-Signature": _sign_rzp(secret, raw_underpaid), "X-Razorpay-Event-Id": "evt_under_1"},
+    )
+    assert r_under.status_code == 400
+    assert billing_repo.get_credit_balance("u_buy") == 5
+
+    # Valid Team subscription charge -> activates Team; lower-tier charge does NOT downgrade (H2).
+    raw_team = json.dumps({
         "event": "subscription.charged",
+        "created_at": 1767000000,
+        "payload": {
+            "subscription": {
+                "entity": {
+                    "id": "sub_team_001",
+                    "customer_id": "cust_001",
+                    "status": "active",
+                    "notes": {"owner_id": "u_sub", "sku": "team_annual"},
+                }
+            }
+        },
+    }).encode("utf-8")
+    r_team = client.post(
+        "/api/v1/webhooks/razorpay",
+        data=raw_team,
+        content_type="application/json",
+        headers={"X-Razorpay-Signature": _sign_rzp(secret, raw_team), "X-Razorpay-Event-Id": "evt_team_001"},
+    )
+    assert r_team.status_code == 200
+    assert billing_repo.get_entitlement("u_sub")["plan_tier"] == "team"
+
+    raw_down = json.dumps({
+        "event": "subscription.charged",
+        "created_at": 1767000005,
         "payload": {
             "subscription": {
                 "entity": {
                     "id": "sub_pro_001",
                     "customer_id": "cust_001",
+                    "status": "active",
                     "notes": {"owner_id": "u_sub", "sku": "pro_monthly"},
                 }
             }
         },
     }).encode("utf-8")
-    r_sub = client.post(
+    r_down = client.post(
         "/api/v1/webhooks/razorpay",
-        data=raw_sub,
+        data=raw_down,
         content_type="application/json",
-        headers={
-            "X-Razorpay-Signature": _sign_rzp(secret, raw_sub),
-            "X-Razorpay-Event-Id": "evt_sub_001",
-        },
+        headers={"X-Razorpay-Signature": _sign_rzp(secret, raw_down), "X-Razorpay-Event-Id": "evt_down_001"},
     )
-    assert r_sub.status_code == 200
-    ent_sub = billing_repo.get_entitlement("u_sub")
-    assert ent_sub["plan_tier"] == "pro"
-    assert ent_sub["unbranded_exports"] is True
+    assert r_down.status_code == 200 and r_down.get_json()["status"] == "ignored_downgrade"
+    assert billing_repo.get_entitlement("u_sub")["plan_tier"] == "team"
+
+    # Malformed non-dict JSON array returns 400/200 ignored cleanly instead of 500 (M8).
+    raw_arr = b'["not","an","object"]'
+    r_arr = client.post(
+        "/api/v1/webhooks/razorpay",
+        data=raw_arr,
+        content_type="application/json",
+        headers={"X-Razorpay-Signature": _sign_rzp(secret, raw_arr)},
+    )
+    assert r_arr.status_code == 200 and r_arr.get_json()["status"] == "ignored"
 
 
 def test_pricing_and_workspace_render_phase4_ui(monkeypatch):
@@ -190,3 +268,65 @@ def test_pricing_and_workspace_render_phase4_ui(monkeypatch):
     assert 'id="ws-credit-strip"' in ws_html
     assert 'id="ws-ledger-details"' in ws_html
     assert 'id="ws-credit-unbranded-pill"' in ws_html
+
+
+def test_security_audit_regressions(monkeypatch):
+    import pytest
+    from models import db
+    from models.repositories import (
+        _MEM_STATE,
+        api_keys_repo,
+        connectors_repo,
+        delete_user_data,
+        workspaces_repo,
+    )
+
+    reset_memory_repositories()
+    monkeypatch.setenv("REQUIRE_AUTH", "true")
+
+    # M2: Subscription with NULL current_period_end fails closed to free.
+    _MEM_STATE["subscriptions"]["u_null"] = {
+        "owner_id": "u_null",
+        "plan_tier": "pro",
+        "status": "active",
+        "current_period_end": None,
+    }
+    assert billing_repo.get_entitlement("u_null")["plan_tier"] == "free"
+
+    # H3: Read-only API key cannot POST /submit or DELETE /job/<id>.
+    _, raw_ro = api_keys_repo.create_key("u_key", "RO Key", scopes=["read:reports"])
+    r_submit = app.test_client().post(
+        "/submit",
+        headers={"Authorization": f"Bearer {raw_ro}"},
+    )
+    assert r_submit.status_code == 403
+
+    # H4 + M5: ConnectorRepository rejects SSRF/non-TLS/bad Stripe keys/oversized secrets.
+    ws = workspaces_repo.create_workspace("u_key", "Sec WS")
+    with pytest.raises(ValueError):
+        connectors_repo.create_connector(ws["id"], "u_key", "google_sheets", "Bad", "http://169.254.169.254/latest")
+    with pytest.raises(ValueError):
+        connectors_repo.create_connector(ws["id"], "u_key", "postgres_ro", "NoSSL", "postgresql://ro@db.example.com:5432/app")
+    with pytest.raises(ValueError):
+        connectors_repo.create_connector(ws["id"], "u_key", "stripe_ro", "BadKey", "sk_test_1234567890")
+    with pytest.raises(ValueError):
+        connectors_repo.create_connector(ws["id"], "u_key", "stripe_ro", "Huge", "rk_test_" + ("a" * 5000))
+
+    # H5: delete_user_data clears connectors, metrics, and audit logs.
+    monkeypatch.setattr("services.connectors.base.encrypt_credential", lambda v: f"enc:{v[:4]}")
+    connectors_repo.create_connector(
+        ws["id"], "u_key", "stripe_ro", "OK", "rk_test_ValidKey123456",
+        config_meta={"resource": "charges", "Password": "must_be_dropped"},
+    )
+    assert any(c.get("config_meta", {}).get("Password") for c in _MEM_STATE["connectors"].values()) is False
+    summary = delete_user_data("u_key")
+    assert summary["connectors"] == 1
+    assert not _MEM_STATE["connectors"]
+
+    # H6: cancel_job cannot overwrite a job already marked done.
+    db._mock_store.clear()
+    db.create_job("job_done_race", "a.csv", "csv", owner_id="u_race2")
+    assert db.update_job_status("job_done_race", "done", progress=100) is True
+    assert db.cancel_job("job_done_race", "u_race2") is False
+    assert db.update_job_status("job_done_race", "done", progress=100) is True
+    assert db.get_job("job_done_race")["status"] == "done"

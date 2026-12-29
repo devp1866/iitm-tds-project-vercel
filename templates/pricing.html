@@ -165,11 +165,11 @@
             Pay once when you need client-ready decks without a monthly subscription.
           </p>
           <ul class="pricing-features pricing-pack-features">
-            <li><bdi dir="ltr">{{ pack_t.credits|default(5) }}</bdi> verified reports</li>
-            <li>Unbranded <bdi dir="ltr">.pptx</bdi> &amp; <bdi dir="ltr">PDF</bdi> exports</li>
-            <li><bdi dir="ltr">{{ pack_t.retention_days|default(30) }}</bdi>-day workspace retention</li>
-            <li>No credit burn on errors (<code class="inline-code-token" dir="ltr">zero_error_penalty: true</code>)</li>
-            <li>No auto-renewal or recurring charge</li>
+            <li data-i18n="pack_feat_reports"><bdi dir="ltr">{{ pack_t.credits|default(5) }}</bdi> verified reports</li>
+            <li data-i18n="pack_feat_unbranded">Unbranded <bdi dir="ltr">.pptx</bdi> &amp; <bdi dir="ltr">PDF</bdi> exports</li>
+            <li data-i18n="pack_feat_retention"><bdi dir="ltr">{{ pack_t.retention_days|default(30) }}</bdi>-day workspace retention</li>
+            <li data-i18n="pack_feat_zero_burn">No credit burn on errors (<code class="inline-code-token" dir="ltr">zero_error_penalty: true</code>)</li>
+            <li data-i18n="pack_feat_norenew">No auto-renewal or recurring charge</li>
           </ul>
         </div>
 
@@ -187,10 +187,10 @@
           <p class="pricing-alt-note" id="pack-note">USD · India PPP ₹399–₹499 available</p>
 
           {% if billing_enabled %}
-          <button type="button" class="btn btn-primary w-full" data-plan="report_pack">
+          <button type="button" class="btn btn-primary w-full" data-plan="report_pack" data-i18n="pack_buy_cta">
             Buy 5-report pack
           </button>
-          <p class="pricing-pack-hint">Credits stay available after checkout. Zero charge on failed runs.</p>
+          <p class="pricing-pack-hint" data-i18n="pack_enabled_hint">Credits stay available after checkout. Zero charge on failed runs.</p>
           {% else %}
           <button
             type="button"
@@ -198,8 +198,9 @@
             disabled
             aria-disabled="true"
             aria-describedby="pack-disabled-reason"
+            data-i18n="pack_checkout_soon"
           >Checkout coming soon</button>
-          <p id="pack-disabled-reason" class="pricing-pack-hint">
+          <p id="pack-disabled-reason" class="pricing-pack-hint" data-i18n="pack_disabled_reason">
             Online checkout is not enabled yet. Join the waitlist for launch access — no payment taken.
           </p>
           <a href="/about#contact" class="btn btn-ghost btn-sm w-full" data-i18n="pack_waitlist_cta">

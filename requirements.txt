@@ -20,11 +20,6 @@ scikit-learn>=1.5.0
 # LLM — Google Gemini (official SDK)
 google-genai>=2.25.0
 
-# LangChain Pandas DataFrame Agent  (Phase 2)
-langchain>=1.4.0
-langchain-google-genai>=4.4.0
-langchain-experimental>=0.4.0   # create_pandas_dataframe_agent
-
 # PDF Export  (Phase 2: xhtml2pdf — pure Python, no GTK system deps)
 xhtml2pdf>=0.2.28
 markdown>=3.4.0

@@ -103,7 +103,7 @@
               <span id="ws-credit-plan-badge" class="badge badge-slate">PLAN: —</span>
 
               <div class="ws-credit-balance-group">
-                <span id="ws-credit-label" class="ws-credit-label">Report credits</span>
+                <span id="ws-credit-label" class="ws-credit-label" data-i18n="ws_credits_label">Report credits</span>
                 <span id="ws-credit-balance" class="ws-credit-val" aria-live="polite">
                   <bdi dir="ltr">—</bdi>
                 </span>
@@ -111,13 +111,13 @@
 
               <span id="ws-credit-unbranded-pill" class="badge badge-slate">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>Unbranded exports: Checking…</span>
+                <span data-i18n="ws_unbranded_checking">Unbranded exports: Checking…</span>
               </span>
             </div>
 
             <div id="ws-credit-zero-banner" class="ws-credit-zero hidden" role="status">
-              <span class="ws-credit-zero-text">No report credits left. Your monthly quota still applies.</span>
-              <a href="/pricing#report-pack-pass" class="ws-credit-link">Get 5-report pack</a>
+              <span class="ws-credit-zero-text" data-i18n="ws_credits_zero">No report credits left. Your monthly quota still applies.</span>
+              <a href="/pricing#report-pack-pass" class="ws-credit-link" data-i18n="ws_get_pack">Get 5-report pack</a>
             </div>
           </div>
 
@@ -126,7 +126,7 @@
           <details id="ws-ledger-details" class="ws-ledger-details">
             <summary class="ws-ledger-summary">
               <span class="ws-ledger-chevron" aria-hidden="true">▸</span>
-              <span>Credit ledger</span>
+              <span data-i18n="ws_ledger_title">Credit ledger</span>
               <span id="ws-ledger-count" class="badge badge-slate ws-ledger-count"><bdi dir="ltr">0</bdi></span>
             </summary>
             <div class="ws-ledger-body">
@@ -135,15 +135,15 @@
                   <caption class="sr-only">Report credit balance transactions showing date, reason, credit change, and job reference.</caption>
                   <thead>
                     <tr>
-                      <th scope="col">Date</th>
-                      <th scope="col">Reason</th>
-                      <th scope="col" class="ws-ledger-num-col">Delta</th>
-                      <th scope="col">Job Ref</th>
+                      <th scope="col" data-i18n="ws_ledger_date">Date</th>
+                      <th scope="col" data-i18n="ws_ledger_reason">Reason</th>
+                      <th scope="col" class="ws-ledger-num-col" data-i18n="ws_ledger_delta">Delta</th>
+                      <th scope="col" data-i18n="ws_ledger_ref">Job Ref</th>
                     </tr>
                   </thead>
                   <tbody id="ws-ledger-tbody">
                     <tr>
-                      <td colspan="4" class="ws-empty-cell">No credit activity yet. Failed AI queries never deduct credits.</td>
+                      <td colspan="4" class="ws-empty-cell" data-i18n="ws_ledger_empty">No credit activity yet. Failed AI queries never deduct credits.</td>
                     </tr>
                   </tbody>
                 </table>
@@ -191,8 +191,8 @@
       <section id="ws-connectors-section" class="card card-pad" aria-labelledby="ws-conn-heading">
         <div class="ws-section-head">
           <div>
-            <h2 id="ws-conn-heading" class="ws-section-title">Read-Only Connectors</h2>
-            <p class="ws-section-sub">Pull read-only snapshots from live sources into this workspace without exposing credentials.</p>
+            <h2 id="ws-conn-heading" class="ws-section-title" data-i18n="ws_conn_title">Read-Only Connectors</h2>
+            <p class="ws-section-sub" data-i18n="ws_conn_sub">Pull read-only snapshots from live sources into this workspace without exposing credentials.</p>
           </div>
           <div class="ws-section-actions">
             <label class="sr-only" for="ws-conn-workspace">Workspace</label>
@@ -253,8 +253,8 @@
       <section id="ws-metrics-section" class="card card-pad" aria-labelledby="ws-metrics-heading">
         <div class="ws-section-head">
           <div>
-            <h2 id="ws-metrics-heading" class="ws-section-title">Semantic Metric Dictionary</h2>
-            <p class="ws-section-sub">Pin shared KPI formulas (max 25 per workspace) to prevent silent AI assumptions.</p>
+            <h2 id="ws-metrics-heading" class="ws-section-title" data-i18n="ws_metrics_title">Semantic Metric Dictionary</h2>
+            <p class="ws-section-sub" data-i18n="ws_metrics_sub">Pin shared KPI formulas (max 25 per workspace) to prevent silent AI assumptions.</p>
           </div>
           <div class="ws-section-actions">
             <span id="ws-metrics-count" class="badge badge-slate metric-count-pill">0 / 25 metrics</span>

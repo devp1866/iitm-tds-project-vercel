@@ -82,6 +82,7 @@ def test_concurrent_double_submit_cannot_double_spend_last_credit():
 def test_failed_cancelled_and_committed_jobs_preserve_zero_error_penalty(monkeypatch):
     reset_memory_repositories()
     monkeypatch.setenv("REQUIRE_AUTH", "false")
+    monkeypatch.setenv("BILLING_ENABLED", "true")
     uid = "local-dev"
     billing_repo.grant_credits(uid, 5, reason="purchase_report_pack", payment_ref="pay_1")
 

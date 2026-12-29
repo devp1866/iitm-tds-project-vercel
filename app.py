@@ -125,6 +125,24 @@ def start_request_context():
     g.trace_id = parts[1] if len(parts) >= 2 and len(parts[1]) == 32 else uuid.uuid4().hex
     g.request_started_at = time.perf_counter()
 
+    # Enforce API key scopes strictly on non-/api/v1/ endpoints (H3).
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer auto_") and not request.path.startswith("/api/v1/"):
+        user = current_user()
+        if not user or user.get("auth_type") != "api_key":
+            return jsonify({"error": "Invalid or revoked API key."}), 401
+        scopes = set(user.get("scopes") or [])
+        path = request.path
+        required = None
+        if path == "/submit" or (path.startswith("/job/") and request.method == "DELETE"):
+            required = "write:jobs"
+        elif path.startswith(("/status/", "/result/", "/export/", "/api/payload/", "/chat", "/column-analyze")):
+            required = "read:reports"
+        else:
+            return jsonify({"error": "API keys are restricted to documented API routes."}), 403
+        if required not in scopes and "admin:workspaces" not in scopes:
+            return jsonify({"error": f"Insufficient API key scope (requires {required})."}), 403
+
 
 @app.after_request
 def add_request_metadata(response):
@@ -220,7 +238,7 @@ def add_security_headers(response):
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data: blob:; "
         "connect-src 'self' https://cdn.jsdelivr.net https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com; "
-        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'",
     )
     if request.is_secure:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -243,7 +261,11 @@ limiter = Limiter(
 
 @limiter.request_filter
 def _exempt_infra_and_static():
-    """Never rate-limit platform health checks, static assets, or crawlers."""
+    """Never rate-limit platform health checks, static assets, crawlers, or HMAC webhooks."""
+    if request.path == "/api/v1/webhooks/razorpay" or (
+        request.path.startswith("/api/v1/schedules/") and request.path.endswith("/trigger")
+    ):
+        return True
     return request.endpoint == "static" or request.path in {
         "/health",
         "/metrics",
@@ -1017,7 +1039,11 @@ def get_result(job_id: str):
         cleaning_report and (report.get("df_parquet") or report.get("parquet_object_key"))
     )
 
-    ent = billing_repo.get_entitlement(g.current_user["uid"])
+    try:
+        ent = billing_repo.get_entitlement(g.current_user["uid"])
+    except Exception as exc:
+        logger.warning("entitlement_lookup_fallback_free", error=str(exc)[:120])
+        ent = {"plan_tier": "free", "unbranded_exports": False}
     return jsonify({
         "job_id": job_id,
         "filename": report.get("filename", ""),
@@ -1044,7 +1070,8 @@ def cancel_job_route(job_id: str):
         return jsonify({"error": "Job not found."}), 404
     if not cancelled:
         return jsonify({"error": "Job is already in a terminal state."}), 409
-    billing_repo.refund_job_credit(g.current_user["uid"], job_id, "refund_job_cancelled")
+    if billing_enabled():
+        billing_repo.refund_job_credit(g.current_user["uid"], job_id, "refund_job_cancelled")
     record_job_event("cancelled")
     logger.info("job_cancelled", job_id=job_id, user=g.current_user["uid"])
     return jsonify({"status": "cancelled"}), 200

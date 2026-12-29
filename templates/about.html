@@ -96,23 +96,34 @@
       <div class="proof-card-head">
         <div>
           <h2 class="section-kicker" id="benchmark-heading">Verified Accuracy Benchmark</h2>
-          <p class="text-sm text-muted">Fixed 18-dataset suite covering messy spreadsheets, currencies, European decimals, Arabic/Hindi headers, and deterministic numeric verification.</p>
+          <p class="text-sm text-muted bench-sub">Fixed 18-dataset suite covering messy spreadsheets, currencies, European decimals, Arabic/Hindi headers, and deterministic numeric verification.</p>
         </div>
-        {% if eval_summary %}
-        <span class="badge badge-zero-rows" dir="ltr">{{ eval_summary.model_id }} · {{ eval_summary.date|default('verified') }}</span>
+        {% set is_verified_live = eval_summary and eval_summary.mode == 'live' and (eval_summary.live_claims_checked or 0) > 0 and (eval_summary.live_fallbacks or 0) == 0 %}
+        {% if is_verified_live %}
+        <span class="badge badge-zero-rows bench-status-badge">Verified run</span>
+        {% elif eval_summary %}
+        <span class="badge badge-warn-rows bench-status-badge">Incomplete / fallback run</span>
         {% else %}
-        <span class="badge badge-slate">Live eval pending</span>
+        <span class="badge badge-slate bench-status-badge">Live eval pending</span>
         {% endif %}
       </div>
       {% if eval_summary %}
-      <div class="ws-kpi-grid mt-md">
-        <div class="ws-kpi"><div class="ws-kpi-val" dir="ltr">{{ eval_summary.datasets_total|default(18) }}</div><div class="ws-kpi-label">Fixtures</div></div>
-        <div class="ws-kpi"><div class="ws-kpi-val" dir="ltr">{{ ((eval_summary.eda_pass_rate|default(0)) * 100)|round(1) }}%</div><div class="ws-kpi-label">EDA pass rate</div></div>
-        <div class="ws-kpi"><div class="ws-kpi-val" dir="ltr">{{ ((eval_summary.preflight_detect_rate|default(0)) * 100)|round(1) }}%</div><div class="ws-kpi-label">Preflight detection</div></div>
-        <div class="ws-kpi"><div class="ws-kpi-val" dir="ltr">{{ ((eval_summary.live_hallucination_rate|default(0)) * 100)|round(2) }}%</div><div class="ws-kpi-label">Live hallucination rate</div></div>
+      <dl class="bench-meta-strip">
+        <div><dt>Date</dt><dd><bdi dir="ltr">{{ eval_summary.date if eval_summary.date else '—' }}</bdi></dd></div>
+        <div><dt>Model ID</dt><dd><code class="inline-code-token" dir="ltr">{{ eval_summary.model_id if eval_summary.model_id else '—' }}</code></dd></div>
+        <div><dt>Prompt</dt><dd><code class="inline-code-token" dir="ltr">{{ eval_summary.prompt_version if eval_summary.prompt_version else '—' }}</code></dd></div>
+        <div><dt>Mode / Fallbacks</dt><dd><bdi dir="ltr">{{ eval_summary.mode|default('—') }} · {{ eval_summary.live_fallbacks if eval_summary.live_fallbacks is not none else '—' }}</bdi></dd></div>
+      </dl>
+      <div class="bench-kpi-grid mt-md">
+        <div class="ws-kpi"><div class="ws-kpi-val"><bdi dir="ltr">{{ eval_summary.datasets_total if eval_summary.datasets_total is number else '—' }}</bdi></div><div class="ws-kpi-label">Fixtures</div></div>
+        <div class="ws-kpi"><div class="ws-kpi-val"><bdi dir="ltr">{% if eval_summary.eda_pass_rate is number %}{{ (eval_summary.eda_pass_rate * 100)|round(1) }}%{% else %}—{% endif %}</bdi></div><div class="ws-kpi-label">EDA pass rate</div></div>
+        <div class="ws-kpi"><div class="ws-kpi-val"><bdi dir="ltr">{% if eval_summary.preflight_detect_rate is number %}{{ (eval_summary.preflight_detect_rate * 100)|round(1) }}%{% else %}—{% endif %}</bdi></div><div class="ws-kpi-label">Preflight detection</div></div>
+        <div class="ws-kpi"><div class="ws-kpi-val"><bdi dir="ltr">{% if eval_summary.live_hallucination_rate is number %}{{ (eval_summary.live_hallucination_rate * 100)|round(2) }}%{% else %}—{% endif %}</bdi></div><div class="ws-kpi-label">Hallucination rate</div><div class="text-xs text-muted bench-kpi-note">{% if eval_summary.live_claims_checked is number %}{{ eval_summary.live_claims_checked }} claims checked{% else %}—{% endif %}</div></div>
+        <div class="ws-kpi bench-kpi-latency"><div class="ws-kpi-val"><bdi dir="ltr">{% if eval_summary.latency_median_ms is number %}{{ (eval_summary.latency_median_ms / 1000)|round(2) }}s{% else %}—{% endif %}</bdi></div><div class="ws-kpi-label">Latency median</div></div>
       </div>
+      <p class="text-xs text-muted bench-foot mt-sm">Sanitized summary from <code>evals/results/latest_public_summary.json</code> (synthetic fixtures only; zero PII or user data).</p>
       {% else %}
-      <p class="text-sm text-muted mt-sm">Offline CI dry-run verifies all 18 synthetic datasets (<code>evals/run_eval.py --dry-run</code>). Run <code>python evals/run_eval.py --live</code> to publish measured live model hallucination metrics here — Autolysis never displays unverified or estimated benchmark numbers.</p>
+      <p class="text-sm text-muted bench-foot mt-sm">Offline CI dry-run verifies all 18 synthetic datasets (<code>evals/run_eval.py --dry-run</code>). Run <code>python evals/run_eval.py --live</code> to publish measured live model hallucination metrics here — Autolysis never displays unverified or estimated benchmark numbers.</p>
       {% endif %}
     </section>
 

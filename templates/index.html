@@ -451,18 +451,23 @@
         <div class="card" style="overflow:hidden;">
           <div class="stats-card-head">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
-            <span style="font-weight:600; font-size:0.9rem;">Column Statistics</span>
-            <span class="stats-card-hint">Click or press Enter on a column name for AI deep-dive</span>
+            <span style="font-weight:600; font-size:0.9rem;" data-i18n="stats_heading">Column Statistics</span>
+            <span class="stats-card-hint" data-i18n="stats_hint">Click or press Enter on a column name for AI deep-dive</span>
+            <div id="stats-currency-badge" class="stats-currency-badge hidden">
+              <span class="badge badge-sky"><span id="stats-currency-badge-text"></span></span>
+              <button type="button" id="stats-currency-reset-btn" class="btn btn-ghost btn-sm" data-i18n="currency_reset">Reset</button>
+            </div>
+            <span id="stats-currency-live" class="sr-only" role="status" aria-live="polite"></span>
           </div>
           <div class="stats-table-wrap">
             <table class="stats-table">
               <thead>
                 <tr>
-                  <th>Column</th>
-                  <th>Type</th>
-                  <th style="text-align:end;">Unique Values</th>
-                  <th>Missing</th>
-                  <th>Key Stats</th>
+                  <th data-i18n="stats_col">Column</th>
+                  <th data-i18n="stats_type">Type</th>
+                  <th style="text-align:end;" data-i18n="stats_unique">Unique Values</th>
+                  <th data-i18n="stats_missing">Missing</th>
+                  <th data-i18n="stats_key">Key Stats</th>
                 </tr>
               </thead>
               <tbody id="stats-table-body"></tbody>
@@ -474,33 +479,33 @@
         <section id="statslab-card" class="card card-pad mt-lg statslab-card" aria-labelledby="statslab-heading">
           <div class="ws-section-head">
             <div>
-              <h2 id="statslab-heading" class="ws-section-title">Browser Stats Lab (Pyodide · Opt-In)</h2>
-              <p class="ws-section-sub">Run classical hypothesis tests &amp; OLS locally in a Web Worker. 0 raw rows uploaded.</p>
+              <h2 id="statslab-heading" class="ws-section-title" data-i18n="statslab_title">Browser Stats Lab (Pyodide · Opt-In)</h2>
+              <p class="ws-section-sub" data-i18n="statslab_sub">Run classical hypothesis tests &amp; OLS locally in a Web Worker. 0 raw rows uploaded.</p>
             </div>
-            <span id="statslab-runtime-badge" class="badge badge-slate">Not loaded · 0 MB fetched</span>
+            <span id="statslab-runtime-badge" class="badge badge-slate" data-i18n="statslab_not_loaded">Not loaded · 0 MB fetched</span>
           </div>
           <div id="statslab-gate">
             <div id="statslab-device-warn" class="wasm-notice wasm-notice-warn mb-md hidden" role="alert">
-              <div class="wasm-notice-text" id="statslab-device-warn-text">Low-memory or data-saver connection detected. Loading ~20–40 MB Python runtime may be slow or crash this tab.</div>
-              <label class="ws-scope-chip"><input type="checkbox" id="statslab-lowram-ack"><span>I understand the download and memory risk</span></label>
+              <div class="wasm-notice-text" id="statslab-device-warn-text">Low-memory or data-saver connection detected. Loading <bdi dir="ltr">~20–40 MB</bdi> Python runtime may be slow or crash this tab.</div>
+              <label class="ws-scope-chip"><input type="checkbox" id="statslab-lowram-ack"><span data-i18n="statslab_ack">I understand the download and memory risk</span></label>
             </div>
             <ul class="statslab-disclosure mb-md">
-              <li><strong>~20–40 MB one-time download</strong> (Pyodide + NumPy/SciPy cached in your browser).</li>
-              <li><strong>Desktop browser recommended</strong> for responsive memory usage.</li>
-              <li><strong>CSV cap: &le; 20 MB</strong> (larger files are rejected locally before running).</li>
+              <li data-i18n="statslab_disc_1">One-time ~20–40 MB download (Pyodide + NumPy/SciPy cached in your browser).</li>
+              <li data-i18n="statslab_disc_2">Desktop browser recommended for responsive memory usage.</li>
+              <li data-i18n="statslab_disc_3">CSV cap: ≤ 20 MB (larger files are rejected locally before running).</li>
             </ul>
             <div class="conn-actions">
-              <button type="button" id="statslab-load-btn" class="btn btn-secondary" aria-describedby="statslab-load-hint">Load Stats Lab (~20–40 MB)</button>
-              <span id="statslab-load-hint" class="text-xs text-muted">Does not download until you click Load.</span>
+              <button type="button" id="statslab-load-btn" class="btn btn-secondary" aria-describedby="statslab-load-hint" data-i18n="statslab_load_btn">Load Stats Lab (~20–40 MB)</button>
+              <span id="statslab-load-hint" class="text-xs text-muted" data-i18n="statslab_load_hint">Does not download until you click Load.</span>
             </div>
           </div>
           <div id="statslab-workbench" class="hidden">
             <div class="form-group mb-md">
-              <label class="form-label" for="statslab-file-input">Local CSV file (&le; 20 MB, stays in browser)</label>
+              <label class="form-label" for="statslab-file-input" data-i18n="statslab_file_label">Local CSV file (≤ 20 MB, stays in browser)</label>
               <input id="statslab-file-input" class="form-input" type="file" accept=".csv">
             </div>
             <div class="form-group mb-md">
-              <span class="form-label" id="statslab-test-label">Statistical test (alpha = 0.05)</span>
+              <span class="form-label" id="statslab-test-label" data-i18n="statslab_test_label">Statistical test (α = 0.05)</span>
               <div class="statslab-tests" role="radiogroup" aria-labelledby="statslab-test-label">
                 <button type="button" class="statslab-test-btn active" role="radio" aria-checked="true" data-test="welch_t">Welch t-test</button>
                 <button type="button" class="statslab-test-btn" role="radio" aria-checked="false" data-test="mannwhitney">Mann-Whitney U</button>
@@ -511,8 +516,9 @@
             </div>
             <div id="statslab-col-inputs" class="ws-inline-form mb-md"></div>
             <div class="conn-actions">
-              <button type="button" id="statslab-run-btn" class="btn btn-primary" disabled>Run test (30s max)</button>
-              <button type="button" id="statslab-cancel-run-btn" class="btn btn-danger btn-sm hidden">Cancel</button>
+              <button type="button" id="statslab-run-btn" class="btn btn-primary" disabled aria-describedby="statslab-run-hint" data-i18n="statslab_run_btn">Run test (30s max)</button>
+              <button type="button" id="statslab-cancel-run-btn" class="btn btn-danger btn-sm hidden" data-i18n="btn_cancel">Cancel</button>
+              <span id="statslab-run-hint" class="text-xs text-muted" data-i18n="statslab_run_hint">Load a CSV with at least 2 columns to run a test.</span>
             </div>
             <div id="statslab-status" class="ws-status-line" role="status" aria-live="polite"></div>
             <div id="statslab-result" class="statslab-result mt-md hidden" role="region" aria-live="polite" aria-labelledby="statslab-result-title">

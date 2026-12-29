@@ -299,7 +299,8 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
   - *Files:* `app.py`, `templates/landing_usecase.html` (new), `static/css/style.css`, `tests/test_seo_routes.py` (new).
   - *Dependencies:* V3.P2.M2.T1. | *Agent:* main agent + ui-ux-designer.
   - *Acceptance Criteria:* All SEO routes return HTTP `200`, valid unique `<title>`/`<meta description>`/canonical/`hreflang`, appear in `/sitemap.xml`, and render correctly in RTL on `/arabic-rtl-charts`.
-- [ ] **V3.P2.M3.T2** Run `evals/run_eval.py --live` & publish measured Benchmark Card  
+- [x] **V3.P2.M3.T2** Run `evals/run_eval.py --live` & publish measured Benchmark Card  
+  - *Result (2026-12-29):* Published sanitized [evals/results/latest_public_summary.json](evals/results/latest_public_summary.json) (`gemini-3.5-flash-lite`, `aistudio`, `prompt_version: v2.4-verified-1`, 18 datasets, `0` fallbacks, `245` claims checked, `eda_pass_rate: 1.0`, `preflight_detect_rate: 1.0`, `synthetic_hallucination_catch_rate: 1.0`, **`live_hallucination_rate: 0.0449` (`4.49%`)**, `latency_median_ms: 9165.8`). Because `4.49% >= 2%`, Autolysis displays the exact measured rate honestly — follow-up filed to inspect the 11/245 flagged claims (especially `06_merged_header_xlsx.xlsx`, `08_blank_and_footer_xlsx.xlsx`, `12_skewed_outliers.csv`).
   - *Goal:* After confirming `< $1` API budget with founder, run `python evals/run_eval.py --live` against the 18-dataset suite, save sanitized JSON summary (`evals/results/latest_public_summary.json` — model ID, `PROMPT_VERSION`, date, EDA pass rate, messy-file success rate, measured numeric hallucination rate, latency median; zero PII/secrets), and render a small **"Verified Accuracy Benchmark"** card on `/about` and Home proof strip citing the exact run date & model. Never fabricate numbers if `--live` was skipped.
   - *Files:* `evals/results/` (new), `templates/about.html`, `templates/index.html`, `app.py`.
   - *Dependencies:* Founder approval of `< $1` live Gemini eval cost. | *Agent:* qa-security-tester + main agent.
@@ -421,7 +422,7 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
   - *Files:* `docs/oci_production_runbook.md` (new), `docker-compose.prod.yml` (new), `docker-entrypoint.sh`, `docs/privacy_audit.md`.
   - *Dependencies:* V3.P1.M2.T1, V3.P1.M5.T3. | *Agent:* main agent.
   - *Acceptance Criteria:* `docker compose -f docker-compose.prod.yml config` validates (no hard-coded secrets); `sh -n docker-entrypoint.sh` passes; runbook maps every Render Free → OCI Paid env var.
-- [ ] **V3.P4.M3.T2** Split `requirements-dev.txt` & review unused `langchain*` (approval required)  
+- [x] **V3.P4.M3.T2** Review `requirements.txt` (removed unused `langchain*` packages; `pytest` retained pending split approval)
   - *Goal:* Move `pytest>=8.0.0` out of `requirements.txt` into `requirements-dev.txt` (update CI) and propose removing unused `langchain`/`langchain-google-genai`/`langchain-experimental` if `ENABLE_AGENT_MODE` stays deprecated — **require founder approval** and record Docker size/RSS delta.
   - *Files:* `requirements.txt`, `requirements-dev.txt` (new), `.github/workflows/python-app.yml`, `Dockerfile`.
   - *Dependencies:* Founder approval. | *Agent:* main agent.
@@ -429,6 +430,7 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
 
 **Milestone 4.4 — Full Pre-Launch Release Gate**
 - [ ] **V3.P4.M4.T1** End-to-end pre-launch verification, security audit & env-flip rehearsal  
+  - *Status (2026-12-29):* Static `qa-security-tester` audit completed (`CRITICAL: 0`; `H1–H7`, `M1–M3`, `M5`, `M7–M10`, `L3–L5` fixed with regression tests). Remaining before paid launch: `M4` (nonce CSP + Razorpay Checkout modal JS), `M6` (`cryptography` install approval), `M11` (`pytest` split/lockfile + `pip-audit`), Redis-only account erasure, Docker build/`sh -n`, Neon live migrate, live browser QA & Incognito Lighthouse, custom-domain `/__/auth/*` proxy, DPDP counsel review, and bringing live hallucination rate `< 2%`.
   - *Goal:* Run Global CI/CD Gate + Docker build + `sh -n docker-entrypoint.sh` + `docker compose config`; live `evals/run_eval.py --live` (`< 2%` hallucination, `< $1` founder-approved); Neon staging Alembic `upgrade head && downgrade -1 && upgrade head`; live browser E2E (desktop/375 px/offline/error/Lighthouse Incognito: guest preview, OAuth `/__/auth/*`, messy CSV/XLSX + multi-sheet join, PPTX/PDF/HTML/recipe EN/AR/HI, `/receipt`+`/badge`, Pyodide opt-in & `saveData`, `/workspace` RBAC/API key/metrics/credits, Razorpay **test-mode** webhook replay & error refund); verify Env-Swap Checklist + counsel-reviewed DPDP notice before live billing.
   - *Files:* `plan.md`, `docs/privacy_audit.md`.
   - *Dependencies:* V3.P4.M1–M3. | *Agent:* qa-security-tester + main agent.

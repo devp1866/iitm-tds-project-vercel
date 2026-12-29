@@ -86,6 +86,12 @@ def _enforce_key_workspace(ws_id: str) -> bool:
 _MAX_IDEMPOTENCY_KEYS = 10_000
 
 
+def _json_dict() -> dict:
+    """Return parsed JSON object only when it is a dict (prevents 500s on JSON arrays/scalars)."""
+    raw = request.get_json(silent=True)
+    return raw if isinstance(raw, dict) else {}
+
+
 def _has_scope(required_scope: str) -> bool:
     """Firebase web users have full user access; API keys must hold the required scope."""
     user = getattr(g, "current_user", {}) or {}
@@ -347,7 +353,7 @@ def create_billing_order():
         return jsonify({"error": "Billing checkout requires a signed-in user session."}), 403
     if not billing_enabled():
         return jsonify({"error": "Online checkout is currently disabled (BILLING_ENABLED=false)."}), 503
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     sku = str(body.get("sku") or "").strip().lower()
     currency = str(body.get("currency") or "INR").strip().upper()
     if sku not in BILLING_SKUS:
@@ -371,29 +377,70 @@ def razorpay_webhook():
     if not verify_razorpay_webhook(raw_body, sig):
         return jsonify({"error": "Invalid webhook signature."}), 401
 
-    payload = request.get_json(silent=True) or {}
+    payload = _json_dict()
     event_name = str(payload.get("event") or "").strip().lower()
     if event_name not in _GRANT_WEBHOOK_EVENTS:
         return jsonify({"status": "ignored", "event": event_name}), 200
 
-    p_entity = ((payload.get("payload") or {}).get("payment") or {}).get("entity") or {}
-    o_entity = ((payload.get("payload") or {}).get("order") or {}).get("entity") or {}
-    s_entity = ((payload.get("payload") or {}).get("subscription") or {}).get("entity") or {}
+    inner = payload.get("payload")
+    if not isinstance(inner, dict):
+        return jsonify({"error": "Invalid webhook payload envelope."}), 400
+    p_entity = ((inner.get("payment") or {}).get("entity") or {}) if isinstance(inner.get("payment"), dict) else {}
+    o_entity = ((inner.get("order") or {}).get("entity") or {}) if isinstance(inner.get("order"), dict) else {}
+    s_entity = ((inner.get("subscription") or {}).get("entity") or {}) if isinstance(inner.get("subscription"), dict) else {}
+    if not all(isinstance(x, dict) for x in (p_entity, o_entity, s_entity)):
+        return jsonify({"error": "Invalid webhook entity structure."}), 400
 
     event_id = (
         request.headers.get("X-Razorpay-Event-Id")
-        or payload.get("event_id")
-        or p_entity.get("id")
-        or ""
+        or str(payload.get("event_id") or "")
+        or str(p_entity.get("id") or "")
     ).strip()
     if not event_id:
         return jsonify({"error": "Missing webhook event identifier."}), 400
 
-    notes = p_entity.get("notes") or o_entity.get("notes") or s_entity.get("notes") or {}
+    # Merge notes across entities so a partial dict never shadows owner_id/sku.
+    notes: dict = {}
+    for ent_obj in (o_entity, s_entity, p_entity):
+        if isinstance(ent_obj.get("notes"), dict):
+            notes.update(ent_obj["notes"])
     owner_id = str(notes.get("owner_id") or "").strip()
     sku = str(notes.get("sku") or "").strip().lower()
     if not owner_id or sku not in BILLING_SKUS:
         return jsonify({"error": "Webhook missing valid owner_id or sku metadata."}), 400
+
+    item = BILLING_SKUS[sku]
+    # Validate event kind & payment/order/subscription status strictly.
+    if event_name in {"payment.captured", "order.paid"} and item["kind"] != "credits":
+        return jsonify({"error": "Webhook event does not match SKU kind."}), 400
+    if event_name == "subscription.charged" and item["kind"] != "subscription":
+        return jsonify({"error": "Webhook event does not match subscription SKU."}), 400
+    if event_name == "payment.captured" and p_entity.get("status") not in {"captured"}:
+        return jsonify({"error": "Payment entity is not captured."}), 400
+    if event_name == "order.paid" and o_entity.get("status") not in {"paid"}:
+        return jsonify({"error": "Order entity is not paid."}), 400
+    if event_name == "subscription.charged" and s_entity.get("status") not in {"active", "charged", "authenticated"}:
+        return jsonify({"error": "Subscription entity is not active."}), 400
+
+    # Validate paid amount & currency against server-side SKU catalog when present.
+    primary_ent = p_entity if p_entity else (o_entity if o_entity else s_entity)
+    if "amount" in primary_ent or "currency" in primary_ent:
+        cur = str(primary_ent.get("currency") or "").strip().upper()
+        expected_amt = item["amount_inr_paise"] if cur == "INR" else (item["amount_usd_cents"] if cur == "USD" else None)
+        try:
+            paid_amt = int(primary_ent.get("amount"))
+        except (TypeError, ValueError):
+            paid_amt = -1
+        if expected_amt is None or paid_amt != expected_amt:
+            return jsonify({"error": "Paid amount or currency does not match SKU catalog."}), 400
+
+    # Prefer order_id/payment_id as paired-event deduplication reference (H1).
+    payment_ref = str(
+        p_entity.get("id")
+        or o_entity.get("id")
+        or (f"{s_entity.get('id')}:{payload.get('created_at', '')}" if s_entity.get("id") else "")
+        or event_id
+    ).strip()
 
     payload_hash = hashlib.sha256(raw_body).hexdigest()
     try:
@@ -403,7 +450,7 @@ def razorpay_webhook():
             owner_id=owner_id,
             sku=sku,
             payload_hash=payload_hash,
-            payment_ref=str(p_entity.get("id") or o_entity.get("id") or event_id),
+            payment_ref=payment_ref,
             provider_customer_id=p_entity.get("customer_id") or s_entity.get("customer_id"),
             provider_sub_id=s_entity.get("id"),
         )
@@ -443,9 +490,11 @@ def list_connectors():
             "enabled": False,
             "supported_kinds": ["google_sheets", "postgres_ro", "stripe_ro"],
         }), 503
+    if not _has_scope("read:reports"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
     ws_id = (request.args.get("workspace_id") or "").strip()
     if ws_id:
-        if not _has_scope("read:reports") or not _enforce_key_workspace(ws_id):
+        if not _enforce_key_workspace(ws_id):
             return jsonify({"error": "Insufficient API key scope."}), 403
         try:
             items = connectors_repo.list_connectors(ws_id, g.current_user["uid"])
@@ -464,17 +513,20 @@ def list_connectors():
 def create_connector():
     if not connectors_enabled():
         return jsonify({"error": "Read-only connectors are disabled (ENABLE_CONNECTORS=false)."}), 503
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     ws_id = str(body.get("workspace_id") or "").strip()
     if not ws_id or not _has_scope("write:jobs") or not _enforce_key_workspace(ws_id):
         return jsonify({"error": "workspace_id and write:jobs scope are required."}), 403
+    raw_cred = body.get("credential")
+    if not isinstance(raw_cred, str):
+        return jsonify({"error": "credential must be a string."}), 400
     try:
         item = connectors_repo.create_connector(
             workspace_id=ws_id,
             actor_id=g.current_user["uid"],
             kind=body.get("kind", ""),
             label=body.get("label", ""),
-            secret_value=str(body.get("credential") or ""),
+            secret_value=raw_cred,
             config_meta=body.get("config_meta") if isinstance(body.get("config_meta"), dict) else {},
         )
         return jsonify({"connector": item}), 201

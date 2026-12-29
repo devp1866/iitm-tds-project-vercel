@@ -4708,8 +4708,46 @@ bdi {
 .currency-hint {
   font-size: 0.72rem;
   color: var(--text-muted);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
+.stats-currency-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+}
+.currency-fade {
+  animation: currency-cell-fade var(--dur-fast) var(--ease-out);
+}
+@keyframes currency-cell-fade {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
+}
+.bench-sub { max-width: 65ch; }
+.bench-status-badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.bench-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 14px 0 0;
+  padding-block: 10px;
+  border-block: 1px solid var(--border-subtle);
+  font-size: 0.8rem;
+}
+.bench-meta-strip > div { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.bench-meta-strip dt { color: var(--text-muted); font-weight: 600; }
+.bench-meta-strip dd { margin: 0; color: var(--text-primary); font-family: var(--font-mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bench-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.bench-kpi-grid .ws-kpi-val { font-size: clamp(1.05rem, 2.2vw, 1.25rem); overflow-wrap: anywhere; }
+.bench-kpi-note { margin-top: 2px; }
+.bench-foot { line-height: 1.55; max-width: 72ch; }
+.bench-foot code { overflow-wrap: anywhere; }
 .usecase-cta-row {
   display: flex;
   gap: 12px;
@@ -4823,8 +4861,14 @@ bdi {
 .story-card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 8px; }
 .story-dots { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .story-dot {
+  position: relative;
   width: 8px; height: 8px; padding: 0; border-radius: var(--radius-full);
   border: 1px solid var(--border-strong); background: var(--bg-elevated); cursor: pointer;
+}
+.story-dot::before {
+  content: '';
+  position: absolute;
+  inset: -9px;
 }
 .story-dot.active, .story-dot[aria-current="true"] {
   width: 22px; background: var(--accent-sky); border-color: var(--accent-sky);
@@ -4849,10 +4893,19 @@ bdi {
   border: 1px solid var(--border-default); border-radius: var(--radius-md);
 }
 .statslab-summary { font-size: 0.9rem; color: var(--text-secondary); max-width: 72ch; line-height: 1.6; margin: 0; }
-@media (max-width: 960px) { .story-track { grid-auto-columns: minmax(280px, 46%); } }
+@media (max-width: 960px) {
+  .story-track { grid-auto-columns: minmax(280px, 46%); }
+  .bench-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 580px) {
   .story-track { grid-auto-columns: minmax(260px, 86%); }
-  .story-nav-btn, .conn-actions .btn, .statslab-test-btn { min-height: 44px; }
+  .story-nav-btn, .conn-actions .btn, .statslab-test-btn, #stats-currency-reset-btn { min-height: 44px; }
+  .bench-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .bench-kpi-grid .bench-kpi-latency { grid-column: 1 / -1; }
+  .conn-tabs { overflow-x: auto; scrollbar-width: none; }
+  .conn-tabs::-webkit-scrollbar { display: none; }
+  .ws-credit-link { white-space: normal; }
+  .ws-num-field { width: 100%; }
 }
 @media print {
   .story-nav-controls, .story-dots, .story-card-actions { display: none !important; }
@@ -4890,9 +4943,15 @@ bdi {
 }
 .pricing-pack-features {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 8px 20px;
   margin-top: 4px;
+}
+.pricing-pack-features li,
+.pricing-pack-title {
+  min-width: 0;
+  overflow-wrap: break-word;
+  text-align: start;
 }
 .inline-code-token {
   font-family: var(--font-mono);
@@ -4913,7 +4972,7 @@ bdi {
 }
 .pricing-pack-hint {
   font-size: 0.76rem;
-  line-height: 1.48;
+  line-height: 1.55;
   color: var(--text-muted);
   margin: 0;
   text-align: start;
@@ -5017,7 +5076,7 @@ bdi {
   transform: scaleX(-1);
 }
 [dir="rtl"] .ws-ledger-details[open] .ws-ledger-chevron {
-  transform: scaleX(-1) rotate(90deg);
+  transform: scaleX(-1) rotate(-90deg);
 }
 .ws-ledger-count {
   margin-inline-start: auto;

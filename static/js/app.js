@@ -1553,16 +1553,42 @@ window.CurrencyPreset = {
   get() { return _displayCurrency; },
   set(code) {
     _displayCurrency = (code && code !== 'SOURCE' && CURRENCY_LOCALES[code]) ? code : 'SOURCE';
+    const sel = document.getElementById('currency-select');
+    if (sel && sel.value !== _displayCurrency) sel.value = _displayCurrency;
     const note = document.getElementById('currency-note');
     if (note) {
       note.textContent = _displayCurrency === 'SOURCE'
         ? 'Display only · raw data unchanged'
         : `Formatted as ${_displayCurrency} · raw values unchanged`;
     }
+    const badgeWrap = document.getElementById('stats-currency-badge');
+    const badgeText = document.getElementById('stats-currency-badge-text');
+    const live = document.getElementById('stats-currency-live');
+    if (badgeWrap && badgeText) {
+      if (_displayCurrency === 'SOURCE') {
+        badgeWrap.classList.add('hidden');
+        badgeText.textContent = '';
+      } else {
+        badgeText.innerHTML = `Display: <bdi dir="ltr">${_esc(_displayCurrency)}</bdi> · symbol only (no FX)`;
+        badgeWrap.classList.remove('hidden');
+      }
+    }
+    if (live) {
+      live.textContent = _displayCurrency === 'SOURCE'
+        ? 'Column stats restored to original formatting.'
+        : `Column stats displayed in ${_displayCurrency}. Raw CSV download unchanged.`;
+    }
+    if (currentResults?.column_info) {
+      renderStatsTable(currentResults.column_info, _displayCurrency !== 'SOURCE');
+    }
+  },
+  isMonetaryColumn(name) {
+    return /(price|cost|rev|revenue|amount|mrr|arr|sales|total|fee|spend|budget|salary|income|profit|pay|usd|inr|eur|aed|sar|brl|₹|\$|€|المبيعات|مبيعات|बिक्री|लागत|मूल्य)/i.test(String(name || ''));
   },
   format(val) {
-    if (typeof val !== 'number' || !Number.isFinite(val)) return String(val ?? '—');
+    if (typeof val !== 'number' || !Number.isFinite(val)) return '—';
     if (_displayCurrency === 'SOURCE') {
+      if (window.I18N?.formatNumber) return I18N.formatNumber(val, { maximumFractionDigits: 2 });
       return Number.isInteger(val) ? val.toLocaleString() : val.toFixed(2);
     }
     try {
@@ -1585,6 +1611,9 @@ function initCurrencyPreset() {
     toast('info', 'Display currency updated', sel.value === 'SOURCE'
       ? 'Showing original numeric formatting.'
       : `Exports & raw data remain unchanged — display formatted as ${sel.value}.`);
+  });
+  document.getElementById('stats-currency-reset-btn')?.addEventListener('click', () => {
+    window.CurrencyPreset.set('SOURCE');
   });
 }
 
@@ -1893,7 +1922,7 @@ function showResults(data) {
 }
 
 // ─── Stats Table ──────────────────────────────────────────────────────────────
-function renderStatsTable(columnInfo) {
+function renderStatsTable(columnInfo, pulseCurrency = false) {
   const container = document.getElementById('stats-table-body');
   if (!container) return;
   container.innerHTML = '';
@@ -1904,14 +1933,25 @@ function renderStatsTable(columnInfo) {
     return;
   }
 
+  const useCurrency = window.CurrencyPreset && window.CurrencyPreset.get() !== 'SOURCE';
+  const fadeCls = pulseCurrency ? ' currency-fade' : '';
+
   entries.forEach(([col, info]) => {
     const tr = document.createElement('tr');
 
     let numInfo;
     if (info.is_numeric) {
-      const mu = _esc(fmt(info.mean ?? null));
-      const sigma = _esc(fmt(info.std ?? null));
-      numInfo = `<span style="color:var(--text-secondary)">μ=${mu}</span>&nbsp;<span style="color:var(--text-muted)">σ=${sigma}</span>`;
+      const fmtCurrency = useCurrency && window.CurrencyPreset.isMonetaryColumn(col);
+      const muRaw = fmtCurrency && typeof info.mean === 'number'
+        ? window.CurrencyPreset.format(info.mean)
+        : fmt(info.mean ?? null);
+      const sigmaRaw = fmtCurrency && typeof info.std === 'number'
+        ? window.CurrencyPreset.format(info.std)
+        : fmt(info.std ?? null);
+      const mu = _esc(muRaw);
+      const sigma = _esc(sigmaRaw);
+      const cls = fmtCurrency ? fadeCls : '';
+      numInfo = `<span class="${cls}" style="color:var(--text-secondary);white-space:nowrap;"><bdi dir="ltr">μ=${mu}</bdi></span>&nbsp;<span class="${cls}" style="color:var(--text-muted);white-space:nowrap;"><bdi dir="ltr">σ=${sigma}</bdi></span>`;
     } else if (info.top_values && Object.keys(info.top_values).length > 0) {
       numInfo = Object.keys(info.top_values).slice(0, 3)
         .map(v => `<code style="font-size:0.74rem;padding:2px 5px;background:var(--bg-elevated);border:1px solid var(--border-subtle);border-radius:4px;white-space:nowrap;color:var(--text-secondary);">${_esc(String(v).substring(0, 20))}</code>`)

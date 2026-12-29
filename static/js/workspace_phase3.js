@@ -62,7 +62,12 @@
 
     const disableConn = isViewer || !_connectorsEnabled || !_activeWsId();
     const saveBtn = document.getElementById('ws-conn-save-btn');
-    if (saveBtn) saveBtn.disabled = disableConn;
+    if (saveBtn) {
+      saveBtn.disabled = disableConn;
+      if (!_connectorsEnabled) saveBtn.setAttribute('aria-describedby', 'ws-conn-disabled-banner');
+      else if (isViewer) saveBtn.setAttribute('aria-describedby', 'ws-conn-viewer-note');
+      else saveBtn.removeAttribute('aria-describedby');
+    }
 
     const addMetricBtn = document.getElementById('ws-metric-add-btn');
     if (addMetricBtn) addMetricBtn.disabled = isViewer || !_activeWsId();

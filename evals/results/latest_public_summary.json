@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-29",
+  "mode": "live",
+  "prompt_version": "v2.4-verified-1",
+  "seed": 42,
+  "model_id": "gemini-3.5-flash-lite",
+  "backend": "aistudio",
+  "datasets_total": 18,
+  "eda_pass_rate": 1.0,
+  "preflight_detect_rate": 1.0,
+  "synthetic_hallucination_catch_rate": 1.0,
+  "live_claims_checked": 245,
+  "live_fallbacks": 0,
+  "live_hallucination_rate": 0.0449,
+  "latency_median_ms": 9165.8,
+  "duration_ms": 177106.2
+}
