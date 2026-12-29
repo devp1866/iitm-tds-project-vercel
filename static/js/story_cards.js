@@ -1,0 +1,267 @@
+/**
+ * static/js/story_cards.js — Autolysis v3 (Phase 3)
+ * Swipeable & keyboard-navigable 5-card story strip on /report/<share_token>,
+ * with RTL-safe scrollIntoView, deep-link anchors, and client-side Canvas PNG copy.
+ */
+(function () {
+  'use strict';
+
+  function _esc(v) {
+    if (window.escapeHtml) return window.escapeHtml(v);
+    return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function _extractHeadline(markdown) {
+    const lines = String(markdown || '').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#') && !l.startsWith('---'));
+    for (const line of lines) {
+      const clean = line.replace(/^[-*•>]\s*/, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim();
+      if (clean.length >= 16) return clean.slice(0, 170);
+    }
+    return 'Deterministic summary computed from your uploaded dataset.';
+  }
+
+  function _buildCardsData(data) {
+    const ad = data.anomaly_data || {};
+    const ctx = data.summary_meta || {};
+    const topCorr = Array.isArray(ctx.top_correlations) && ctx.top_correlations[0];
+    const clean = ctx.cleaning_report;
+    const rowsN = ctx.rows_analyzed;
+    const zeroRaw = ctx.zero_raw_rows_sent !== false;
+
+    return [
+      {
+        id: 'story-card-executive',
+        accent: 'story-accent-sky',
+        badgeClass: 'badge-sky',
+        label: 'Executive Takeaway',
+        metric: rowsN ? `${Number(rowsN).toLocaleString()} rows profiled` : (data.filename || 'Report'),
+        body: _extractHeadline(data.readme),
+      },
+      {
+        id: 'story-card-correlation',
+        accent: 'story-accent-mint',
+        badgeClass: 'badge-mint',
+        label: 'Top Correlation',
+        metric: topCorr ? `r = ${Number(topCorr.correlation).toFixed(2)}` : 'No strong pair',
+        body: topCorr
+          ? `${topCorr.col1} vs ${topCorr.col2} — correlation does not prove causation.`
+          : 'No numeric correlation pairs were recorded for this report.',
+      },
+      {
+        id: 'story-card-anomaly',
+        accent: 'story-accent-danger',
+        badgeClass: 'badge-warn-rows',
+        label: 'Biggest Anomaly',
+        metric: `${Number(ad.anomaly_count || 0).toLocaleString()} flagged (${ad.anomaly_pct ?? 0}%)`,
+        body: ad.error
+          ? String(ad.error)
+          : 'Isolation Forest anomalies highlight unusual numeric combinations for review.',
+      },
+      {
+        id: 'story-card-cleaning',
+        accent: 'story-accent-mint',
+        badgeClass: 'badge-mint',
+        label: 'Cleaning Impact',
+        metric: clean ? `${clean.rows_before ?? '—'} → ${clean.rows_after ?? '—'} rows` : 'Raw input kept',
+        body: clean && Array.isArray(clean.actions) && clean.actions.length
+          ? `${clean.actions.length} rule(s) applied · ${clean.duplicates_removed || 0} duplicates removed.`
+          : 'Auto-clean was not enabled for this run.',
+      },
+      {
+        id: 'story-card-fingerprint',
+        accent: 'story-accent-sky',
+        badgeClass: 'badge-zero-rows',
+        label: 'Audit Fingerprint',
+        metric: ctx.recipe_hash ? `#${ctx.recipe_hash}` : 'Verified',
+        body: zeroRaw
+          ? '0 raw rows sent to AI · Aggregate-only allowlist enforced.'
+          : 'Check receipt for full execution mode and verification metadata.',
+      },
+    ];
+  }
+
+  function _wrapCanvasText(ctx, text, x, y, maxW, lineH, maxLines = 4) {
+    const words = String(text || '').split(/\s+/);
+    let line = '';
+    let lineCount = 0;
+    for (let i = 0; i < words.length; i++) {
+      const test = line ? `${line} ${words[i]}` : words[i];
+      if (ctx.measureText(test).width > maxW && line) {
+        ctx.fillText(line, x, y + lineCount * lineH);
+        line = words[i];
+        lineCount += 1;
+        if (lineCount >= maxLines - 1) {
+          ctx.fillText(line + (i < words.length - 1 ? '…' : ''), x, y + lineCount * lineH);
+          return;
+        }
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, x, y + lineCount * lineH);
+  }
+
+  async function _copyCardAsPng(card) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1200;
+    canvas.height = 630;
+    const ctx = canvas.getContext('2d');
+    const isRtl = document.documentElement.dir === 'rtl';
+
+    ctx.fillStyle = '#081119';
+    ctx.fillRect(0, 0, 1200, 630);
+    ctx.fillStyle = '#0e1a26';
+    ctx.fillRect(48, 48, 1104, 534);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(48, 48, 1104, 10);
+
+    ctx.direction = isRtl ? 'rtl' : 'ltr';
+    ctx.textAlign = isRtl ? 'right' : 'left';
+    const x = isRtl ? 1096 : 104;
+
+    ctx.fillStyle = '#7ef2e0';
+    ctx.font = 'bold 24px Inter, Arial, sans-serif';
+    ctx.fillText(card.label.toUpperCase(), x, 138);
+
+    ctx.fillStyle = '#eaf3fa';
+    ctx.font = 'bold 54px Space Grotesk, Inter, Arial, sans-serif';
+    _wrapCanvasText(ctx, card.metric, x, 226, 992, 64, 2);
+
+    ctx.fillStyle = '#a8c3d8';
+    ctx.font = '28px Inter, Arial, sans-serif';
+    _wrapCanvasText(ctx, card.body, x, 344, 992, 42, 4);
+
+    ctx.fillStyle = '#6d8ba3';
+    ctx.font = '20px JetBrains Mono, monospace';
+    ctx.fillText('Autolysis · Auditable Zero-Raw-Row Analysis', x, 540);
+
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('Canvas PNG export unavailable.');
+
+    if (navigator.clipboard?.write && window.ClipboardItem) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        return 'copied';
+      } catch {}
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${card.id}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return 'downloaded';
+  }
+
+  function render(data) {
+    const section = document.getElementById('story-cards-section');
+    const track = document.getElementById('story-cards-track');
+    const dotsWrap = document.getElementById('story-dots');
+    const counter = document.getElementById('story-counter');
+    if (!section || !track || !dotsWrap) return;
+
+    const cards = _buildCardsData(data || {});
+    let activeIdx = 0;
+
+    track.innerHTML = '';
+    dotsWrap.innerHTML = '';
+    const cardEls = [];
+    const dotEls = [];
+
+    const setActive = (idx, scroll = true) => {
+      activeIdx = Math.max(0, Math.min(cards.length - 1, idx));
+      if (counter) counter.textContent = `${activeIdx + 1} / ${cards.length}`;
+      dotEls.forEach((d, i) => {
+        const on = i === activeIdx;
+        d.classList.toggle('active', on);
+        d.setAttribute('aria-selected', String(on));
+        d.setAttribute('aria-current', on ? 'true' : 'false');
+      });
+      if (scroll && cardEls[activeIdx]) {
+        cardEls[activeIdx].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' });
+      }
+    };
+
+    cards.forEach((card, i) => {
+      const el = document.createElement('article');
+      el.id = card.id;
+      el.className = `story-card ${card.accent}`;
+      el.setAttribute('role', 'group');
+      el.setAttribute('aria-roledescription', 'slide');
+      el.setAttribute('aria-label', `${i + 1} of ${cards.length}: ${card.label}`);
+      el.innerHTML = `
+        <div class="story-card-top">
+          <span class="badge ${card.badgeClass}">${_esc(card.label)}</span>
+          <span class="story-card-index">${i + 1} / ${cards.length}</span>
+        </div>
+        <div class="story-card-metric"><bdi dir="ltr">${_esc(card.metric)}</bdi></div>
+        <p class="story-card-body">${_esc(card.body)}</p>
+        <div class="story-card-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-copy-png="${card.id}">Copy PNG</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-anchor="${card.id}" aria-label="Copy link to ${_esc(card.label)}">Copy link</button>
+        </div>`;
+
+      el.querySelector('[data-copy-png]')?.addEventListener('click', async btnEv => {
+        const btn = btnEv.currentTarget;
+        try {
+          const outcome = await _copyCardAsPng(card);
+          btn.textContent = outcome === 'copied' ? 'Copied PNG' : 'Saved PNG';
+          setTimeout(() => { btn.textContent = 'Copy PNG'; }, 1800);
+        } catch {
+          if (typeof toast === 'function') toast('error', 'PNG export failed', 'Try again in a modern browser.');
+        }
+      });
+
+      el.querySelector('[data-copy-anchor]')?.addEventListener('click', async btnEv => {
+        const btn = btnEv.currentTarget;
+        if (window.history?.replaceState) window.history.replaceState(null, '', `#${card.id}`);
+        if (navigator.clipboard?.writeText) {
+          try { await navigator.clipboard.writeText(window.location.href); } catch {}
+        }
+        btn.textContent = 'Link copied';
+        setTimeout(() => { btn.textContent = 'Copy link'; }, 1800);
+      });
+
+      track.appendChild(el);
+      cardEls.push(el);
+
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = `story-dot${i === 0 ? ' active' : ''}`;
+      dot.setAttribute('role', 'tab');
+      dot.setAttribute('aria-selected', String(i === 0));
+      dot.setAttribute('aria-current', i === 0 ? 'true' : 'false');
+      dot.setAttribute('aria-label', `Card ${i + 1}: ${card.label}`);
+      dot.addEventListener('click', () => setActive(i, true));
+      dotsWrap.appendChild(dot);
+      dotEls.push(dot);
+    });
+
+    document.getElementById('story-prev-btn')?.addEventListener('click', () => setActive(activeIdx - 1, true));
+    document.getElementById('story-next-btn')?.addEventListener('click', () => setActive(activeIdx + 1, true));
+
+    track.addEventListener('keydown', e => {
+      const isRtl = document.documentElement.dir === 'rtl';
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setActive(isRtl ? activeIdx - 1 : activeIdx + 1, true);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setActive(isRtl ? activeIdx + 1 : activeIdx - 1, true);
+      }
+    });
+
+    const hashIdx = cards.findIndex(c => `#${c.id}` === window.location.hash);
+    if (hashIdx >= 0) {
+      setActive(hashIdx, true);
+      cardEls[hashIdx].classList.add('is-targeted');
+    } else {
+      setActive(0, false);
+    }
+    section.classList.remove('hidden');
+  }
+
+  window.StoryCards = { render, _buildCardsData };
+})();

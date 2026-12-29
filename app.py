@@ -1189,12 +1189,29 @@ def api_report(share_token: str):
     except Exception:
         anomaly_data = {}
 
+    try:
+        ctx = json.loads(report.get("summary_context", "{}"))
+    except Exception:
+        ctx = {}
+    if not isinstance(ctx, dict):
+        ctx = {}
+    shape = ctx.get("shape") if isinstance(ctx.get("shape"), dict) else {}
+    exec_mode = str(ctx.get("execution_mode") or "fast").lower()
+    summary_meta = {
+        "rows_analyzed": shape.get("rows"),
+        "top_correlations": (ctx.get("top_correlations") or [])[:3],
+        "cleaning_report": ctx.get("cleaning_report"),
+        "zero_raw_rows_sent": exec_mode in {"fast", "local_sql"},
+        "recipe_hash": build_receipt_data(report, share_token, os.getenv("SITE_URL", "https://autolysis.onrender.com"))["recipe_hash"],
+    }
+
     return jsonify({
         "filename": report.get("filename", ""),
         "readme": report.get("readme", ""),
         "charts": charts,
         "column_info": column_info,
         "anomaly_data": anomaly_data,
+        "summary_meta": summary_meta,
         "created_at": report.get("created_at", ""),
     })
 

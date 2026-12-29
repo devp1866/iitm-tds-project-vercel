@@ -43,6 +43,27 @@
         </div>
       </div>
 
+      <!-- Interactive Shareable Story Cards (v3 Phase 3) -->
+      <section id="story-cards-section" class="story-section mb-lg hidden" role="region" aria-roledescription="carousel" aria-label="Analysis story cards">
+        <div class="story-head">
+          <div>
+            <h2 class="ws-section-title">Key Story Cards</h2>
+            <p class="text-xs text-muted">Swipe or use arrow keys. Copy any card as PNG (client-side canvas).</p>
+          </div>
+          <div class="story-nav-controls">
+            <span id="story-counter" class="badge badge-slate story-counter" aria-live="polite">1 / 5</span>
+            <button type="button" id="story-prev-btn" class="btn btn-secondary btn-sm story-nav-btn" aria-controls="story-cards-track" aria-label="Previous story card">
+              <svg class="story-nav-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button type="button" id="story-next-btn" class="btn btn-secondary btn-sm story-nav-btn" aria-controls="story-cards-track" aria-label="Next story card">
+              <svg class="story-nav-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="story-cards-track" class="story-track" tabindex="0" aria-label="Scrollable story cards"></div>
+        <div id="story-dots" class="story-dots" role="tablist" aria-label="Choose story card"></div>
+      </section>
+
       <div class="tab-bar mb-lg" role="tablist" aria-label="Shared report sections">
         <button type="button" class="tab-btn active" id="rtab-report" data-tab="r-report" role="tab" aria-selected="true" aria-controls="rpanel-report">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg>
@@ -84,6 +105,7 @@
   </div>
 </main>
 
+<script src="{{ url_for('static', filename='js/story_cards.js', v=asset_version) }}" defer></script>
 <script>
 document.addEventListener('DOMContentLoaded', async () => {
   const token = {{ share_token|tojson }};
@@ -131,6 +153,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (data.readme) {
       document.getElementById('r-report-content').innerHTML = safeMarkdown(data.readme);
+    }
+    if (window.StoryCards?.render) {
+      window.StoryCards.render(data);
     }
 
     const grid = document.getElementById('r-charts-grid');

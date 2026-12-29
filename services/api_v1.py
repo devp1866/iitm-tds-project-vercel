@@ -24,6 +24,8 @@ from models.repositories import (
     api_keys_repo,
     audit_repo,
     usage_repo,
+    metrics_repo,
+    connectors_repo,
     revoke_report,
     delete_user_data,
 )
@@ -343,11 +345,120 @@ def list_connectors():
         return jsonify({
             "error": "Read-only connectors are currently disabled (ENABLE_CONNECTORS=false).",
             "enabled": False,
+            "supported_kinds": ["google_sheets", "postgres_ro", "stripe_ro"],
         }), 503
+    ws_id = (request.args.get("workspace_id") or "").strip()
+    if ws_id:
+        if not _has_scope("read:reports") or not _enforce_key_workspace(ws_id):
+            return jsonify({"error": "Insufficient API key scope."}), 403
+        try:
+            items = connectors_repo.list_connectors(ws_id, g.current_user["uid"])
+            return jsonify({"enabled": True, "supported_kinds": ["google_sheets", "postgres_ro", "stripe_ro"], "connectors": items})
+        except PermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
     return jsonify({
         "enabled": True,
-        "supported_kinds": ["postgres_ro", "google_sheets", "stripe_ro"],
+        "supported_kinds": ["google_sheets", "postgres_ro", "stripe_ro"],
+        "connectors": [],
     })
+
+
+@api_v1_bp.route("/connectors", methods=["POST"])
+@require_auth
+def create_connector():
+    if not connectors_enabled():
+        return jsonify({"error": "Read-only connectors are disabled (ENABLE_CONNECTORS=false)."}), 503
+    body = request.get_json(silent=True) or {}
+    ws_id = str(body.get("workspace_id") or "").strip()
+    if not ws_id or not _has_scope("write:jobs") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "workspace_id and write:jobs scope are required."}), 403
+    try:
+        item = connectors_repo.create_connector(
+            workspace_id=ws_id,
+            actor_id=g.current_user["uid"],
+            kind=body.get("kind", ""),
+            label=body.get("label", ""),
+            secret_value=str(body.get("credential") or ""),
+            config_meta=body.get("config_meta") if isinstance(body.get("config_meta"), dict) else {},
+        )
+        return jsonify({"connector": item}), 201
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except RuntimeError as exc:
+        # Fail closed when cryptography package or CONNECTOR_ENCRYPTION_KEY is absent.
+        return jsonify({"error": str(exc)}), 503
+
+
+@api_v1_bp.route("/connectors/<conn_id>", methods=["DELETE"])
+@require_auth
+def delete_connector_route(conn_id: str):
+    if not connectors_enabled():
+        return jsonify({"error": "Read-only connectors are disabled (ENABLE_CONNECTORS=false)."}), 503
+    ws_id = (request.args.get("workspace_id") or "").strip()
+    if not ws_id or not _has_scope("write:jobs") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "workspace_id and write:jobs scope are required."}), 403
+    try:
+        ok = connectors_repo.delete_connector(ws_id, g.current_user["uid"], conn_id)
+        if not ok:
+            return jsonify({"error": "Connector not found."}), 404
+        return jsonify({"status": "deleted", "id": conn_id})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WORKSPACE SEMANTIC METRIC DICTIONARY (v3 Phase 3)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@api_v1_bp.route("/workspaces/<ws_id>/metrics", methods=["GET"])
+@require_auth
+def list_workspace_metrics(ws_id: str):
+    if not _has_scope("read:reports") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    try:
+        items = metrics_repo.list_metrics(ws_id, g.current_user["uid"])
+        return jsonify({"metrics": items})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/metrics", methods=["POST"])
+@require_auth
+def upsert_workspace_metric(ws_id: str):
+    if not _has_scope("write:jobs") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    body = request.get_json(silent=True) or {}
+    try:
+        item = metrics_repo.upsert_metric(
+            workspace_id=ws_id,
+            actor_id=g.current_user["uid"],
+            slug=body.get("slug", ""),
+            label=body.get("label", ""),
+            formula_sql=body.get("formula_sql", ""),
+            description=body.get("description", ""),
+            unit=body.get("unit", ""),
+        )
+        return jsonify({"metric": item}), 201
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/metrics/<slug>", methods=["DELETE"])
+@require_auth
+def delete_workspace_metric(ws_id: str, slug: str):
+    if not _has_scope("write:jobs") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    try:
+        ok = metrics_repo.delete_metric(ws_id, g.current_user["uid"], slug)
+        if not ok:
+            return jsonify({"error": "Metric definition not found."}), 404
+        return jsonify({"status": "deleted", "slug": slug})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
 
 
 _IDEMPOTENCY_TTL_S = 86_400

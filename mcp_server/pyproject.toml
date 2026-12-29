@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autolysis-mcp"
+version = "0.1.0"
+description = "Read-only local stdio MCP server wrapping Autolysis messy spreadsheet preflight, numeric claim verification, and DuckDB cleaning SQL recipes."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+# Optional official MCP SDK if you prefer FastMCP wrapping; default server.py uses stdlib JSON-RPC 2.0.
+sdk = ["mcp>=1.0.0"]
+
+[project.scripts]
+autolysis-mcp = "server:main"

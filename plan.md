@@ -142,7 +142,7 @@ All schema changes **must** ship as versioned Alembic migrations with tested `do
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1** | Env-Swappable Paid-Tier Trust Core, Persistent Storage & Messy-File Hardening | In progress | Code/200 tests/eval/SRI/i18n/Alembic SQL pass; live browser QA, Neon migrate & custom-domain OAuth proxy pending | `v3.1-phase1-trust-storage` |
 | **Phase 2** | Executive Deliverables (`PptxGenJS`), ICP Repositioning, SEO & Vernacular Polish | In progress | Code/205 tests/eval dry-run/CI pass; live `--live` eval (`<$1`), PowerPoint/Slides RTL visual QA & Lighthouse re-run pending | `v3.2-phase2-pptx-positioning` |
-| **Phase 3** | Ecosystem & Moat Depth: Connectors UI, Metric Dictionary, `autolysis-mcp` & Opt-In Pyodide Lab | Not started | Pending | `v3.3-phase3-ecosystem-moat` |
+| **Phase 3** | Ecosystem & Moat Depth: Connectors UI, Metric Dictionary, `autolysis-mcp` & Opt-In Pyodide Lab | In progress | Code/tests/Alembic SQL/CI pass; `cryptography` approval, live Sheets/Postgres test, Claude Desktop stdio test & live Pyodide CSP browser test pending | `v3.3-phase3-ecosystem-moat` |
 | **Phase 4** | Monetization Engine (Subscriptions + Report Pack Pass), Metering & OCI Prod Blueprint | Not started | Pending | `v3.4-phase4-monetization-oci` |
 
 Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with verified test output, commit, or user confirmation.
@@ -338,33 +338,33 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
 #### Tasks
 
 **Milestone 3.1 — `/workspace` Connectors UI (Gated Behind `ENABLE_CONNECTORS=false` + `cryptography`)**
-- [ ] **V3.P3.M1.T1** Wire `/workspace` Connectors UI to `services/connectors/` (`Google Sheets` #1, `Postgres RO` #2, `Stripe RO` #3)  
+- [x] **V3.P3.M1.T1** Wire `/workspace` Connectors UI to `services/connectors/` (`Google Sheets` #1, `Postgres RO` #2, `Stripe RO` #3)  
   - *Goal:* Add REST CRUD/test-fetch endpoints in `services/api_v1.py` backed by `services/connectors/` (`google_sheets.py`, `postgres_ro.py`, `stripe_ro.py`), keeping `ENABLE_CONNECTORS=false` default. Require explicit founder approval for `cryptography` before persisting encrypted DSNs/keys (`encrypt_credential()`/`decrypt_credential()` already fail closed). Build Connectors panel in `templates/workspace.html` + `static/js/workspace.js` (order: Google Sheets first, Read-Only Postgres second, Stripe `rk_` third) with SSRF/read-only safety badges, bounded `10s` "Test Connection", and "Run Analysis" trigger. Never echo stored secrets back to the browser.
   - *Files:* `services/api_v1.py`, `models/repositories.py`, `templates/workspace.html`, `static/js/workspace.js`, `static/js/i18n.js`, `tests/test_connectors.py`.
   - *Dependencies:* Founder approval of `cryptography` (for saving credentials at rest). | *Agent:* ui-ux-designer + main agent.
   - *Acceptance Criteria:* When `ENABLE_CONNECTORS=false`, UI shows disabled/beta notice and API returns `503`. When `true`, `viewer` gets `403` on writes, SSRF IPs/write SQL/non-`rk_` Stripe keys are rejected, and secrets never appear in API responses or logs.
 
 **Milestone 3.2 — Semantic Metric Dictionary & Shareable Story Cards**
-- [ ] **V3.P3.M2.T1** Add Workspace Semantic Metric Dictionary (`autolysis_metric_definitions`)  
+- [x] **V3.P3.M2.T1** Add Workspace Semantic Metric Dictionary (`autolysis_metric_definitions`)  
   - *Goal:* Add Alembic migration (`downgrade()` included) + CRUD endpoints in `services/api_v1.py` letting Pro/Team workspace editors pin KPI definitions (e.g., `net_revenue = mrr - refunds`, unit, description; max 25/workspace, validated slug/expression). Inject active definitions safely as untrusted reference metadata (never executable instructions) into `build_safe_llm_payload()` / Fast mode & `/chat/sql` prompts. Add management UI inside `/workspace`.
   - *Files:* `migrations/` (new revision), `models/repositories.py`, `services/api_v1.py`, `services/llm.py`, `templates/workspace.html`, `static/js/workspace.js`, `tests/test_metric_dictionary.py` (new).
   - *Dependencies:* V3.P1.M1.T1. | *Agent:* main agent + ui-ux-designer.
   - *Acceptance Criteria:* Editor creates/updates/deletes KPI; `viewer` gets `403`; prompt-injection text in descriptions is delimited/escaped; `/chat/sql` applies pinned formulas without executing DDL/DML.
-- [ ] **V3.P3.M2.T2** Add interactive shareable story cards on `/report/<share_token>`  
+- [x] **V3.P3.M2.T2** Add interactive shareable story cards on `/report/<share_token>`  
   - *Goal:* Add swipeable/keyboard-navigable takeaway cards (Executive Takeaway, Top Correlation, Biggest Anomaly, Cleaning Impact, Audit Fingerprint) in `templates/report.html` + `static/js/app.js` / `export.js` with deep-link anchors and client-side copy-card-as-image (`canvas`/SVG). Respect revocation (`404`) and RTL order.
   - *Files:* `templates/report.html`, `static/css/style.css`, `static/js/app.js`, `static/js/i18n.js`.
   - *Dependencies:* V3.P3.M2.T1 (optional KPI link). | *Agent:* ui-ux-designer + main agent.
   - *Acceptance Criteria:* Keyboard arrow/Tab navigation works; RTL slides flip cleanly; card copy uses `0 MB` server RAM; XSS test passes on malicious labels.
 
 **Milestone 3.3 — Open-Source MIT `autolysis-mcp` Stdio Server**
-- [ ] **V3.P3.M3.T1** Build `autolysis-mcp` stdio MCP package wrapping deterministic preflight, verifier & cleaning recipe  
+- [x] **V3.P3.M3.T1** Build `autolysis-mcp` stdio MCP package wrapping deterministic preflight, verifier & cleaning recipe  
   - *Goal:* Create standalone MIT package (`mcp_server/` with its own `pyproject.toml`, **not** in Render `requirements.txt`) using official PyPI `mcp` SDK. Expose **strictly read-only local tools** for Claude Desktop / Cursor: (1) `preflight_messy_file(path)` (`services/messy_preflight.py`, bounded path/rows), (2) `verify_narrative_numbers(markdown, stats_json)` (`services/numeric_verifier.py`), (3) `generate_duckdb_cleaning_sql(schema_json, recipe_json)` (0 network calls, 0 raw rows echoed). Include `README.md` configs linking back to hosted Autolysis PDF/PPTX/Receipt reports (zero-CAC funnel).
   - *Files:* `mcp_server/` (`pyproject.toml`, `server.py`, `LICENSE`, `README.md`), `tests/test_mcp_server.py` (new).
   - *Dependencies:* Open Question #5 + `mcp` SDK approval (separate env). | *Agent:* main agent.
   - *Acceptance Criteria:* Runs offline via stdio with **0 outbound network calls** and **0 raw-row leaks**; rejects path traversal outside allowed dir; unit tests cover all 3 tools.
 
 **Milestone 3.4 — Deferred Opt-In Pyodide Stats Lab (Desktop Web Worker, `<= 20 MB` CSV)**
-- [ ] **V3.P3.M4.T1** Build lazy opt-in `static/js/pyodide_stats_client.js` Web Worker  
+- [x] **V3.P3.M4.T1** Build lazy opt-in `static/js/pyodide_stats_client.js` Web Worker  
   - *Goal:* **Start only after Phase 2 `.pptx` is complete and stable.** Dedicated Web Worker loading pinned Pyodide (`scipy`/`statsmodels` ~20–40 MB wheels, explicit click + download banner; **never** on initial page load). Gate with desktop recommendation, `navigator.deviceMemory` (`<= 4 GB` warn), `saveData`/`2g`/`3g` block, and **hard `<= 20 MB` CSV cap**. One-click verified tests: **Welch t-test, Mann-Whitney U, chi-square, one-way ANOVA, OLS** returning statistic, p-value, effect size, n, assumption checks, and localized template explanation (0 LLM tokens; optional Gemini explain sends summary stats only).
   - *Files:* `static/js/pyodide_stats_client.js` (new), `static/js/pyodide_worker.js` (new), `templates/index.html`, `static/css/style.css`, `static/js/i18n.js`, `app.py` (CSP check — **spike first**!), `.github/workflows/python-app.yml`.
   - *Dependencies:* Phase 2 (`v3.2-phase2-pptx-positioning`). | *Agent:* main agent + ui-ux-designer.

@@ -90,6 +90,8 @@ _MEM_STATE = {
     "api_keys": {},        # key_id -> dict
     "audit_events": [],    # list[dict]
     "usage": {},           # (owner_id, period_ym) -> dict
+    "metrics": {},         # (ws_id, slug) -> dict
+    "connectors": {},      # conn_id -> dict
     "revoked_reports": set(),
 }
 
@@ -102,6 +104,8 @@ def reset_memory_repositories() -> None:
         _MEM_STATE["api_keys"].clear()
         _MEM_STATE["audit_events"].clear()
         _MEM_STATE["usage"].clear()
+        _MEM_STATE["metrics"].clear()
+        _MEM_STATE["connectors"].clear()
         _MEM_STATE["revoked_reports"].clear()
 
 
@@ -768,3 +772,271 @@ workspaces_repo = WorkspaceRepository()
 api_keys_repo = ApiKeyRepository()
 audit_repo = AuditRepository()
 usage_repo = UsageRepository()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SEMANTIC METRIC DICTIONARY & READ-ONLY CONNECTOR REPOSITORIES (v3 Phase 3)
+# ─────────────────────────────────────────────────────────────────────────────
+
+MAX_METRICS_PER_WORKSPACE = 25
+VALID_CONNECTOR_KINDS = {"google_sheets", "postgres_ro", "stripe_ro"}
+_METRIC_SLUG_RE = __import__("re").compile(r"^[a-z][a-z0-9_]{0,47}$")
+_FORBIDDEN_FORMULA_RE = __import__("re").compile(
+    r";|\b(drop|delete|insert|update|alter|create|copy|attach|load|install|pragma|grant|revoke)\b|--|/\*",
+    __import__("re").IGNORECASE,
+)
+
+
+def _strip_ctrl(val: str, max_len: int) -> str:
+    return " ".join(str(val or "").replace("\x00", " ").split())[:max_len]
+
+
+class MetricDictionaryRepository:
+    def list_metrics(self, workspace_id: str, actor_id: str) -> list[dict]:
+        if workspaces_repo.get_member_role(workspace_id, actor_id) is None:
+            raise PermissionError("Not a member of this workspace.")
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, workspace_id, slug, label, formula_sql, description, unit, created_by, updated_at
+                    FROM autolysis_metric_definitions
+                    WHERE workspace_id = %s
+                    ORDER BY slug ASC
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            return [
+                {
+                    "id": r[0], "workspace_id": r[1], "slug": r[2], "label": r[3],
+                    "formula_sql": r[4], "description": r[5], "unit": r[6],
+                    "created_by": r[7],
+                    "updated_at": r[8].isoformat() if hasattr(r[8], "isoformat") else str(r[8]),
+                }
+                for r in rows
+            ]
+        with _MEM_LOCK:
+            return sorted(
+                [dict(v) for (wid, _), v in _MEM_STATE["metrics"].items() if wid == workspace_id],
+                key=lambda x: x["slug"],
+            )
+
+    def upsert_metric(
+        self,
+        workspace_id: str,
+        actor_id: str,
+        slug: str,
+        label: str,
+        formula_sql: str,
+        description: str = "",
+        unit: str = "",
+    ) -> dict:
+        role = workspaces_repo.get_member_role(workspace_id, actor_id)
+        if role not in {"owner", "admin", "editor"}:
+            raise PermissionError("Only workspace owners, admins, or editors can modify KPI metrics.")
+        clean_slug = str(slug or "").strip().lower()
+        if not _METRIC_SLUG_RE.match(clean_slug):
+            raise ValueError("slug must match ^[a-z][a-z0-9_]{0,47}$.")
+        clean_label = _strip_ctrl(label, 80)
+        clean_formula = _strip_ctrl(formula_sql, 240)
+        clean_desc = _strip_ctrl(description, 200)
+        clean_unit = _strip_ctrl(unit, 24)
+        if not clean_label or not clean_formula:
+            raise ValueError("label and formula_sql are required.")
+        if _FORBIDDEN_FORMULA_RE.search(clean_formula):
+            raise ValueError("formula_sql must be a pure expression (no DDL/DML/comments/semicolons).")
+
+        existing = self.list_metrics(workspace_id, actor_id)
+        if len(existing) >= MAX_METRICS_PER_WORKSPACE and not any(m["slug"] == clean_slug for m in existing):
+            raise ValueError(f"Maximum of {MAX_METRICS_PER_WORKSPACE} metrics per workspace reached.")
+
+        now = _now_utc()
+        rec_id = f"met_{uuid.uuid4().hex[:16]}"
+        record = {
+            "id": rec_id,
+            "workspace_id": workspace_id,
+            "slug": clean_slug,
+            "label": clean_label,
+            "formula_sql": clean_formula,
+            "description": clean_desc,
+            "unit": clean_unit,
+            "created_by": actor_id,
+            "updated_at": now.isoformat(),
+        }
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_metric_definitions
+                        (id, workspace_id, slug, label, formula_sql, description, unit, created_by, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (workspace_id, slug) DO UPDATE SET
+                        label = EXCLUDED.label,
+                        formula_sql = EXCLUDED.formula_sql,
+                        description = EXCLUDED.description,
+                        unit = EXCLUDED.unit,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    (rec_id, workspace_id, clean_slug, clean_label, clean_formula, clean_desc, clean_unit, actor_id, now),
+                )
+        else:
+            with _MEM_LOCK:
+                _MEM_STATE["metrics"][(workspace_id, clean_slug)] = dict(record)
+        audit_repo.log_event(
+            actor_id, "metric.upserted", "metric", clean_slug,
+            workspace_id=workspace_id, metadata={"label": clean_label},
+        )
+        return record
+
+    def delete_metric(self, workspace_id: str, actor_id: str, slug: str) -> bool:
+        role = workspaces_repo.get_member_role(workspace_id, actor_id)
+        if role not in {"owner", "admin", "editor"}:
+            raise PermissionError("Only workspace owners, admins, or editors can delete KPI metrics.")
+        clean_slug = str(slug or "").strip().lower()
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                cur = conn.execute(
+                    "DELETE FROM autolysis_metric_definitions WHERE workspace_id = %s AND slug = %s",
+                    (workspace_id, clean_slug),
+                )
+                deleted = cur.rowcount > 0
+        else:
+            with _MEM_LOCK:
+                deleted = _MEM_STATE["metrics"].pop((workspace_id, clean_slug), None) is not None
+        if deleted:
+            audit_repo.log_event(actor_id, "metric.deleted", "metric", clean_slug, workspace_id=workspace_id)
+        return deleted
+
+
+class ConnectorRepository:
+    """Stores read-only connector metadata & Fernet-encrypted credentials (never echoed back)."""
+
+    def list_connectors(self, workspace_id: str, actor_id: str) -> list[dict]:
+        if workspaces_repo.get_member_role(workspace_id, actor_id) is None:
+            raise PermissionError("Not a member of this workspace.")
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, workspace_id, owner_id, kind, label, config_meta, active, created_at
+                    FROM autolysis_connectors
+                    WHERE workspace_id = %s AND active = true
+                    ORDER BY created_at DESC
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            return [
+                {
+                    "id": r[0], "workspace_id": r[1], "owner_id": r[2], "kind": r[3],
+                    "label": r[4], "config_meta": r[5] or {}, "active": r[6],
+                    "has_secret": True,
+                    "created_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+                }
+                for r in rows
+            ]
+        with _MEM_LOCK:
+            out = []
+            for v in _MEM_STATE["connectors"].values():
+                if v.get("workspace_id") == workspace_id and v.get("active", True):
+                    safe = {k: val for k, val in v.items() if k != "encrypted_secret"}
+                    safe["has_secret"] = bool(v.get("encrypted_secret"))
+                    out.append(safe)
+            return out
+
+    def create_connector(
+        self,
+        workspace_id: str,
+        actor_id: str,
+        kind: str,
+        label: str,
+        secret_value: str,
+        config_meta: dict | None = None,
+    ) -> dict:
+        from services.connectors.base import encrypt_credential
+
+        role = workspaces_repo.get_member_role(workspace_id, actor_id)
+        if role not in {"owner", "admin", "editor"}:
+            raise PermissionError("Only workspace owners, admins, or editors can add connectors.")
+        clean_kind = str(kind or "").strip().lower()
+        if clean_kind not in VALID_CONNECTOR_KINDS:
+            raise ValueError(f"Unsupported connector kind. Allowed: {', '.join(sorted(VALID_CONNECTOR_KINDS))}.")
+        clean_label = _strip_ctrl(label, 80)
+        if not clean_label or not secret_value:
+            raise ValueError("label and credential are required.")
+
+        # Validate Stripe rk_ restriction & Postgres/Sheets rules before encrypting.
+        if clean_kind == "stripe_ro" and not secret_value.startswith("rk_"):
+            raise ValueError("Stripe connector strictly requires a restricted read-only key (rk_...).")
+
+        encrypted = encrypt_credential(secret_value)
+        conn_id = f"con_{uuid.uuid4().hex[:16]}"
+        now = _now_utc()
+        safe_meta = {
+            str(k)[:40]: _strip_ctrl(v, 180)
+            for k, v in (config_meta or {}).items()
+            if k not in {"secret", "password", "token", "dsn", "api_key"}
+        }
+        record = {
+            "id": conn_id,
+            "workspace_id": workspace_id,
+            "owner_id": actor_id,
+            "kind": clean_kind,
+            "label": clean_label,
+            "config_meta": safe_meta,
+            "encrypted_secret": encrypted,
+            "active": True,
+            "created_at": now.isoformat(),
+        }
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_connectors
+                        (id, workspace_id, owner_id, kind, label, config_meta, encrypted_secret, active, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, true, %s)
+                    """,
+                    (conn_id, workspace_id, actor_id, clean_kind, clean_label, json.dumps(safe_meta), encrypted, now),
+                )
+        else:
+            with _MEM_LOCK:
+                _MEM_STATE["connectors"][conn_id] = dict(record)
+        audit_repo.log_event(
+            actor_id, "connector.created", "connector", conn_id,
+            workspace_id=workspace_id, metadata={"kind": clean_kind, "label": clean_label},
+        )
+        safe = {k: v for k, v in record.items() if k != "encrypted_secret"}
+        safe["has_secret"] = True
+        return safe
+
+    def delete_connector(self, workspace_id: str, actor_id: str, conn_id: str) -> bool:
+        role = workspaces_repo.get_member_role(workspace_id, actor_id)
+        if role not in {"owner", "admin", "editor"}:
+            raise PermissionError("Only workspace owners, admins, or editors can remove connectors.")
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                cur = conn.execute(
+                    "DELETE FROM autolysis_connectors WHERE id = %s AND workspace_id = %s",
+                    (conn_id, workspace_id),
+                )
+                deleted = cur.rowcount > 0
+        else:
+            with _MEM_LOCK:
+                existing = _MEM_STATE["connectors"].get(conn_id)
+                if existing and existing.get("workspace_id") == workspace_id:
+                    _MEM_STATE["connectors"].pop(conn_id, None)
+                    deleted = True
+                else:
+                    deleted = False
+        if deleted:
+            audit_repo.log_event(actor_id, "connector.deleted", "connector", conn_id, workspace_id=workspace_id)
+        return deleted
+
+
+metrics_repo = MetricDictionaryRepository()
+connectors_repo = ConnectorRepository()

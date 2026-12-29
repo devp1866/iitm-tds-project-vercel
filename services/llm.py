@@ -212,6 +212,29 @@ def build_safe_llm_payload(context: dict | None) -> dict:
     if isinstance(cleaning, dict):
         safe["cleaning_report"] = _pick_keys(cleaning, _CLEANING_KEYS)
 
+    # Pinned workspace KPI definitions (strictly allowlisted, untrusted reference metadata)
+    metrics = src.get("metric_definitions")
+    if isinstance(metrics, list):
+        safe_metrics = []
+        for m in metrics[:25]:
+            if not isinstance(m, dict):
+                continue
+            slug = str(m.get("slug") or "")[:48]
+            label = " ".join(str(m.get("label") or "").split())[:80]
+            formula = " ".join(str(m.get("formula_sql") or "").split())[:240]
+            desc = " ".join(str(m.get("description") or "").split())[:200]
+            unit = " ".join(str(m.get("unit") or "").split())[:24]
+            if slug and formula:
+                safe_metrics.append({
+                    "slug": slug,
+                    "label": label,
+                    "formula_sql": formula,
+                    "unit": unit,
+                    "description_untrusted_ref": desc,
+                })
+        if safe_metrics:
+            safe["metric_definitions"] = safe_metrics
+
     return safe
 
 

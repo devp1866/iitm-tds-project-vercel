@@ -131,6 +131,107 @@
         <div id="ws-list-container" class="ws-cards-list"></div>
       </section>
 
+      <!-- 2b. Read-Only Connectors (Phase 3, gated by ENABLE_CONNECTORS=false) -->
+      <section id="ws-connectors-section" class="card card-pad" aria-labelledby="ws-conn-heading">
+        <div class="ws-section-head">
+          <div>
+            <h2 id="ws-conn-heading" class="ws-section-title">Read-Only Connectors</h2>
+            <p class="ws-section-sub">Pull read-only snapshots from live sources into this workspace without exposing credentials.</p>
+          </div>
+          <div class="ws-section-actions">
+            <label class="sr-only" for="ws-conn-workspace">Workspace</label>
+            <select id="ws-conn-workspace" class="form-input ws-mini-sel"></select>
+            <span id="ws-conn-viewer-badge" class="badge badge-slate hidden">Viewer · Read-only</span>
+          </div>
+        </div>
+        <div id="ws-conn-disabled-banner" class="wasm-notice wasm-notice-warn mb-md hidden" role="status">
+          <div class="wasm-notice-text">
+            <span class="badge badge-warn-rows">Beta · Disabled</span>
+            Connectors are disabled on this server (<bdi dir="ltr">ENABLE_CONNECTORS=false</bdi>). Upload CSV, Excel, JSON, or Parquet on Home instead.
+          </div>
+          <div class="wasm-notice-actions"><a href="/" class="btn btn-secondary btn-sm">Back to Analyzer</a></div>
+        </div>
+        <p id="ws-conn-viewer-note" class="ws-status-line hidden" role="note">Read-only access: ask a workspace admin or editor to add or delete connectors.</p>
+        <div class="ws-card-badges mb-md" aria-label="Connector safety guarantees">
+          <span class="badge badge-zero-rows">Read-only SELECT / GET</span>
+          <span class="badge badge-mint">SSRF-guarded egress</span>
+          <span class="badge badge-sky">Secrets write-only</span>
+          <span class="badge badge-slate">10s timeout</span>
+        </div>
+        <div class="preview-mode-tabs conn-tabs" role="tablist" aria-label="Connector provider priority">
+          <button type="button" id="conn-tab-sheets" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="conn-panel-sheets" tabindex="0"><span class="conn-rank" aria-hidden="true">1</span><span>Google Sheets</span></button>
+          <button type="button" id="conn-tab-postgres" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="conn-panel-postgres" tabindex="-1"><span class="conn-rank" aria-hidden="true">2</span><span>Read-Only Postgres</span></button>
+          <button type="button" id="conn-tab-stripe" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="conn-panel-stripe" tabindex="-1"><span class="conn-rank" aria-hidden="true">3</span><span>Stripe (<bdi dir="ltr">rk_</bdi>)</span></button>
+        </div>
+        <form id="ws-conn-form" class="conn-form" novalidate>
+          <div id="conn-panel-sheets" role="tabpanel" aria-labelledby="conn-tab-sheets">
+            <div class="ws-inline-form">
+              <div class="form-group ws-grow"><label class="form-label" for="conn-sheets-label">Connection label</label><input id="conn-sheets-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Weekly Sales Sheet"></div>
+              <div class="form-group ws-grow"><label class="form-label" for="conn-sheets-url">Sheet URL or ID</label><input id="conn-sheets-url" class="form-input font-mono" dir="ltr" type="url" autocomplete="off" spellcheck="false" placeholder="https://docs.google.com/spreadsheets/d/..."></div>
+              <div class="form-group ws-num-field"><label class="form-label" for="conn-sheets-range">Range</label><input id="conn-sheets-range" class="form-input font-mono" dir="ltr" type="text" placeholder="Sheet1!A1:Z"></div>
+            </div>
+          </div>
+          <div id="conn-panel-postgres" role="tabpanel" aria-labelledby="conn-tab-postgres" hidden>
+            <div class="ws-inline-form mb-sm">
+              <div class="form-group ws-grow"><label class="form-label" for="conn-pg-label">Connection label</label><input id="conn-pg-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Analytics Replica"></div>
+              <div class="form-group ws-grow"><label class="form-label" for="conn-pg-uri">Read-only Postgres URI (write-only)</label><input id="conn-pg-uri" class="form-input font-mono" dir="ltr" type="password" autocomplete="new-password" spellcheck="false" placeholder="postgresql://ro@host:5432/db?sslmode=require"></div>
+            </div>
+            <div class="form-group"><label class="form-label" for="conn-pg-sql">Read-only SELECT query</label><textarea id="conn-pg-sql" class="form-textarea font-mono" dir="ltr" rows="2" spellcheck="false" placeholder="SELECT id, created_at, amount FROM orders LIMIT 5000"></textarea></div>
+          </div>
+          <div id="conn-panel-stripe" role="tabpanel" aria-labelledby="conn-tab-stripe" hidden>
+            <div class="ws-inline-form">
+              <div class="form-group ws-grow"><label class="form-label" for="conn-stripe-label">Connection label</label><input id="conn-stripe-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Production Charges (RO)"></div>
+              <div class="form-group ws-grow"><label class="form-label" for="conn-stripe-key">Restricted key (<bdi dir="ltr">rk_</bdi> only · never echoed)</label><input id="conn-stripe-key" class="form-input font-mono" dir="ltr" type="password" autocomplete="new-password" spellcheck="false" placeholder="rk_test_..."><span class="text-xs text-muted"><span class="badge badge-warn-rows">sk_ blocked</span> Cleared after save.</span></div>
+              <div class="form-group"><label class="form-label" for="conn-stripe-resource">Resource</label><select id="conn-stripe-resource" class="form-input"><option value="charges">Charges</option><option value="invoices">Invoices</option><option value="subscriptions">Subscriptions</option><option value="customers">Customers</option></select></div>
+            </div>
+          </div>
+          <div class="conn-actions mt-md">
+            <button type="submit" id="ws-conn-save-btn" class="btn btn-primary" disabled aria-describedby="ws-conn-disabled-banner">Save Connector</button>
+          </div>
+          <div id="ws-conn-status" class="ws-status-line" role="status" aria-live="polite"></div>
+        </form>
+        <div id="ws-conn-list" class="ws-cards-list"></div>
+      </section>
+
+      <!-- 2c. Workspace Semantic Metric Dictionary (Phase 3) -->
+      <section id="ws-metrics-section" class="card card-pad" aria-labelledby="ws-metrics-heading">
+        <div class="ws-section-head">
+          <div>
+            <h2 id="ws-metrics-heading" class="ws-section-title">Semantic Metric Dictionary</h2>
+            <p class="ws-section-sub">Pin shared KPI formulas (max 25 per workspace) to prevent silent AI assumptions.</p>
+          </div>
+          <div class="ws-section-actions">
+            <span id="ws-metrics-count" class="badge badge-slate metric-count-pill">0 / 25 metrics</span>
+            <span id="ws-metrics-viewer-badge" class="badge badge-slate hidden">Viewer · Read-only</span>
+          </div>
+        </div>
+        <div class="payload-note mb-md" role="note">
+          <span class="badge badge-sky">Reference metadata only</span>
+          Metric labels and SQL expressions are framed strictly as untrusted reference metadata in AI prompts and cannot execute DDL/DML.
+        </div>
+        <p id="ws-metrics-viewer-note" class="ws-status-line hidden" role="note">Read-only access: only admins and editors can add or delete metrics.</p>
+        <form id="ws-metric-form" class="metric-form mb-md" novalidate>
+          <div class="ws-inline-form">
+            <div class="form-group ws-grow"><label class="form-label" for="ws-metric-label">Label</label><input id="ws-metric-label" class="form-input" type="text" maxlength="80" required placeholder="e.g. Net Revenue"></div>
+            <div class="form-group ws-grow"><label class="form-label" for="ws-metric-slug">Slug</label><input id="ws-metric-slug" class="form-input font-mono" dir="ltr" type="text" maxlength="48" pattern="[a-z][a-z0-9_]*" required placeholder="net_revenue"></div>
+            <div class="form-group ws-num-field"><label class="form-label" for="ws-metric-unit">Unit</label><input id="ws-metric-unit" class="form-input" type="text" maxlength="24" placeholder="USD / %"></div>
+          </div>
+          <div class="ws-inline-form mt-sm">
+            <div class="form-group ws-grow"><label class="form-label" for="ws-metric-formula">Formula SQL (expression only)</label><input id="ws-metric-formula" class="form-input font-mono" dir="ltr" type="text" maxlength="240" spellcheck="false" required placeholder="SUM(mrr - refunds)"></div>
+            <div class="form-group ws-grow"><label class="form-label" for="ws-metric-desc">Description</label><input id="ws-metric-desc" class="form-input" type="text" maxlength="200" placeholder="Revenue after refunds"></div>
+            <button type="submit" id="ws-metric-add-btn" class="btn btn-primary" aria-describedby="ws-metric-limit-hint">Add metric</button>
+          </div>
+          <span id="ws-metric-limit-hint" class="text-xs text-muted mt-sm hidden">Limit reached (25/25). Delete an unused metric to add another.</span>
+        </form>
+        <div id="ws-metrics-status" class="ws-status-line" role="status" aria-live="polite"></div>
+        <div class="stats-table-wrap">
+          <table class="stats-table">
+            <thead><tr><th>Metric</th><th>Formula (SQL)</th><th>Unit</th><th>Description</th><th style="text-align:end;">Action</th></tr></thead>
+            <tbody id="ws-metrics-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- 3. Scoped API Keys -->
       <section id="ws-apikeys-section" class="card card-pad" aria-labelledby="ws-keys-heading">
         <div class="ws-section-head">
@@ -262,4 +363,5 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/workspace.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/workspace_phase3.js', v=asset_version) }}" defer></script>
 {% endblock %}

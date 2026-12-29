@@ -26,7 +26,7 @@ jobs:
         
     - name: Verify Python bytecode & Render deployment config
       run: |
-        python -m compileall -q app.py jobs models services migrations
+        python -m compileall -q app.py jobs models services migrations mcp_server
         test -f Dockerfile
         test -f .dockerignore
         test -f render.yaml
@@ -45,6 +45,11 @@ jobs:
         node --check static/js/join_assistant.js
         node --check static/js/workspace.js
         node --check static/js/pptx_export.js
+        node --check static/js/story_cards.js
+        node --check static/js/workspace_phase3.js
+        node --check static/js/pyodide_stats_client.js
+        node --check static/js/pyodide_worker.js
+        node --check static/js/statslab_ui.js
 
     - name: Basic static security & secret check
       run: |

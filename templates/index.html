@@ -469,6 +469,63 @@
             </table>
           </div>
         </div>
+
+        <!-- Opt-In Browser Stats Lab (Pyodide Web Worker, 0 KB on initial load) -->
+        <section id="statslab-card" class="card card-pad mt-lg statslab-card" aria-labelledby="statslab-heading">
+          <div class="ws-section-head">
+            <div>
+              <h2 id="statslab-heading" class="ws-section-title">Browser Stats Lab (Pyodide · Opt-In)</h2>
+              <p class="ws-section-sub">Run classical hypothesis tests &amp; OLS locally in a Web Worker. 0 raw rows uploaded.</p>
+            </div>
+            <span id="statslab-runtime-badge" class="badge badge-slate">Not loaded · 0 MB fetched</span>
+          </div>
+          <div id="statslab-gate">
+            <div id="statslab-device-warn" class="wasm-notice wasm-notice-warn mb-md hidden" role="alert">
+              <div class="wasm-notice-text" id="statslab-device-warn-text">Low-memory or data-saver connection detected. Loading ~20–40 MB Python runtime may be slow or crash this tab.</div>
+              <label class="ws-scope-chip"><input type="checkbox" id="statslab-lowram-ack"><span>I understand the download and memory risk</span></label>
+            </div>
+            <ul class="statslab-disclosure mb-md">
+              <li><strong>~20–40 MB one-time download</strong> (Pyodide + NumPy/SciPy cached in your browser).</li>
+              <li><strong>Desktop browser recommended</strong> for responsive memory usage.</li>
+              <li><strong>CSV cap: &le; 20 MB</strong> (larger files are rejected locally before running).</li>
+            </ul>
+            <div class="conn-actions">
+              <button type="button" id="statslab-load-btn" class="btn btn-secondary" aria-describedby="statslab-load-hint">Load Stats Lab (~20–40 MB)</button>
+              <span id="statslab-load-hint" class="text-xs text-muted">Does not download until you click Load.</span>
+            </div>
+          </div>
+          <div id="statslab-workbench" class="hidden">
+            <div class="form-group mb-md">
+              <label class="form-label" for="statslab-file-input">Local CSV file (&le; 20 MB, stays in browser)</label>
+              <input id="statslab-file-input" class="form-input" type="file" accept=".csv">
+            </div>
+            <div class="form-group mb-md">
+              <span class="form-label" id="statslab-test-label">Statistical test (alpha = 0.05)</span>
+              <div class="statslab-tests" role="radiogroup" aria-labelledby="statslab-test-label">
+                <button type="button" class="statslab-test-btn active" role="radio" aria-checked="true" data-test="welch_t">Welch t-test</button>
+                <button type="button" class="statslab-test-btn" role="radio" aria-checked="false" data-test="mannwhitney">Mann-Whitney U</button>
+                <button type="button" class="statslab-test-btn" role="radio" aria-checked="false" data-test="chi_square">Chi-square</button>
+                <button type="button" class="statslab-test-btn" role="radio" aria-checked="false" data-test="anova">One-way ANOVA</button>
+                <button type="button" class="statslab-test-btn" role="radio" aria-checked="false" data-test="ols">OLS</button>
+              </div>
+            </div>
+            <div id="statslab-col-inputs" class="ws-inline-form mb-md"></div>
+            <div class="conn-actions">
+              <button type="button" id="statslab-run-btn" class="btn btn-primary" disabled>Run test (30s max)</button>
+              <button type="button" id="statslab-cancel-run-btn" class="btn btn-danger btn-sm hidden">Cancel</button>
+            </div>
+            <div id="statslab-status" class="ws-status-line" role="status" aria-live="polite"></div>
+            <div id="statslab-result" class="statslab-result mt-md hidden" role="region" aria-live="polite" aria-labelledby="statslab-result-title">
+              <div class="ws-section-head">
+                <h3 id="statslab-result-title" class="ws-card-name"></h3>
+                <span id="statslab-sig-badge" class="badge badge-slate"></span>
+              </div>
+              <div id="statslab-result-kpis" class="ws-kpi-grid"></div>
+              <div id="statslab-assumption-note" class="payload-note mt-md"></div>
+              <p id="statslab-plain-summary" class="statslab-summary mt-sm"></p>
+            </div>
+          </div>
+        </section>
       </div>
 
     </div>
