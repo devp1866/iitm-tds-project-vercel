@@ -20,6 +20,7 @@ import structlog
 
 from models import db
 from models.repositories import (
+    RetentionConfirmRequired,
     workspaces_repo,
     invites_repo,
     api_keys_repo,
@@ -28,9 +29,11 @@ from models.repositories import (
     metrics_repo,
     connectors_repo,
     billing_repo,
+    authorize_report_access,
     revoke_report,
     delete_user_data,
 )
+from services.sql_validator import validate_metric_expression
 from services.auth import require_auth
 from services.billing.base import BILLING_SKUS, billing_enabled
 from services.billing.razorpay_provider import RazorpayProvider, verify_razorpay_webhook
@@ -222,6 +225,12 @@ def openapi_spec():
             },
             "/api/v1/workspaces/{workspace_id}/retention": {
                 "patch": {"summary": "Update data retention policy and region"},
+            },
+            "/api/v1/workspaces/{workspace_id}/reports": {
+                "get": {"summary": "List opt-in saved workspace reports (keyset pagination, summary-only)"},
+            },
+            "/api/v1/workspaces/{workspace_id}/metrics/validate": {
+                "post": {"summary": "Validate KPI formula SQL expression syntax"},
             },
             "/api/v1/api-keys": {
                 "get": {"summary": "List scoped API keys"},
@@ -501,20 +510,57 @@ def update_workspace_retention(ws_id: str):
     region = body.get("region")
     if region is not None and str(region).strip() not in {"ap-southeast-1", "us-east-1", "eu-central-1"}:
         return jsonify({"error": "Unsupported region."}), 400
+    confirm_apply = bool(body.get("confirm_apply_existing", False))
     try:
         res = workspaces_repo.update_retention(
             ws_id,
             g.current_user["uid"],
             retention_days=int(body["retention_days"]),
             region=region,
+            confirm_apply_existing=confirm_apply,
         )
         return jsonify(res)
+    except RetentionConfirmRequired as exc:
+        return jsonify({
+            "error": str(exc),
+            "requires_confirm": True,
+            "affected_reports_count": exc.affected_count,
+        }), 409
     except PermissionError as exc:
         return jsonify({"error": str(exc)}), 403
     except LookupError as exc:
         return jsonify({"error": str(exc)}), 404
     except (TypeError, ValueError) as exc:
         return jsonify({"error": f"Invalid retention parameters: {exc}"}), 400
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/reports", methods=["GET"])
+@require_auth
+def list_workspace_reports_endpoint(ws_id: str):
+    if not _has_scope("read:reports") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    if workspaces_repo.get_member_role(ws_id, g.current_user["uid"]) is None:
+        return jsonify({"error": "Workspace not found."}), 404
+    limit = request.args.get("limit", 20, type=int) or 20
+    cursor = (request.args.get("cursor") or "").strip() or None
+    items, next_cursor = db.list_workspace_reports(ws_id, limit=limit, cursor=cursor)
+    return jsonify({"workspace_id": ws_id, "reports": items, "next_cursor": next_cursor})
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/metrics/validate", methods=["POST"])
+@require_auth
+def validate_workspace_metric_endpoint(ws_id: str):
+    if not _has_scope("read:reports") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    if workspaces_repo.get_member_role(ws_id, g.current_user["uid"]) is None:
+        return jsonify({"error": "Not a member of this workspace."}), 403
+    body = _json_dict()
+    formula = str(body.get("formula_sql") or "")
+    try:
+        normalized = validate_metric_expression(formula, max_length=240)
+        return jsonify({"valid": True, "normalized": normalized})
+    except ValueError as exc:
+        return jsonify({"valid": False, "error": str(exc)}), 400
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -564,12 +610,10 @@ def revoke_report_endpoint(job_id: str):
     if not _has_scope("write:jobs"):
         return jsonify({"error": "Insufficient API key scope."}), 403
     user = g.current_user
-    bound_ws = user.get("workspace_id") if user.get("auth_type") == "api_key" else None
-    if bound_ws:
-        existing = db.get_report_by_job(job_id, user["uid"])
-        if not existing or existing.get("workspace_id") != bound_ws:
-            return jsonify({"error": "API key is bound to a different workspace and cannot revoke this report."}), 403
-    ok = revoke_report(job_id, user["uid"])
+    _, status, err = authorize_report_access(job_id, user, min_role="admin", kind="report", allow_creator=True)
+    if status != 200:
+        return jsonify({"error": err}), status
+    ok = revoke_report(job_id, user["uid"], user=user)
     if not ok:
         return jsonify({"error": "Report not found."}), 404
     return jsonify({"status": "revoked", "job_id": job_id})

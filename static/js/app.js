@@ -1306,6 +1306,7 @@ function _showSchemaPreview(file) {
   if (pfPanel) { pfPanel.classList.add('hidden'); pfPanel.innerHTML = ''; }
   const checklistPanel = document.getElementById('cleaning-checklist-panel');
   if (checklistPanel) { checklistPanel.classList.add('hidden'); checklistPanel.innerHTML = ''; }
+  _initWorkspaceSaveOptIn();
 
   const ext = (file.name.split('.').pop() || '').toLowerCase();
   const overlay = document.getElementById('schema-preview-overlay');
@@ -1465,6 +1466,7 @@ function dismissSchemaPreview() {
   if (pfPanel) { pfPanel.classList.add('hidden'); pfPanel.innerHTML = ''; }
   const checklistPanel = document.getElementById('cleaning-checklist-panel');
   if (checklistPanel) { checklistPanel.classList.add('hidden'); checklistPanel.innerHTML = ''; }
+  _initWorkspaceSaveOptIn();
   _selectedSheet = null;
   _isDemoSelection = false;
   _isGuestCustomPreview = false;
@@ -1673,6 +1675,14 @@ async function handleFile(file, sheetName = null, isDemo = false) {
         formData.append('preflight_fixes', JSON.stringify(_preflightFixes));
       }
       if (sheetName) formData.append('sheet_name', sheetName);
+      const saveMode = document.querySelector('input[name="ws-save-mode"]:checked')?.value || 'ephemeral';
+      const destWs = document.getElementById('ws-save-dest-select')?.value || '';
+      const applyKpis = document.getElementById('ws-save-apply-kpis')?.checked !== false;
+      if (saveMode === 'workspace' && destWs) {
+        formData.append('save_mode', 'workspace');
+        formData.append('workspace_id', destWs);
+        formData.append('apply_metrics', String(applyKpis));
+      }
       res = await _authFetch('/submit', { method: 'POST', body: formData });
     }
     const data = await res.json().catch(() => ({}));
@@ -1692,6 +1702,56 @@ async function handleFile(file, sheetName = null, isDemo = false) {
     toast('error', 'Upload failed', err.message);
     setSection('hero');
     _clearPreview();
+  }
+}
+
+async function _initWorkspaceSaveOptIn() {
+  const wrap = document.getElementById('ws-save-optin');
+  const fields = document.getElementById('ws-save-fields');
+  const sel = document.getElementById('ws-save-dest-select');
+  const note = document.getElementById('ws-save-note');
+  if (!wrap) return;
+  const ephRadio = wrap.querySelector('input[name="ws-save-mode"][value="ephemeral"]');
+  const wsRadio = wrap.querySelector('input[name="ws-save-mode"][value="workspace"]');
+  // Always reset strictly to ephemeral (2h) on every preview open.
+  if (ephRadio) ephRadio.checked = true;
+  if (wsRadio) wsRadio.checked = false;
+  fields?.classList.add('hidden');
+  note?.classList.add('hidden');
+  wrap.classList.add('hidden');
+
+  if (!window.AuthModule?.getUser?.()) return;
+  try {
+    const res = await _authFetch('/api/v1/workspaces');
+    if (!res.ok) return;
+    const data = await res.json().catch(() => ({}));
+    const writable = (Array.isArray(data.workspaces) ? data.workspaces : []).filter(w =>
+      ['owner', 'admin', 'editor'].includes(w.role)
+    );
+    if (!writable.length) return;
+    if (sel) {
+      sel.innerHTML = writable.map(w =>
+        `<option value="${escapeHtml(w.id)}">${escapeHtml(w.name)} (${escapeHtml(String(w.retention_days ?? 7))}d max)</option>`
+      ).join('');
+    }
+    wrap.classList.remove('hidden');
+    if (!wrap._wsWired) {
+      wrap._wsWired = true;
+      wrap.querySelectorAll('input[name="ws-save-mode"]').forEach(radio => {
+        radio.addEventListener('change', () => {
+          const isWs = radio.value === 'workspace' && radio.checked;
+          fields?.classList.toggle('hidden', !isWs);
+          const lbl = document.getElementById('schema-confirm-label');
+          if (lbl) lbl.textContent = isWs ? 'Analyze & Save to Workspace' : (window.I18N?.t ? I18N.t('preview_confirm') : 'Analyze Dataset');
+          if (note) {
+            note.textContent = isWs ? 'Saved reports remain visible to workspace members within your plan retention cap.' : '';
+            note.classList.toggle('hidden', !isWs);
+          }
+        });
+      });
+    }
+  } catch {
+    wrap.classList.add('hidden');
   }
 }
 
@@ -1893,6 +1953,32 @@ function showResults(data) {
 
   const badgeBtn = document.getElementById('open-badge-btn');
   if (badgeBtn) badgeBtn.classList.toggle('hidden', !data.share_token);
+
+  // Transparency popover for workspace KPIs applied deterministically to this run.
+  const kpiBtn = document.getElementById('applied-kpis-btn');
+  const kpiLabel = document.getElementById('applied-kpis-label');
+  const appliedKpis = Array.isArray(data.metrics_applied) ? data.metrics_applied : [];
+  if (kpiBtn) {
+    kpiBtn.classList.toggle('hidden', appliedKpis.length === 0);
+    if (kpiLabel) kpiLabel.textContent = `KPIs applied (${appliedKpis.length})`;
+    kpiBtn.onclick = () => {
+      if (!appliedKpis.length) return;
+      const items = appliedKpis.map(m =>
+        `<li><strong>${escapeHtml(m.label || m.slug)}</strong>${m.unit ? ` (${escapeHtml(m.unit)})` : ''}<br><code dir="ltr">${escapeHtml(m.formula_sql || '')}</code></li>`
+      ).join('');
+      const pop = document.createElement('div');
+      pop.id = 'applied-kpis-popover';
+      pop.className = 'modal-overlay open';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-modal', 'true');
+      pop.innerHTML = `<div class="modal" style="max-width:520px;"><div class="modal-header"><h3 class="modal-title">KPIs applied (${appliedKpis.length})</h3><button type="button" class="btn btn-ghost btn-sm" id="akpi-close" aria-label="Close">×</button></div><div class="modal-body"><p class="text-sm text-muted mb-sm">Pinned workspace KPI definitions included as reference metadata in this analysis and chat.</p><ul style="padding-inline-start:18px;display:flex;flex-direction:column;gap:8px;">${items}</ul></div></div>`;
+      document.body.appendChild(pop);
+      const close = () => pop.remove();
+      pop.querySelector('#akpi-close')?.addEventListener('click', close);
+      pop.addEventListener('click', e => { if (e.target === pop) close(); });
+      pop.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    };
+  }
 
   const shareBar = document.querySelector('.share-bar');
   if (shareBar) shareBar.classList.remove('hidden');

@@ -21,6 +21,9 @@
   let _pendingRemoveMemberKey = null;
   let _pendingCancelInviteId = null;
   const _manualShareLinks = {};
+  let _reportsCursor = null;
+  let _reportsItems = [];
+  let _pendingRevokeReportJobId = null;
 
   function _esc(val) {
     if (window.escapeHtml) return window.escapeHtml(val);
@@ -807,20 +810,42 @@
           const wsId = form.dataset.retentionForm;
           const btn = form.querySelector('button[type="submit"]');
           if (btn) btn.disabled = true;
+          const payload = {
+            retention_days: Number(form.retention_days.value),
+            region: form.region.value,
+          };
           try {
             await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/retention`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                retention_days: Number(form.retention_days.value),
-                region: form.region.value,
-              }),
+              body: JSON.stringify(payload),
             });
             _setStatus('ws-list-status', 'Retention policy updated.', 'success');
             await loadWorkspaces({ notify: true });
             await loadAuditLogs();
           } catch (err) {
-            _setStatus('ws-list-status', err.message, 'error');
+            if (err.status === 409 && err.data?.requires_confirm) {
+              const cnt = Number(err.data.affected_reports_count || 0);
+              if (window.confirm(`Shortening retention will shorten expiry for ${cnt} existing report(s). Apply immediately?`)) {
+                try {
+                  await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/retention`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...payload, confirm_apply_existing: true }),
+                  });
+                  _setStatus('ws-list-status', `Retention updated (${cnt} report(s) adjusted).`, 'success');
+                  await loadWorkspaces({ notify: true });
+                  await loadWorkspaceReports(true);
+                  await loadAuditLogs();
+                } catch (err2) {
+                  _setStatus('ws-list-status', err2.message, 'error');
+                }
+              } else {
+                _setStatus('ws-list-status', 'Retention change cancelled.', 'info');
+              }
+            } else {
+              _setStatus('ws-list-status', err.message, 'error');
+            }
           } finally {
             if (btn) btn.disabled = false;
           }
@@ -901,6 +926,114 @@
     } catch (err) {
       if (wrap) wrap.innerHTML = '';
       _setStatus('ws-list-status', err.message, 'error');
+    }
+  }
+
+  // ─── Opt-In Workspace Reports (Keyset Pagination) ──────────────────────────
+  function _renderReportsList() {
+    const host = document.getElementById('ws-reports-list');
+    const moreWrap = document.getElementById('ws-reports-more-wrap');
+    if (!host) return;
+    if (!_activeWsId) {
+      host.innerHTML = '<div class="ws-empty-state"><p class="text-muted">Create or select a workspace to view saved team reports.</p></div>';
+      moreWrap?.classList.add('hidden');
+      return;
+    }
+    if (!_reportsItems.length) {
+      host.innerHTML = '<div class="ws-empty-state"><p class="text-muted">No saved workspace reports yet. Upload a file on Home and choose <strong>Save to workspace</strong> in the preview step.</p></div>';
+      moreWrap?.classList.add('hidden');
+      return;
+    }
+    const activeRole = _wsById(_activeWsId)?.role || 'viewer';
+    const meUid = window.AuthModule?.getUser?.()?.uid || '';
+    const rows = _reportsItems.map(r => {
+      const canRevoke = activeRole === 'owner' || activeRole === 'admin' || r.created_by === meUid;
+      const expMs = r.expires_at ? (new Date(r.expires_at).getTime() - Date.now()) : null;
+      let expBadge = '<span class="badge badge-slate">—</span>';
+      if (expMs !== null && Number.isFinite(expMs)) {
+        const hrs = Math.max(0, Math.round(expMs / 3600000));
+        const days = Math.floor(hrs / 24);
+        if (hrs < 24) expBadge = `<span class="badge badge-warn-rows">${hrs}h left</span>`;
+        else if (days <= 7) expBadge = `<span class="badge badge-peach">${days}d left</span>`;
+        else expBadge = `<span class="badge badge-slate">${days}d left</span>`;
+      }
+      const openHref = r.share_token ? `/report/${encodeURIComponent(r.share_token)}` : `/?job=${encodeURIComponent(r.job_id)}`;
+      const kpiBadge = r.metrics_count > 0
+        ? `<span class="badge badge-mint">${_esc(String(r.metrics_count))} KPI${r.metrics_count === 1 ? '' : 's'}</span>`
+        : '<span class="text-muted">—</span>';
+      let revokeHtml = '';
+      if (canRevoke) {
+        revokeHtml = _pendingRevokeReportJobId === r.job_id
+          ? `<span class="ws-inline-confirm"><button type="button" class="btn btn-ghost btn-sm" data-cancel-rep="${_esc(r.job_id)}">Cancel</button><button type="button" class="btn btn-danger btn-sm" data-confirm-rep="${_esc(r.job_id)}">Revoke</button></span>`
+          : `<button type="button" class="btn btn-danger btn-sm" data-ask-rep="${_esc(r.job_id)}">Revoke</button>`;
+      }
+      return `
+        <tr>
+          <td><a href="${openHref}"><bdi dir="ltr"><strong>${_esc(r.filename || 'Report')}</strong></bdi></a><div class="text-xs text-muted"><code dir="ltr">${_esc((r.job_id || '').slice(0, 8))}…</code></div></td>
+          <td><code dir="ltr">${_esc(r.created_by || '—')}</code></td>
+          <td><bdi dir="auto">${_esc(_fmtDate(r.created_at))}</bdi></td>
+          <td>${expBadge}</td>
+          <td>${kpiBadge}</td>
+          <td class="ws-col-action"><a class="btn btn-secondary btn-sm" href="${openHref}">Open</a> <button type="button" class="btn btn-ghost btn-sm" data-copy-rep="${_esc(openHref)}">Copy link</button> ${revokeHtml}</td>
+        </tr>`;
+    }).join('');
+    host.innerHTML = `<div class="stats-table-wrap"><table class="stats-table"><caption class="sr-only">Saved workspace reports</caption><thead><tr><th scope="col">Report</th><th scope="col">Created by</th><th scope="col">Created</th><th scope="col">Retention</th><th scope="col">KPIs</th><th scope="col" class="ws-col-action">Action</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    moreWrap?.classList.toggle('hidden', !_reportsCursor);
+
+    host.querySelectorAll('[data-copy-rep]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const full = new URL(btn.dataset.copyRep, window.location.origin).href;
+        const ok = await _copyText(full);
+        _setStatus('ws-reports-status', ok ? 'Report link copied.' : 'Copy failed.', ok ? 'success' : 'error');
+      });
+    });
+    host.querySelectorAll('[data-ask-rep]').forEach(btn => btn.addEventListener('click', () => {
+      _pendingRevokeReportJobId = btn.dataset.askRep;
+      _renderReportsList();
+    }));
+    host.querySelectorAll('[data-cancel-rep]').forEach(btn => btn.addEventListener('click', () => {
+      _pendingRevokeReportJobId = null;
+      _renderReportsList();
+    }));
+    host.querySelectorAll('[data-confirm-rep]').forEach(btn => btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await _api(`/api/v1/reports/${encodeURIComponent(btn.dataset.confirmRep)}/revoke`, { method: 'POST' });
+        _pendingRevokeReportJobId = null;
+        _setStatus('ws-reports-status', 'Report revoked and purged.', 'success');
+        await loadWorkspaceReports(true);
+        await loadAuditLogs();
+      } catch (err) {
+        btn.disabled = false;
+        _setStatus('ws-reports-status', err.message, 'error');
+      }
+    }));
+  }
+
+  async function loadWorkspaceReports(reset = true) {
+    if (!_activeWsId) {
+      _reportsItems = [];
+      _reportsCursor = null;
+      _renderReportsList();
+      return;
+    }
+    if (reset) {
+      _reportsItems = [];
+      _reportsCursor = null;
+    }
+    _setStatus('ws-reports-status', 'Loading reports…');
+    try {
+      const qs = new URLSearchParams({ limit: '20' });
+      if (!reset && _reportsCursor) qs.set('cursor', _reportsCursor);
+      const data = await _api(`/api/v1/workspaces/${encodeURIComponent(_activeWsId)}/reports?${qs.toString()}`);
+      const batch = Array.isArray(data.reports) ? data.reports : [];
+      _reportsItems = reset ? batch : _reportsItems.concat(batch);
+      _reportsCursor = data.next_cursor || null;
+      _setStatus('ws-reports-status', '');
+      _renderReportsList();
+    } catch (err) {
+      _setStatus('ws-reports-status', err.message, 'error');
+      _renderReportsList();
     }
   }
 
@@ -1045,7 +1178,7 @@
         loadApiKeys(),
         loadMyInvites(),
       ]);
-      await loadAuditLogs();
+      await Promise.allSettled([loadAuditLogs(), loadWorkspaceReports(true)]);
       const failures = results.filter(r => r.status === 'rejected');
       if (failures.length) {
         _showErrorBanner(`${failures.length} workspace section(s) failed to load. Check your connection and retry.`);
@@ -1109,10 +1242,13 @@
       _activeWsId = e.target.value;
       _syncActiveWorkspaceBar();
       loadAuditLogs();
+      loadWorkspaceReports(true);
       window.dispatchEvent(new CustomEvent('autolysis:active-workspace-changed', {
         detail: { workspaceId: _activeWsId, role: _wsById(_activeWsId)?.role || 'viewer' },
       }));
     });
+    document.getElementById('ws-reports-refresh-btn')?.addEventListener('click', () => loadWorkspaceReports(true));
+    document.getElementById('ws-reports-load-more')?.addEventListener('click', () => loadWorkspaceReports(false));
 
     document.getElementById('ws-audit-view-personal')?.addEventListener('click', () => {
       _auditView = 'personal';

@@ -152,8 +152,14 @@ def _ensure_postgres_schema(pool):
         """,
         "ALTER TABLE autolysis_reports ADD COLUMN IF NOT EXISTS parquet_object_key TEXT",
         "ALTER TABLE autolysis_reports ADD COLUMN IF NOT EXISTS parquet_bytes INTEGER",
+        "ALTER TABLE autolysis_jobs ADD COLUMN IF NOT EXISTS workspace_id TEXT",
+        "ALTER TABLE autolysis_jobs ADD COLUMN IF NOT EXISTS created_by TEXT",
+        "ALTER TABLE autolysis_reports ADD COLUMN IF NOT EXISTS workspace_id TEXT",
+        "ALTER TABLE autolysis_reports ADD COLUMN IF NOT EXISTS created_by TEXT",
         "CREATE INDEX IF NOT EXISTS autolysis_jobs_expiry_idx ON autolysis_jobs (expires_at)",
+        "CREATE INDEX IF NOT EXISTS autolysis_jobs_ws_idx ON autolysis_jobs (workspace_id) WHERE workspace_id IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS autolysis_reports_expiry_idx ON autolysis_reports (expires_at)",
+        "CREATE INDEX IF NOT EXISTS autolysis_reports_ws_created_idx ON autolysis_reports (workspace_id, created_at DESC, job_id DESC) WHERE workspace_id IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS autolysis_reports_share_token_idx ON autolysis_reports (share_token)",
     )
     # Use the direct URL for DDL when Neon supplied one. Runtime traffic keeps
@@ -169,8 +175,18 @@ def _ensure_postgres_schema(pool):
 
 
 def _postgres_cleanup(connection):
-    connection.execute("DELETE FROM autolysis_reports WHERE expires_at <= NOW()")
-    connection.execute("DELETE FROM autolysis_jobs WHERE expires_at <= NOW()")
+    # Transaction-scoped advisory lock (safe on Neon PgBouncer transaction pooling).
+    got_lock = connection.execute("SELECT pg_try_advisory_xact_lock(hashtext('autolysis:lazy_purge'))").fetchone()
+    if not got_lock or not got_lock[0]:
+        return
+    connection.execute(
+        "DELETE FROM autolysis_reports WHERE ctid IN "
+        "(SELECT ctid FROM autolysis_reports WHERE expires_at <= NOW() LIMIT 50)"
+    )
+    connection.execute(
+        "DELETE FROM autolysis_jobs WHERE ctid IN "
+        "(SELECT ctid FROM autolysis_jobs WHERE expires_at <= NOW() LIMIT 50)"
+    )
 
 
 def _postgres_job(row) -> dict:
@@ -179,6 +195,9 @@ def _postgres_job(row) -> dict:
         "file_format": row[4], "created_at": row[5].isoformat(),
         "completed_at": row[6].isoformat() if row[6] else None, "error_msg": row[7],
         "progress": row[8], "progress_label": row[9],
+        "workspace_id": row[10] if len(row) > 10 else None,
+        "created_by": row[11] if len(row) > 11 else row[1],
+        "expires_at": row[12].isoformat() if len(row) > 12 and row[12] else None,
     }
 
 
@@ -190,6 +209,9 @@ def _postgres_report(row) -> dict:
         "anomaly_data": json.dumps(row[8]), "created_at": row[9].isoformat(),
         "parquet_object_key": row[10] if len(row) > 10 else None,
         "parquet_bytes": row[11] if len(row) > 11 else None,
+        "workspace_id": row[12] if len(row) > 12 else None,
+        "created_by": row[13] if len(row) > 13 else row[1],
+        "expires_at": row[14].isoformat() if len(row) > 14 and row[14] else None,
     }
 
 
@@ -197,10 +219,11 @@ def _key(kind: str, identifier: str) -> str:
     return f"autolysis:phase1:{kind}:{identifier}"
 
 
-def _write(kind: str, identifier: str, value: dict):
+def _write(kind: str, identifier: str, value: dict, ttl_seconds: int | None = None):
+    ttl = int(ttl_seconds) if ttl_seconds and ttl_seconds > 0 else TRANSIENT_TTL_SECONDS
     client = _get_transient_redis()
     if client:
-        client.setex(_key(kind, identifier), TRANSIENT_TTL_SECONDS, json.dumps(value, default=str))
+        client.setex(_key(kind, identifier), ttl, json.dumps(value, default=str))
     else:
         _mock_store.setdefault(kind, {})[identifier] = value
 
@@ -212,14 +235,23 @@ def _read(kind: str, identifier: str) -> dict | None:
         return json.loads(raw) if raw else None
     value = _mock_store.get(kind, {}).get(identifier)
     if value:
-        created = value.get("created_at", "")
-        try:
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(created)).total_seconds()
-            if age > TRANSIENT_TTL_SECONDS:
-                _mock_store[kind].pop(identifier, None)
-                return None
-        except (TypeError, ValueError):
-            pass
+        exp_iso = value.get("expires_at")
+        if exp_iso:
+            try:
+                if datetime.now(timezone.utc) >= datetime.fromisoformat(exp_iso):
+                    _mock_store[kind].pop(identifier, None)
+                    return None
+            except (TypeError, ValueError):
+                pass
+        else:
+            created = value.get("created_at", "")
+            try:
+                age = (datetime.now(timezone.utc) - datetime.fromisoformat(created)).total_seconds()
+                if age > TRANSIENT_TTL_SECONDS:
+                    _mock_store[kind].pop(identifier, None)
+                    return None
+            except (TypeError, ValueError):
+                pass
     return value
 
 
@@ -227,15 +259,28 @@ def _owner_matches(value: dict | None, owner_id: str | None) -> bool:
     return bool(value and (owner_id is None or value.get("owner_id") == owner_id))
 
 
-def create_job(job_id: str, filename: str, file_format: str, owner_id: str = "local-dev") -> dict:
+def create_job(
+    job_id: str,
+    filename: str,
+    file_format: str,
+    owner_id: str = "local-dev",
+    workspace_id: str | None = None,
+    created_by: str | None = None,
+    expires_at: datetime | None = None,
+) -> dict:
     now = datetime.now(timezone.utc)
+    exp = expires_at if expires_at is not None else (now + timedelta(seconds=TRANSIENT_TTL_SECONDS))
+    creator = created_by or owner_id
     job = {
         "id": job_id,
         "owner_id": owner_id,
+        "workspace_id": workspace_id,
+        "created_by": creator,
         "status": "pending",
         "filename": filename,
         "file_format": file_format,
         "created_at": now.isoformat(),
+        "expires_at": exp.isoformat(),
         "completed_at": None,
         "error_msg": None,
         "progress": 0,
@@ -248,17 +293,18 @@ def create_job(job_id: str, filename: str, file_format: str, owner_id: str = "lo
             connection.execute(
                 """
                 INSERT INTO autolysis_jobs
-                    (id, owner_id, status, filename, file_format, created_at, expires_at)
-                VALUES (%s, %s, 'pending', %s, %s, %s, %s)
+                    (id, owner_id, workspace_id, created_by, status, filename, file_format, created_at, expires_at)
+                VALUES (%s, %s, %s, %s, 'pending', %s, %s, %s, %s)
                 ON CONFLICT (id) DO UPDATE SET owner_id = EXCLUDED.owner_id,
+                    workspace_id = EXCLUDED.workspace_id, created_by = EXCLUDED.created_by,
                     filename = EXCLUDED.filename, file_format = EXCLUDED.file_format,
                     created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at
                 """,
-                (job_id, owner_id, filename, file_format, now,
-                 now + timedelta(seconds=TRANSIENT_TTL_SECONDS)),
+                (job_id, owner_id, workspace_id, creator, filename, file_format, now, exp),
             )
         return job
-    _write("jobs", job_id, job)
+    ttl_s = max(60, int((exp - now).total_seconds()))
+    _write("jobs", job_id, job, ttl_seconds=ttl_s)
     return job
 
 
@@ -356,7 +402,7 @@ def get_job(job_id: str, owner_id: str | None = None) -> dict | None:
     if pool:
         query = (
             "SELECT id, owner_id, status, filename, file_format, created_at, "
-            "completed_at, error_msg, progress, progress_label "
+            "completed_at, error_msg, progress, progress_label, workspace_id, created_by, expires_at "
             "FROM autolysis_jobs WHERE id = %s AND expires_at > NOW()"
         )
         params = [job_id]
@@ -370,15 +416,26 @@ def get_job(job_id: str, owner_id: str | None = None) -> dict | None:
     return job if _owner_matches(job, owner_id) else None
 
 
-def save_report(job_id: str, report_data: dict, owner_id: str = "local-dev") -> str:
-    """Save report only in transient state; no Firestore or file persistence."""
+def save_report(
+    job_id: str,
+    report_data: dict,
+    owner_id: str = "local-dev",
+    workspace_id: str | None = None,
+    created_by: str | None = None,
+    expires_at: datetime | None = None,
+) -> str:
+    """Save report with optional opt-in workspace binding and server-capped expiry."""
     share_token = ""
     if os.getenv("REPORT_SHARING_ENABLED", "false").lower() == "true":
         share_token = _generate_share_token()
     now = datetime.now(timezone.utc)
+    exp = expires_at if expires_at is not None else (now + timedelta(seconds=TRANSIENT_TTL_SECONDS))
+    creator = created_by or owner_id
     report = {
         "id": job_id,
         "owner_id": owner_id,
+        "workspace_id": workspace_id,
+        "created_by": creator,
         "share_token": share_token,
         "filename": report_data.get("filename", ""),
         "readme": report_data.get("readme", ""),
@@ -390,6 +447,7 @@ def save_report(job_id: str, report_data: dict, owner_id: str = "local-dev") -> 
         "parquet_object_key": report_data.get("parquet_object_key"),
         "parquet_bytes": report_data.get("parquet_bytes"),
         "created_at": now.isoformat(),
+        "expires_at": exp.isoformat(),
     }
     pool = _get_postgres_pool()
     if pool:
@@ -397,12 +455,13 @@ def save_report(job_id: str, report_data: dict, owner_id: str = "local-dev") -> 
             connection.execute(
                 """
                 INSERT INTO autolysis_reports
-                    (job_id, owner_id, share_token, filename, readme, charts_json,
+                    (job_id, owner_id, workspace_id, created_by, share_token, filename, readme, charts_json,
                      summary_context, column_info, anomaly_data,
                      parquet_object_key, parquet_bytes, created_at, expires_at)
-                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb,
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb,
                         %s::jsonb, %s, %s, %s, %s)
                 ON CONFLICT (job_id) DO UPDATE SET owner_id = EXCLUDED.owner_id,
+                    workspace_id = EXCLUDED.workspace_id, created_by = EXCLUDED.created_by,
                     share_token = EXCLUDED.share_token, filename = EXCLUDED.filename,
                     readme = EXCLUDED.readme, charts_json = EXCLUDED.charts_json,
                     summary_context = EXCLUDED.summary_context,
@@ -412,17 +471,17 @@ def save_report(job_id: str, report_data: dict, owner_id: str = "local-dev") -> 
                     created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at
                 """,
                 (
-                    job_id, owner_id, share_token or None, report["filename"],
+                    job_id, owner_id, workspace_id, creator, share_token or None, report["filename"],
                     report["readme"], report["charts_json"], report["summary_context"],
                     report["column_info"], report["anomaly_data"],
-                    report["parquet_object_key"], report["parquet_bytes"], now,
-                    now + timedelta(seconds=TRANSIENT_TTL_SECONDS),
+                    report["parquet_object_key"], report["parquet_bytes"], now, exp,
                 ),
             )
         return share_token
-    _write("reports", job_id, report)
+    ttl_s = max(60, int((exp - now).total_seconds()))
+    _write("reports", job_id, report, ttl_seconds=ttl_s)
     if share_token:
-        _write("tokens", share_token, {"job_id": job_id})
+        _write("tokens", share_token, {"job_id": job_id}, ttl_seconds=ttl_s)
     return share_token
 
 
@@ -432,7 +491,7 @@ def get_report_by_job(job_id: str, owner_id: str | None = None) -> dict | None:
         query = (
             "SELECT job_id, owner_id, share_token, filename, readme, charts_json, "
             "summary_context, column_info, anomaly_data, created_at, "
-            "parquet_object_key, parquet_bytes "
+            "parquet_object_key, parquet_bytes, workspace_id, created_by, expires_at "
             "FROM autolysis_reports WHERE job_id = %s AND expires_at > NOW()"
         )
         params = [job_id]
@@ -456,7 +515,7 @@ def get_report_by_token(share_token: str) -> dict | None:
                 """
                 SELECT job_id, owner_id, share_token, filename, readme, charts_json,
                        summary_context, column_info, anomaly_data, created_at,
-                       parquet_object_key, parquet_bytes
+                       parquet_object_key, parquet_bytes, workspace_id, created_by, expires_at
                 FROM autolysis_reports
                 WHERE share_token = %s AND expires_at > NOW()
                 """,
@@ -465,6 +524,224 @@ def get_report_by_token(share_token: str) -> dict | None:
         return _postgres_report(row) if row else None
     token = _read("tokens", share_token)
     return get_report_by_job(token.get("job_id")) if token else None
+
+
+def _report_summary_from_dict(rec: dict, metrics_applied: list[dict] | None = None) -> dict:
+    raw_applied = metrics_applied
+    if raw_applied is None:
+        try:
+            ctx = json.loads(rec.get("summary_context") or "{}")
+            raw_applied = ctx.get("metrics_applied") if isinstance(ctx, dict) else []
+        except Exception:
+            raw_applied = []
+    safe_applied = [
+        {"slug": m.get("slug"), "label": m.get("label"), "unit": m.get("unit")}
+        for m in (raw_applied or [])
+        if isinstance(m, dict)
+    ]
+    return {
+        "job_id": rec.get("id") or rec.get("job_id"),
+        "workspace_id": rec.get("workspace_id"),
+        "filename": rec.get("filename", ""),
+        "created_by": rec.get("created_by") or rec.get("owner_id"),
+        "created_at": rec.get("created_at"),
+        "expires_at": rec.get("expires_at"),
+        "share_token": rec.get("share_token") or "",
+        "share_enabled": bool(rec.get("share_token")),
+        "metrics_applied": safe_applied,
+        "metrics_count": len(safe_applied),
+    }
+
+
+def count_workspace_reports(workspace_id: str) -> int:
+    pool = _get_postgres_pool()
+    if pool:
+        with pool.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM autolysis_reports WHERE workspace_id = %s AND expires_at > NOW()",
+                (workspace_id,),
+            ).fetchone()
+        return int(row[0] if row else 0)
+    now = datetime.now(timezone.utc)
+    cnt = 0
+    for rec in list(_mock_store.get("reports", {}).values()):
+        if rec.get("workspace_id") != workspace_id:
+            continue
+        exp = rec.get("expires_at")
+        if exp:
+            try:
+                if datetime.fromisoformat(exp) <= now:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        cnt += 1
+    return cnt
+
+
+def list_workspace_reports(workspace_id: str, limit: int = 20, cursor: str | None = None) -> tuple[list[dict], str | None]:
+    """Keyset-paginated summary-only workspace reports (never returns charts_json or readme)."""
+    import base64
+    lim = max(1, min(50, int(limit)))
+    cur_dt = None
+    cur_id = None
+    if cursor:
+        try:
+            decoded = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+            ts_s, jid = decoded.split("|", 1)
+            cur_dt = datetime.fromisoformat(ts_s)
+            cur_id = jid
+        except Exception:
+            cur_dt = None
+            cur_id = None
+
+    def _encode_cursor(ts_iso: str, jid: str) -> str:
+        return base64.urlsafe_b64encode(f"{ts_iso}|{jid}".encode("utf-8")).decode("ascii")
+
+    pool = _get_postgres_pool()
+    if pool:
+        with pool.connection() as conn:
+            _postgres_cleanup(conn)
+            if cur_dt is not None and cur_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT job_id, workspace_id, filename, created_by, owner_id,
+                           created_at, expires_at, share_token,
+                           COALESCE(summary_context->'metrics_applied', '[]'::jsonb)
+                    FROM autolysis_reports
+                    WHERE workspace_id = %s AND expires_at > NOW()
+                      AND (created_at, job_id) < (%s, %s)
+                    ORDER BY created_at DESC, job_id DESC
+                    LIMIT %s
+                    """,
+                    (workspace_id, cur_dt, cur_id, lim + 1),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT job_id, workspace_id, filename, created_by, owner_id,
+                           created_at, expires_at, share_token,
+                           COALESCE(summary_context->'metrics_applied', '[]'::jsonb)
+                    FROM autolysis_reports
+                    WHERE workspace_id = %s AND expires_at > NOW()
+                    ORDER BY created_at DESC, job_id DESC
+                    LIMIT %s
+                    """,
+                    (workspace_id, lim + 1),
+                ).fetchall()
+        has_more = len(rows) > lim
+        rows = rows[:lim]
+        items = [
+            _report_summary_from_dict(
+                {
+                    "job_id": r[0], "workspace_id": r[1], "filename": r[2],
+                    "created_by": r[3] or r[4], "owner_id": r[4],
+                    "created_at": r[5].isoformat(), "expires_at": r[6].isoformat(),
+                    "share_token": r[7] or "",
+                },
+                metrics_applied=r[8] if isinstance(r[8], list) else [],
+            )
+            for r in rows
+        ]
+        next_cur = _encode_cursor(items[-1]["created_at"], items[-1]["job_id"]) if has_more and items else None
+        return items, next_cur
+
+    now = datetime.now(timezone.utc)
+    records = []
+    for rec in list(_mock_store.get("reports", {}).values()):
+        if rec.get("workspace_id") != workspace_id:
+            continue
+        exp = rec.get("expires_at")
+        if exp:
+            try:
+                if datetime.fromisoformat(exp) <= now:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        c_iso = rec.get("created_at") or ""
+        try:
+            c_dt = datetime.fromisoformat(c_iso)
+        except (TypeError, ValueError):
+            c_dt = now
+        jid = rec.get("id") or ""
+        if cur_dt is not None and cur_id is not None and (c_dt, jid) >= (cur_dt, cur_id):
+            continue
+        records.append((c_dt, jid, rec))
+    records.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    has_more = len(records) > lim
+    page = records[:lim]
+    items = [_report_summary_from_dict(r) for _, _, r in page]
+    next_cur = _encode_cursor(items[-1]["created_at"], items[-1]["job_id"]) if has_more and items else None
+    return items, next_cur
+
+
+def count_reports_shortened_by_retention(workspace_id: str, new_days: int) -> int:
+    pool = _get_postgres_pool()
+    if pool:
+        with pool.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) FROM autolysis_reports
+                WHERE workspace_id = %s AND expires_at > NOW()
+                  AND expires_at > created_at + make_interval(days => %s)
+                """,
+                (workspace_id, int(new_days)),
+            ).fetchone()
+        return int(row[0] if row else 0)
+    now = datetime.now(timezone.utc)
+    cnt = 0
+    for rec in list(_mock_store.get("reports", {}).values()):
+        if rec.get("workspace_id") != workspace_id:
+            continue
+        try:
+            c_dt = datetime.fromisoformat(rec["created_at"])
+            e_dt = datetime.fromisoformat(rec["expires_at"])
+            if e_dt > now and e_dt > c_dt + timedelta(days=int(new_days)):
+                cnt += 1
+        except Exception:
+            pass
+    return cnt
+
+
+def shorten_workspace_reports_retention(workspace_id: str, new_days: int) -> int:
+    pool = _get_postgres_pool()
+    if pool:
+        with pool.connection() as conn:
+            cur = conn.execute(
+                """
+                UPDATE autolysis_reports
+                SET expires_at = LEAST(expires_at, created_at + make_interval(days => %s))
+                WHERE workspace_id = %s AND expires_at > NOW()
+                  AND expires_at > created_at + make_interval(days => %s)
+                """,
+                (int(new_days), workspace_id, int(new_days)),
+            )
+            conn.execute(
+                """
+                UPDATE autolysis_jobs
+                SET expires_at = LEAST(expires_at, created_at + make_interval(days => %s))
+                WHERE workspace_id = %s AND expires_at > NOW()
+                  AND expires_at > created_at + make_interval(days => %s)
+                """,
+                (int(new_days), workspace_id, int(new_days)),
+            )
+            return cur.rowcount
+    now = datetime.now(timezone.utc)
+    updated = 0
+    for store_name in ("reports", "jobs"):
+        for rec in list(_mock_store.get(store_name, {}).values()):
+            if rec.get("workspace_id") != workspace_id:
+                continue
+            try:
+                c_dt = datetime.fromisoformat(rec["created_at"])
+                e_dt = datetime.fromisoformat(rec["expires_at"])
+                target = c_dt + timedelta(days=int(new_days))
+                if e_dt > now and e_dt > target:
+                    rec["expires_at"] = min(e_dt, target).isoformat()
+                    if store_name == "reports":
+                        updated += 1
+            except Exception:
+                pass
+    return updated
 
 
 def _generate_share_token(length: int = 16) -> str:

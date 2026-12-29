@@ -21,9 +21,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from datetime import datetime, timedelta, timezone
 from flask import send_file
 from jobs.job_queue import submit_job, JobCapacityError
-from models.db import get_job, get_report_by_job, get_report_by_token, cancel_job
+from models.db import get_job, get_report_by_job, get_report_by_token, cancel_job, count_workspace_reports
 from services.llm import (
     chat_with_data,
     chat_with_data_stream,
@@ -48,7 +49,16 @@ from services.messy_preflight import parse_preflight_fixes
 from services.recipe_export import generate_recipe
 from services.badge import build_receipt_data, render_verified_badge_svg
 from services.storage import storage_repo
-from models.repositories import PLAN_LIMITS, usage_repo, billing_repo
+from models.repositories import (
+    PLAN_LIMITS,
+    ROLE_RANK,
+    WORKSPACE_REPORT_CAPS,
+    authorize_report_access,
+    billing_repo,
+    effective_workspace_retention_days,
+    usage_repo,
+    workspaces_repo,
+)
 from services.billing.base import billing_enabled
 from services.agent import agent_chat
 from services.auth import require_auth, auth_required, allow_guest_demo, current_user, get_or_create_guest_uid, grant_guest_demo_job
@@ -164,7 +174,7 @@ def start_request_context():
                         target_job_id = str(body_json.get("job_id") or "").strip() or None
                 if not target_job_id:
                     return jsonify({"error": "Workspace-bound API key requires a matching workspace job_id."}), 403
-                rec = get_job(target_job_id) or get_report_by_job(target_job_id, user["uid"])
+                rec = get_job(target_job_id) or get_report_by_job(target_job_id)
                 if not rec or rec.get("workspace_id") != bound_ws:
                     return jsonify({"error": "API key is bound to a different workspace and cannot access this job."}), 403
 
@@ -946,6 +956,48 @@ def submit():
                 except OSError:
                     pass
             return jsonify({"error": str(e)}), 400
+
+    # Opt-in persistent workspace save (defaults strictly to 2-hr ephemeral).
+    save_mode = (request.form.get("save_mode") or "ephemeral").strip().lower()
+    if save_mode not in {"ephemeral", "workspace"}:
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        return jsonify({"error": "Invalid save_mode. Expected 'ephemeral' or 'workspace'."}), 400
+    target_ws_id = (request.form.get("workspace_id") or "").strip() or None
+    apply_metrics = (request.form.get("apply_metrics") or "true").strip().lower() != "false"
+    expires_at_override = None
+    if save_mode == "workspace":
+        def _cleanup_temp():
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except OSError:
+                    pass
+        if g.current_user.get("auth_type") == "guest_demo":
+            _cleanup_temp()
+            return jsonify({"error": "Sign in to save reports to a workspace."}), 403
+        if not target_ws_id:
+            _cleanup_temp()
+            return jsonify({"error": "workspace_id is required when save_mode is 'workspace'."}), 400
+        role = workspaces_repo.get_member_role(target_ws_id, g.current_user["uid"])
+        if role is None or ROLE_RANK.get(role, 0) < ROLE_RANK["editor"]:
+            _cleanup_temp()
+            return jsonify({"error": "Requires Editor, Admin, or Owner role to save reports to this workspace."}), 403
+        ent_ws = billing_repo.get_entitlement(g.current_user["uid"])
+        ws_cap = WORKSPACE_REPORT_CAPS.get(ent_ws["plan_tier"], WORKSPACE_REPORT_CAPS["free"])
+        if ws_cap is not None and count_workspace_reports(target_ws_id) >= ws_cap:
+            _cleanup_temp()
+            return jsonify({"error": f"Workspace saved report limit reached ({ws_cap}). Delete old reports or upgrade."}), 402
+        ws_list = workspaces_repo.list_for_user(g.current_user["uid"])
+        ws_rec = next((w for w in ws_list if w["id"] == target_ws_id), None)
+        ws_days = effective_workspace_retention_days((ws_rec or {}).get("retention_days", 7), ent_ws["plan_tier"])
+        expires_at_override = datetime.now(timezone.utc) + timedelta(days=ws_days)
+    else:
+        target_ws_id = None
+
     reserved_credit = False
     if billing_enabled():
         ent_res = billing_repo.reserve_job_entitlement(g.current_user["uid"], job_id)
@@ -976,9 +1028,18 @@ def submit():
             submit_kwargs["cleaning_recipe"] = cleaning_recipe
         if preflight_fixes is not None:
             submit_kwargs["preflight_fixes"] = preflight_fixes
+        if save_mode == "workspace" and target_ws_id:
+            submit_kwargs["save_mode"] = "workspace"
+            submit_kwargs["workspace_id"] = target_ws_id
+            submit_kwargs["apply_metrics"] = apply_metrics
+            submit_kwargs["expires_at"] = expires_at_override
         submitted_job_id = submit_job(file_path, filename, ext, **submit_kwargs)
-        logger.info("analysis_submitted", job_id=submitted_job_id, filename=filename, cleaning=enable_cleaning)
-        return jsonify({"job_id": submitted_job_id}), 202
+        logger.info("analysis_submitted", job_id=submitted_job_id, filename=filename, cleaning=enable_cleaning, save_mode=save_mode)
+        return jsonify({
+            "job_id": submitted_job_id,
+            "save_mode": save_mode,
+            "workspace_id": target_ws_id,
+        }), 202
     except JobCapacityError as e:
         if reserved_credit:
             billing_repo.refund_job_credit(g.current_user["uid"], job_id, "refund_capacity_error")
@@ -1005,9 +1066,9 @@ def submit():
 @require_auth
 def job_status(job_id: str):
     """Poll job status. Returns status, progress (0-100), and label."""
-    job = get_job(job_id, g.current_user["uid"])
-    if not job:
-        return jsonify({"error": "Job not found."}), 404
+    job, status, err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="job")
+    if status != 200 or not job:
+        return jsonify({"error": err}), status
 
     response = {
         "job_id": job_id,
@@ -1027,16 +1088,16 @@ def get_result(job_id: str):
     Fetch complete analysis results once job is done.
     Returns the full report including charts JSON and share token.
     """
-    job = get_job(job_id, g.current_user["uid"])
-    if not job:
-        return jsonify({"error": "Job not found."}), 404
+    job, status, err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="job")
+    if status != 200 or not job:
+        return jsonify({"error": err}), status
 
     if job.get("status") != "done":
         return jsonify({"error": "Analysis not yet complete.", "status": job.get("status")}), 202
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Report not found."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": r_err}), r_status
 
     # Parse JSON fields
     try:
@@ -1080,6 +1141,9 @@ def get_result(job_id: str):
         "has_cleaned_csv": has_cleaned_csv,
         "share_token": report.get("share_token", ""),
         "created_at": report.get("created_at", ""),
+        "expires_at": report.get("expires_at"),
+        "workspace_id": report.get("workspace_id"),
+        "metrics_applied": context.get("metrics_applied") or [],
         "plan_tier": ent["plan_tier"],
         "unbranded_exports": bool(ent["unbranded_exports"]),
     })
@@ -1129,9 +1193,9 @@ def chat():
             "error": f"messages must contain 1–{MAX_CHAT_MESSAGES} valid messages; each must be at most {MAX_CHAT_MESSAGE_CHARS} characters."
         }), 400
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Analysis report not found. Run analysis first."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="editor", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": "Analysis report not found. Run analysis first." if r_status == 404 else r_err}), r_status
 
     try:
         context = json.loads(report.get("summary_context", "{}"))
@@ -1165,9 +1229,9 @@ def chat_stream():
     if not job_id or messages is None:
         return jsonify({"error": "job_id and a valid messages array are required."}), 400
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Analysis report not found."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="editor", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": "Analysis report not found." if r_status == 404 else r_err}), r_status
 
     try:
         context = json.loads(report.get("summary_context", "{}"))
@@ -1217,9 +1281,9 @@ def column_analyze():
     if not job_id or not isinstance(column, str) or not column.strip() or len(column) > 200:
         return jsonify({"error": "job_id and column are required."}), 400
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Report not found."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": r_err}), r_status
 
     try:
         context = json.loads(report.get("summary_context", "{}"))
@@ -1278,10 +1342,23 @@ def api_report(share_token: str):
         ctx = {}
     shape = ctx.get("shape") if isinstance(ctx.get("shape"), dict) else {}
     exec_mode = str(ctx.get("execution_mode") or "fast").lower()
+    raw_applied = ctx.get("metrics_applied") if isinstance(ctx.get("metrics_applied"), list) else []
+    # Decision #4: public share links expose KPI labels/units/matched columns only (no internal formula_sql).
+    public_metrics = [
+        {
+            "slug": m.get("slug"),
+            "label": m.get("label"),
+            "unit": m.get("unit"),
+            "matched_columns": m.get("matched_columns") or [],
+        }
+        for m in raw_applied
+        if isinstance(m, dict)
+    ]
     summary_meta = {
         "rows_analyzed": shape.get("rows"),
         "top_correlations": (ctx.get("top_correlations") or [])[:3],
         "cleaning_report": ctx.get("cleaning_report"),
+        "metrics_applied": public_metrics,
         "zero_raw_rows_sent": exec_mode in {"fast", "local_sql"},
         "recipe_hash": build_receipt_data(report, share_token, os.getenv("SITE_URL", "https://autolysis.onrender.com"))["recipe_hash"],
     }
@@ -1302,15 +1379,15 @@ def api_report(share_token: str):
 @require_auth
 def api_llm_payload(job_id: str):
     """Return the exact aggregate-only JSON payload eligible to be sent to Gemini."""
-    job = get_job(job_id, g.current_user["uid"])
-    if not job:
-        return jsonify({"error": "Job not found."}), 404
+    job, status, err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="job")
+    if status != 200 or not job:
+        return jsonify({"error": err}), status
     if job.get("status") != "done":
         return jsonify({"error": "Analysis not yet complete.", "status": job.get("status")}), 202
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Report not found."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": r_err}), r_status
 
     try:
         context = json.loads(report.get("summary_context", "{}"))
@@ -1401,9 +1478,9 @@ def chat_sql():
     if job_id:
         if not isinstance(job_id, str):
             return jsonify({"error": "Invalid job_id."}), 400
-        report = get_report_by_job(job_id, g.current_user["uid"])
-        if not report:
-            return jsonify({"error": "Analysis report not found. Run analysis first."}), 404
+        report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="editor", kind="report")
+        if r_status != 200 or not report:
+            return jsonify({"error": "Analysis report not found. Run analysis first." if r_status == 404 else r_err}), r_status
         try:
             context = json.loads(report.get("summary_context", "{}"))
         except Exception:
@@ -1466,9 +1543,9 @@ def chat_agent():
     if not job_id or not question:
         return jsonify({"error": "job_id and question are required."}), 400
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Analysis report not found. Run analysis first."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="editor", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": "Analysis report not found. Run analysis first." if r_status == 404 else r_err}), r_status
 
     try:
         context = json.loads(report.get("summary_context", "{}"))
@@ -1513,15 +1590,15 @@ def export_pdf(job_id: str):
     Returns: application/pdf download
     """
     import io
-    job = get_job(job_id, g.current_user["uid"])
-    if not job:
-        return jsonify({"error": "Job not found."}), 404
+    job, status, err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="job")
+    if status != 200 or not job:
+        return jsonify({"error": err}), status
     if job.get("status") != "done":
         return jsonify({"error": "Analysis not yet complete."}), 202
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Report not found."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": r_err}), r_status
 
     try:
         context = json.loads(report.get("summary_context", "{}"))
@@ -1555,15 +1632,15 @@ def export_cleaned_csv(job_id: str):
     import io
     import polars as pl
 
-    job = get_job(job_id, g.current_user["uid"])
-    if not job:
-        return jsonify({"error": "Job not found."}), 404
+    job, status, err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="job")
+    if status != 200 or not job:
+        return jsonify({"error": err}), status
     if job.get("status") != "done":
         return jsonify({"error": "Analysis not yet complete."}), 202
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Report not found."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": r_err}), r_status
 
     df_parquet_bytes = report.get("df_parquet")
     parquet_object_key = report.get("parquet_object_key")
@@ -1608,15 +1685,15 @@ def export_recipe(job_id: str):
     if fmt not in {"py", "ipynb", "sql"}:
         return jsonify({"error": "Unsupported recipe format. Allowed: py, ipynb, sql."}), 400
 
-    job = get_job(job_id, g.current_user["uid"])
-    if not job:
-        return jsonify({"error": "Job not found."}), 404
+    job, status, err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="job")
+    if status != 200 or not job:
+        return jsonify({"error": err}), status
     if job.get("status") != "done":
         return jsonify({"error": "Analysis not yet complete."}), 202
 
-    report = get_report_by_job(job_id, g.current_user["uid"])
-    if not report:
-        return jsonify({"error": "Report not found."}), 404
+    report, r_status, r_err = authorize_report_access(job_id, g.current_user, min_role="viewer", kind="report")
+    if r_status != 200 or not report:
+        return jsonify({"error": r_err}), r_status
 
     try:
         context = json.loads(report.get("summary_context", "{}"))

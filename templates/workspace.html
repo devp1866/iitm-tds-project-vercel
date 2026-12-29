@@ -213,15 +213,20 @@
               <h2 id="ws-reports-heading" class="ws-section-title" data-i18n="ws_reports_title">Workspace Reports</h2>
               <p class="ws-section-sub" data-i18n="ws_reports_sub">Opt-in saved team analyses live here. Home analyses remain 2-hour ephemeral unless you save them to a workspace.</p>
             </div>
-            <a href="/" class="btn btn-primary btn-sm" data-i18n="ws_back_analyze">Back to Analyzer</a>
+            <div class="ws-section-actions">
+              <button type="button" id="ws-reports-refresh-btn" class="btn btn-ghost btn-sm" data-i18n="ws_refresh">Refresh</button>
+              <a href="/" class="btn btn-primary btn-sm" data-i18n="ws_back_analyze">Back to Analyzer</a>
+            </div>
           </div>
-          <div class="ws-empty-state" id="ws-reports-empty">
-            <p class="text-muted" data-i18n="ws_reports_coming">No saved workspace reports yet. Run an analysis on Home to create ephemeral reports, or revoke any shared link by Job ID below.</p>
+          <div id="ws-reports-status" class="ws-status-line" role="status" aria-live="polite"></div>
+          <div id="ws-reports-list"></div>
+          <div class="mt-md hidden" id="ws-reports-more-wrap" style="text-align:center;">
+            <button type="button" id="ws-reports-load-more" class="btn btn-secondary btn-sm" data-i18n="ws_load_more">Load more</button>
           </div>
         </section>
 
         <section id="ws-revoke-report-section" class="card card-pad mt-md" aria-labelledby="ws-revoke-heading">
-          <details class="ws-ledger-details" open>
+          <details class="ws-ledger-details">
             <summary class="ws-ledger-summary">
               <span class="ws-ledger-chevron" aria-hidden="true">▸</span>
               <span id="ws-revoke-heading" data-i18n="ws_revoke_title">Revoke Shared Report Link</span>
@@ -353,6 +358,7 @@
               <p class="ws-section-sub" data-i18n="ws_metrics_sub">Pin shared KPI formulas (max 25 per workspace) to prevent silent AI assumptions.</p>
             </div>
             <div class="ws-section-actions">
+              <span class="badge badge-zero-rows" data-i18n="ws_metrics_auto_applied">Applied automatically in Workspace analyses &amp; chat</span>
               <span id="ws-metrics-count" class="badge badge-slate metric-count-pill">0 / 25 metrics</span>
               <span id="ws-metrics-viewer-badge" class="badge badge-slate hidden">Viewer · Read-only</span>
             </div>
@@ -362,6 +368,12 @@
             Metric labels and SQL expressions are validated as pure read-only expressions and framed strictly as untrusted reference metadata.
           </div>
           <p id="ws-metrics-viewer-note" class="ws-status-line hidden" role="note">Read-only access: only admins and editors can add or delete metrics.</p>
+          <div class="ws-template-chips mb-sm" id="ws-metric-templates">
+            <span class="text-xs text-muted" data-i18n="ws_metrics_templates">Templates:</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-kpi-template="net_revenue">Net Revenue</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-kpi-template="arpu">ARPU</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-kpi-template="churn_rate">Churn Rate</button>
+          </div>
           <form id="ws-metric-form" class="metric-form mb-md" novalidate>
             <div class="ws-inline-form">
               <div class="form-group ws-grow"><label class="form-label" for="ws-metric-label">Label</label><input id="ws-metric-label" class="form-input" type="text" maxlength="80" required placeholder="e.g. Net Revenue"></div>
@@ -371,6 +383,7 @@
             <div class="ws-inline-form mt-sm">
               <div class="form-group ws-grow"><label class="form-label" for="ws-metric-formula">Formula SQL (expression only)</label><input id="ws-metric-formula" class="form-input font-mono" dir="ltr" type="text" maxlength="240" spellcheck="false" required placeholder="SUM(mrr - refunds)"></div>
               <div class="form-group ws-grow"><label class="form-label" for="ws-metric-desc">Description</label><input id="ws-metric-desc" class="form-input" type="text" maxlength="200" placeholder="Revenue after refunds"></div>
+              <button type="button" id="ws-metric-test-btn" class="btn btn-secondary" data-i18n="ws_metrics_test_syntax">Test syntax</button>
               <button type="submit" id="ws-metric-add-btn" class="btn btn-primary">Add metric</button>
             </div>
             <span id="ws-metric-limit-hint" class="text-xs text-muted mt-sm hidden">Limit reached (25/25). Delete an unused metric to add another.</span>

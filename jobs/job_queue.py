@@ -37,12 +37,14 @@ from services.analysis import (
     _numeric_cols,
 )
 from services.visualizations import generate_smart_charts
-from services.llm import generate_story, get_llm_config
+from services.llm import compute_applied_metrics, generate_story, get_llm_config
 from services.cleaning import auto_clean
 from services.metrics import record_job_event
 from services.storage import storage_repo
 from models.db import create_job, get_job, update_job_status, save_report
-from models.repositories import usage_repo, audit_repo, billing_repo
+from models.repositories import usage_repo, audit_repo, billing_repo, metrics_repo
+
+MAX_WORKSPACE_REPORT_CHARTS_BYTES = 1_048_576
 
 logger = structlog.get_logger()
 
@@ -126,6 +128,10 @@ def submit_job(
     preflight_fixes: dict | None = None,
     job_id: str | None = None,
     reserved_credit: bool = False,
+    workspace_id: str | None = None,
+    save_mode: str = "ephemeral",
+    apply_metrics: bool = True,
+    expires_at=None,
 ) -> str:
     """
     Submit a new analysis job. Returns job_id immediately.
@@ -134,6 +140,7 @@ def submit_job(
     configured via JOB_QUEUE_MODE=auto|redis and a live worker heartbeat exists.
     """
     job_id = (job_id or "").strip() or str(uuid.uuid4())
+    eff_ws_id = workspace_id if (workspace_id and save_mode == "workspace") else None
     payload = {
         "job_id": job_id,
         "filename": filename,
@@ -144,6 +151,10 @@ def submit_job(
         "cleaning_recipe": cleaning_recipe,
         "preflight_fixes": preflight_fixes,
         "reserved_credit": bool(reserved_credit),
+        "workspace_id": eff_ws_id,
+        "save_mode": save_mode,
+        "apply_metrics": bool(apply_metrics),
+        "expires_at": expires_at.isoformat() if hasattr(expires_at, "isoformat") else expires_at,
     }
     queue = _get_redis()
     queue_mode = os.getenv("JOB_QUEUE_MODE", "thread").lower()
@@ -158,10 +169,18 @@ def submit_job(
                 use_redis_worker = False
 
     def _create_record():
-        if owner_id == "local-dev":
+        if owner_id == "local-dev" and eff_ws_id is None and expires_at is None:
             create_job(job_id, filename, file_ext)
         else:
-            create_job(job_id, filename, file_ext, owner_id=owner_id)
+            create_job(
+                job_id,
+                filename,
+                file_ext,
+                owner_id=owner_id,
+                workspace_id=eff_ws_id,
+                created_by=owner_id,
+                expires_at=expires_at,
+            )
 
     job_created = False
     if use_redis_worker:
@@ -203,7 +222,11 @@ def submit_job(
         record_job_event("submitted")
         thread = threading.Thread(
             target=_run_analysis_job,
-            args=(job_id, file_path, filename, file_ext, enable_cleaning, owner_id, sheet_name, True, cleaning_recipe, preflight_fixes, bool(reserved_credit)),
+            args=(
+                job_id, file_path, filename, file_ext, enable_cleaning, owner_id,
+                sheet_name, True, cleaning_recipe, preflight_fixes, bool(reserved_credit),
+                eff_ws_id, save_mode, bool(apply_metrics), expires_at,
+            ),
             daemon=True,
         )
         thread.start()
@@ -230,6 +253,10 @@ def _run_analysis_job(
     cleaning_recipe: dict | None = None,
     preflight_fixes: dict | None = None,
     reserved_credit: bool = False,
+    workspace_id: str | None = None,
+    save_mode: str = "ephemeral",
+    apply_metrics: bool = True,
+    expires_at=None,
 ):
     """Full analysis pipeline. Runs in a background daemon thread or worker."""
     started = time.perf_counter()
@@ -305,6 +332,14 @@ def _run_analysis_job(
         context["execution_mode"] = "fast"
         if cleaning_report:
             context["cleaning_report"] = cleaning_report
+        if workspace_id and apply_metrics:
+            try:
+                ws_metrics = metrics_repo.list_metrics(workspace_id, owner_id)
+                if ws_metrics:
+                    context["metric_definitions"] = ws_metrics
+                    context["metrics_applied"] = compute_applied_metrics(ws_metrics, context.get("columns", []))
+            except Exception as exc:
+                logger.warning("workspace_metrics_load_skipped", workspace_id=workspace_id, error=str(exc)[:120])
 
         if _check_abort():
             return
@@ -353,6 +388,20 @@ def _run_analysis_job(
             return
         # ── Stage 9: Save to Firestore ─────────────────────────────────────
         _progress(job_id, 95, "Saving report...")
+        if workspace_id:
+            try:
+                charts_len = len(json.dumps(charts))
+                if charts_len > MAX_WORKSPACE_REPORT_CHARTS_BYTES:
+                    logger.warning("workspace_charts_capped", job_id=job_id, bytes=charts_len)
+                    trimmed = []
+                    for c in charts:
+                        trimmed.append(c)
+                        if len(json.dumps(trimmed)) > MAX_WORKSPACE_REPORT_CHARTS_BYTES:
+                            trimmed.pop()
+                            break
+                    charts = trimmed
+            except Exception:
+                pass
         report_data = {
             "filename":    filename,
             "readme":      readme_full,
@@ -364,7 +413,14 @@ def _run_analysis_job(
             "parquet_object_key": parquet_object_key,
             "parquet_bytes": parquet_bytes_len,
         }
-        share_token = save_report(job_id, report_data, owner_id=owner_id)
+        share_token = save_report(
+            job_id,
+            report_data,
+            owner_id=owner_id,
+            workspace_id=workspace_id,
+            created_by=owner_id,
+            expires_at=expires_at,
+        )
 
         completed_transition = update_job_status(
             job_id, "done", progress=100, progress_label="Analysis complete!"
@@ -379,7 +435,10 @@ def _run_analysis_job(
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         record_job_event("completed", duration_ms=duration_ms)
         usage_repo.record_job_usage(owner_id, storage_bytes=len(df_parquet_b64 or ""))
-        audit_repo.log_event(owner_id, "job.completed", "job", job_id, metadata={"filename": filename})
+        audit_repo.log_event(
+            owner_id, "job.completed", "job", job_id,
+            workspace_id=workspace_id, metadata={"filename": filename, "save_mode": save_mode},
+        )
         logger.info("job_completed", job_id=job_id, share_token=share_token, duration_ms=duration_ms)
 
     except Exception as e:

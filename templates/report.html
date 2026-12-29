@@ -29,6 +29,10 @@
           <p class="results-meta" id="report-meta"></p>
         </div>
         <div class="results-actions">
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="report-kpis-btn" aria-haspopup="dialog" aria-expanded="false">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2.2" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span id="report-kpis-label">KPIs applied (0)</span>
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" id="copy-report-url-btn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             Copy Link
@@ -191,6 +195,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (window.StoryCards?.render) {
       window.StoryCards.render(data);
+    }
+    const pubKpis = Array.isArray(data.summary_meta?.metrics_applied) ? data.summary_meta.metrics_applied : [];
+    const rKpiBtn = document.getElementById('report-kpis-btn');
+    const rKpiLabel = document.getElementById('report-kpis-label');
+    if (rKpiBtn && pubKpis.length) {
+      if (rKpiLabel) rKpiLabel.textContent = `KPIs applied (${pubKpis.length})`;
+      rKpiBtn.classList.remove('hidden');
+      rKpiBtn.addEventListener('click', () => {
+        const list = pubKpis.map(m => `<li><strong>${escapeHtml(m.label || m.slug)}</strong>${m.unit ? ` (${escapeHtml(m.unit)})` : ''}</li>`).join('');
+        const pop = document.createElement('div');
+        pop.className = 'modal-overlay open';
+        pop.setAttribute('role', 'dialog');
+        pop.setAttribute('aria-modal', 'true');
+        pop.innerHTML = `<div class="modal" style="max-width:460px;"><div class="modal-header"><h3 class="modal-title">KPIs applied (${pubKpis.length})</h3><button type="button" class="btn btn-ghost btn-sm" id="rkpi-close" aria-label="Close">×</button></div><div class="modal-body"><p class="text-sm text-muted mb-sm">Workspace KPI definitions referenced in this report (internal SQL formulas are hidden on public share links).</p><ul style="padding-inline-start:18px;display:flex;flex-direction:column;gap:6px;">${list}</ul></div></div>`;
+        document.body.appendChild(pop);
+        const close = () => pop.remove();
+        pop.querySelector('#rkpi-close')?.addEventListener('click', close);
+        pop.addEventListener('click', e => { if (e.target === pop) close(); });
+        pop.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+      });
     }
 
     const grid = document.getElementById('r-charts-grid');

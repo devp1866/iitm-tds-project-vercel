@@ -330,6 +330,10 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
             <span data-i18n="btn_inspect_payload">What gets sent to AI?</span>
           </button>
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="applied-kpis-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="applied-kpis-popover">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--accent-mint)" stroke-width="2.2" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span id="applied-kpis-label">KPIs applied (0)</span>
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" id="share-report-btn" onclick="shareReport()" aria-label="Share report link">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
             Share
@@ -566,6 +570,29 @@
       <div id="preview-single-pane" role="tabpanel" aria-labelledby="preview-tab-single">
         <div id="preflight-issues-panel" class="preflight-panel hidden" role="region" aria-label="Spreadsheet preflight checks"></div>
         <div id="cleaning-checklist-panel" class="cleaning-checklist hidden"></div>
+        <div id="ws-save-optin" class="ws-save-optin hidden" role="region" aria-label="Report retention choice">
+          <div class="ws-save-radios">
+            <label class="ws-save-radio">
+              <input type="radio" name="ws-save-mode" value="ephemeral" checked>
+              <span data-i18n="ws_save_optin_ephemeral">Keep ephemeral (2h) — default</span>
+            </label>
+            <label class="ws-save-radio">
+              <input type="radio" name="ws-save-mode" value="workspace">
+              <span data-i18n="ws_save_optin_ws">Save to workspace</span>
+            </label>
+          </div>
+          <div id="ws-save-fields" class="ws-save-fields hidden">
+            <div class="form-group ws-grow">
+              <label class="form-label" for="ws-save-dest-select" data-i18n="ws_dest_label">Destination workspace</label>
+              <select id="ws-save-dest-select" class="form-input"></select>
+            </div>
+            <label class="ws-scope-chip">
+              <input type="checkbox" id="ws-save-apply-kpis" checked>
+              <span data-i18n="ws_apply_kpis">Apply workspace KPI definitions</span>
+            </label>
+          </div>
+          <p id="ws-save-note" class="text-xs text-muted mt-xs hidden"></p>
+        </div>
         <div id="schema-preview-body">
           <!-- Filled by JS -->
         </div>

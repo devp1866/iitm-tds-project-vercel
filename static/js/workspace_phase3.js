@@ -300,6 +300,58 @@
       }
     });
 
+    const KPI_TEMPLATES = {
+      net_revenue: { label: 'Net Revenue', slug: 'net_revenue', unit: 'USD', formula: 'SUM(mrr - refunds)', desc: 'Revenue after refunds' },
+      arpu: { label: 'ARPU', slug: 'arpu', unit: 'USD', formula: 'SUM(mrr) / NULLIF(COUNT(DISTINCT customer_id), 0)', desc: 'Average revenue per active customer' },
+      churn_rate: { label: 'Churn Rate', slug: 'churn_rate', unit: '%', formula: "COUNT(CASE WHEN status = 'churned' THEN 1 END) * 100.0 / NULLIF(COUNT(*), 0)", desc: 'Share of churned accounts' },
+    };
+    document.querySelectorAll('[data-kpi-template]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tpl = KPI_TEMPLATES[btn.dataset.kpiTemplate];
+        if (!tpl) return;
+        if (labelEl) labelEl.value = tpl.label;
+        if (slugEl) { slugEl.value = tpl.slug; slugTouched = true; }
+        const unitEl = document.getElementById('ws-metric-unit');
+        const formEl = document.getElementById('ws-metric-formula');
+        const descEl = document.getElementById('ws-metric-desc');
+        if (unitEl) unitEl.value = tpl.unit;
+        if (formEl) { formEl.value = tpl.formula; formEl.focus(); }
+        if (descEl) descEl.value = tpl.desc;
+        _setStatus('ws-metrics-status', 'Template loaded — adjust column names to match your dataset.', 'info');
+      });
+    });
+
+    document.getElementById('ws-metric-test-btn')?.addEventListener('click', async e => {
+      const wsId = _activeWsId();
+      const formula = document.getElementById('ws-metric-formula')?.value.trim() || '';
+      if (!formula) {
+        _setStatus('ws-metrics-status', 'Enter a SQL expression first to test syntax.', 'error');
+        return;
+      }
+      if (!wsId) {
+        _setStatus('ws-metrics-status', 'Select a workspace first.', 'error');
+        return;
+      }
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const { ok, data } = await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/metrics/validate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ formula_sql: formula }),
+        });
+        if (!ok || !data.valid) {
+          _setStatus('ws-metrics-status', data?.error || 'Invalid KPI expression.', 'error');
+        } else {
+          _setStatus('ws-metrics-status', 'Expression syntax is valid (pure read-only expression).', 'success');
+        }
+      } catch (err) {
+        _setStatus('ws-metrics-status', _errMsg(err, 'Could not validate expression.'), 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     document.getElementById('ws-metric-form')?.addEventListener('submit', async e => {
       e.preventDefault();
       const wsId = _activeWsId();

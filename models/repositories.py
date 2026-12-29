@@ -155,6 +155,38 @@ def _hash_secret(raw: str) -> str:
 # WORKSPACE & TEAM RBAC REPOSITORY
 # ─────────────────────────────────────────────────────────────────────────────
 
+ROLE_RANK = {"viewer": 1, "editor": 2, "admin": 3, "owner": 4}
+WORKSPACE_REPORT_CAPS = {
+    "free": 20,
+    "report_pack": 50,
+    "pro": 250,
+    "team": 1000,
+    "enterprise": None,
+}
+FREE_BETA_MAX_WORKSPACE_RETENTION_DAYS = 7
+
+
+class RetentionConfirmRequired(Exception):
+    """Raised when shortening workspace retention would expire existing reports sooner."""
+    def __init__(self, affected_count: int):
+        super().__init__(
+            f"Shortening retention will shorten expiry for {affected_count} existing report(s). Confirm to continue."
+        )
+        self.affected_count = affected_count
+
+
+def effective_workspace_retention_days(requested_days: int, plan_tier: str) -> int:
+    """Server-cap workspace retention to the authoritative plan tier limit."""
+    req = max(1, min(3650, int(requested_days or 7)))
+    tier = (plan_tier or "free").strip().lower()
+    if tier == "free":
+        billing_on = os.getenv("BILLING_ENABLED", "false").strip().lower() == "true"
+        plan_cap = 1 if billing_on else FREE_BETA_MAX_WORKSPACE_RETENTION_DAYS
+    else:
+        plan_cap = int(PLAN_LIMITS.get(tier, PLAN_LIMITS["free"]).get("retention_days") or FREE_BETA_MAX_WORKSPACE_RETENTION_DAYS)
+    return max(1, min(req, plan_cap))
+
+
 class WorkspaceRepository:
     def create_workspace(
         self,
@@ -337,11 +369,42 @@ class WorkspaceRepository:
         )
         return {"workspace_id": workspace_id, "owner_id": new_owner_id}
 
-    def update_retention(self, workspace_id: str, actor_id: str, retention_days: int, region: str | None = None) -> dict:
+    def update_retention(
+        self,
+        workspace_id: str,
+        actor_id: str,
+        retention_days: int,
+        region: str | None = None,
+        confirm_apply_existing: bool = False,
+    ) -> dict:
         if self.get_member_role(workspace_id, actor_id) not in {"owner", "admin"}:
             raise PermissionError("Only workspace owners or admins can update retention policies.")
         days = max(1, min(3650, int(retention_days)))
+        affected = 0
+        prev_days = days
         pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    "SELECT retention_days FROM autolysis_workspaces WHERE id = %s", (workspace_id,)
+                ).fetchone()
+                if not row:
+                    raise LookupError("Workspace not found.")
+                prev_days = int(row[0] or days)
+        else:
+            with _MEM_LOCK:
+                ws = _MEM_STATE["workspaces"].get(workspace_id)
+                if not ws:
+                    raise LookupError("Workspace not found.")
+                prev_days = int(ws.get("retention_days") or days)
+
+        if days < prev_days:
+            would_shorten = db.count_reports_shortened_by_retention(workspace_id, days)
+            if would_shorten > 0 and not confirm_apply_existing:
+                raise RetentionConfirmRequired(would_shorten)
+            if would_shorten > 0:
+                affected = db.shorten_workspace_reports_retention(workspace_id, days)
+
         if pool:
             with pool.connection() as conn:
                 if region:
@@ -361,9 +424,15 @@ class WorkspaceRepository:
                     ws["region"] = region[:40]
         AuditRepository().log_event(
             actor_id, "workspace.retention_updated", "workspace", workspace_id,
-            workspace_id=workspace_id, metadata={"retention_days": days, "region": region},
+            workspace_id=workspace_id,
+            metadata={"retention_days": days, "region": region, "affected_reports_count": affected},
         )
-        return {"workspace_id": workspace_id, "retention_days": days, "region": region}
+        return {
+            "workspace_id": workspace_id,
+            "retention_days": days,
+            "region": region,
+            "affected_reports_count": affected,
+        }
 
     def list_members(self, workspace_id: str, actor_id: str) -> list[dict]:
         if self.get_member_role(workspace_id, actor_id) is None:
@@ -1254,19 +1323,61 @@ class UsageRepository:
 # REVOCATION & DELETION WORKFLOWS
 # ─────────────────────────────────────────────────────────────────────────────
 
-def revoke_report(job_id: str, owner_id: str) -> bool:
-    """Revoke report sharing/access for an owned job immediately."""
-    report = db.get_report_by_job(job_id, owner_id)
-    if not report:
+def authorize_report_access(
+    job_id: str,
+    user: dict | None,
+    min_role: str = "viewer",
+    kind: str = "report",
+    allow_creator: bool = False,
+) -> tuple[dict | None, int, str]:
+    """Centralized authorization helper for personal & opt-in workspace jobs/reports."""
+    if not user or not user.get("uid"):
+        return None, 401, "Authentication required."
+    uid = user["uid"]
+    bound_ws = user.get("workspace_id") if user.get("auth_type") == "api_key" else None
+    rec = db.get_job(job_id) if kind == "job" else db.get_report_by_job(job_id)
+    if not rec:
+        return None, 404, "Job not found." if kind == "job" else "Report not found."
+
+    ws_id = rec.get("workspace_id")
+    owner_id = rec.get("owner_id")
+    creator_id = rec.get("created_by") or owner_id
+
+    if not ws_id:
+        # Personal ephemeral record: workspace-bound API keys cannot escape here.
+        if bound_ws:
+            return None, 403, "API key is bound to a workspace and cannot access personal records."
+        if owner_id != uid:
+            return None, 404, "Job not found." if kind == "job" else "Report not found."
+        return rec, 200, ""
+
+    # Workspace record
+    if bound_ws and bound_ws != ws_id:
+        return None, 403, "API key is bound to a different workspace."
+    if user.get("auth_type") == "guest_demo":
+        return None, 403, "Guest demo sessions cannot access workspace records."
+    if allow_creator and creator_id == uid:
+        return rec, 200, ""
+    member_role = workspaces_repo.get_member_role(ws_id, uid)
+    if member_role is None:
+        return None, 404, "Job not found." if kind == "job" else "Report not found."
+    if ROLE_RANK.get(member_role, 0) < ROLE_RANK.get(min_role, 1):
+        return None, 403, f"Requires workspace role '{min_role}' or higher."
+    return rec, 200, ""
+
+
+def revoke_report(job_id: str, owner_id: str, user: dict | None = None) -> bool:
+    """Revoke report sharing/access for an owned report or by workspace owner/admin."""
+    actor = user or {"uid": owner_id}
+    report, status, _err = authorize_report_access(job_id, actor, min_role="admin", kind="report", allow_creator=True)
+    if status != 200 or not report:
         return False
     share_token = report.get("share_token") or ""
+    ws_id = report.get("workspace_id")
     pool = db._get_postgres_pool()
     if pool:
         with pool.connection() as conn:
-            conn.execute(
-                "DELETE FROM autolysis_reports WHERE job_id = %s AND owner_id = %s",
-                (job_id, owner_id),
-            )
+            conn.execute("DELETE FROM autolysis_reports WHERE job_id = %s", (job_id,))
     else:
         db._mock_store.get("reports", {}).pop(job_id, None)
         if share_token:
@@ -1281,7 +1392,7 @@ def revoke_report(job_id: str, owner_id: str) -> bool:
         storage_repo.delete_object(parquet_key)
     except Exception as exc:
         logger.warning("storage_delete_failed", job_id=job_id, error=str(exc)[:120])
-    AuditRepository().log_event(owner_id, "report.revoked", "report", job_id)
+    AuditRepository().log_event(owner_id, "report.revoked", "report", job_id, workspace_id=ws_id)
     return True
 
 

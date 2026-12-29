@@ -5380,6 +5380,17 @@ body { min-height: 100vh; min-height: 100dvh; }
 @media (max-width: 767px) {
   .ws-quick-row, .ws-scopes-grid { grid-template-columns: 1fr; }
 }
+.ws-save-optin {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+.ws-save-radios { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+.ws-save-radio { display: inline-flex; align-items: center; gap: 7px; font-size: 0.84rem; color: var(--text-primary); cursor: pointer; }
+.ws-save-fields { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-top: 10px; }
+.ws-template-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* P0: Compact action columns & semantic table/form helpers */
 #ws-metrics-section .stats-table td:last-child,
