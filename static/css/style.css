@@ -5647,7 +5647,9 @@ body { min-height: 100vh; min-height: 100dvh; }
   #ws-secret-copy-btn, #ws-secret-dismiss-btn, .ws-mini-form .btn,
   .ws-mini-form .form-input, .ws-mini-form select,
   [data-revoke-key], [data-confirm-revoke], [data-cancel-revoke],
-  [data-del-conn], [data-del-metric] {
+  [data-del-conn], [data-confirm-del-conn], [data-cancel-del-conn],
+  [data-test-conn], [data-preview-conn], [data-analyze-conn],
+  [data-confirm-analyze-conn], [data-cancel-analyze-conn], [data-del-metric] {
     min-height: 44px;
   }
   .remove-file-btn, .chart-expand-btn, .info-popover-close,
@@ -5655,5 +5657,83 @@ body { min-height: 100vh; min-height: 100dvh; }
     min-width: 44px;
     width: 44px;
     height: 44px;
+  }
+}
+
+/* Phase 4 — Read-only connector card actions, warnings & inline confirms */
+.ws-conn-card {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ws-conn-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ws-conn-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--border-subtle);
+  margin-inline: 2px;
+}
+.ws-conn-inline-panel {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+.ws-conn-error-line {
+  color: var(--p-coral-300);
+  overflow-wrap: anywhere;
+}
+.ws-conn-warn-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+@media (max-width: 720px) {
+  .ws-conn-sep { display: none; }
+  .ws-conn-actions-row { width: 100%; }
+}
+
+/* Phase 5 — Live Razorpay Billing status bar & inline cancel confirm */
+.pricing-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.pricing-account-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.pricing-cancel-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pricing-checkout-status {
+  margin-bottom: 16px;
+  min-height: 1.4em;
+}
+@media (max-width: 640px) {
+  #pricing-cancel-sub-btn, #pricing-cancel-yes-btn, #pricing-cancel-no-btn,
+  .pricing-card [data-plan] {
+    min-height: 44px;
   }
 }

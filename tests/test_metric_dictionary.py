@@ -94,6 +94,7 @@ def test_connectors_api_fails_closed_when_disabled_or_no_crypto(monkeypatch):
 
     # Even when ENABLE_CONNECTORS=true, missing key / cryptography fails closed and Stripe rejects sk_
     monkeypatch.setenv("ENABLE_CONNECTORS", "true")
+    monkeypatch.delenv("CONNECTOR_ENCRYPTION_KEYS", raising=False)
     monkeypatch.delenv("CONNECTOR_ENCRYPTION_KEY", raising=False)
     r_sk = client.post("/api/v1/connectors", json={"workspace_id": ws_id, "kind": "stripe_ro", "label": "Bad", "credential": "sk_test_123"})
     assert r_sk.status_code == 400

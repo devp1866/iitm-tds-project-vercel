@@ -117,6 +117,7 @@ _MEM_STATE = {
     "subscriptions": {},   # owner_id -> dict
     "credits_ledger": [],  # append-only list[dict]
     "payment_events": set(),  # set[(provider, event_id)]
+    "billing_checkouts": {},  # checkout_id -> dict
     "revoked_reports": set(),
 }
 
@@ -135,6 +136,7 @@ def reset_memory_repositories() -> None:
         _MEM_STATE["subscriptions"].clear()
         _MEM_STATE["credits_ledger"].clear()
         _MEM_STATE["payment_events"].clear()
+        _MEM_STATE["billing_checkouts"].clear()
         _MEM_STATE["revoked_reports"].clear()
 
 
@@ -1057,6 +1059,7 @@ _WORKSPACE_AUDIT_ACTION_ALLOWLIST = frozenset({
     "connector.created",
     "connector.deleted",
     "connector.tested",
+    "connector.analyzed",
     "report.revoked",
     "schedule.triggered",
 })
@@ -1419,6 +1422,7 @@ def delete_user_data(owner_id: str) -> dict:
             conn.execute("DELETE FROM autolysis_workspace_members WHERE user_id = %s", (owner_id,))
             conn.execute("DELETE FROM autolysis_usage_records WHERE owner_id = %s", (owner_id,))
             conn.execute("DELETE FROM autolysis_report_credits_ledger WHERE owner_id = %s", (owner_id,))
+            conn.execute("DELETE FROM autolysis_billing_checkouts WHERE owner_id = %s", (owner_id,))
             conn.execute("DELETE FROM autolysis_subscriptions WHERE owner_id = %s", (owner_id,))
             r_conn = conn.execute("DELETE FROM autolysis_connectors WHERE owner_id = %s", (owner_id,))
             r_met = conn.execute("DELETE FROM autolysis_metric_definitions WHERE created_by = %s", (owner_id,))
@@ -1488,6 +1492,8 @@ def delete_user_data(owner_id: str) -> dict:
             for ukey in [k for k in _MEM_STATE["usage"] if k[0] == owner_id]:
                 _MEM_STATE["usage"].pop(ukey, None)
             _MEM_STATE["subscriptions"].pop(owner_id, None)
+            for cid in [k for k, v in _MEM_STATE["billing_checkouts"].items() if v.get("owner_id") == owner_id]:
+                _MEM_STATE["billing_checkouts"].pop(cid, None)
             _MEM_STATE["credits_ledger"] = [
                 e for e in _MEM_STATE["credits_ledger"] if e.get("owner_id") != owner_id
             ]
@@ -1737,7 +1743,7 @@ class MetricDictionaryRepository:
 
 
 class ConnectorRepository:
-    """Stores read-only connector metadata & Fernet-encrypted credentials (never echoed back)."""
+    """Stores read-only connector metadata & KMS/MultiFernet-encrypted credentials (never echoed back)."""
 
     def list_connectors(self, workspace_id: str, actor_id: str) -> list[dict]:
         if workspaces_repo.get_member_role(workspace_id, actor_id) is None:
@@ -1747,7 +1753,8 @@ class ConnectorRepository:
             with pool.connection() as conn:
                 rows = conn.execute(
                     """
-                    SELECT id, workspace_id, owner_id, kind, label, config_meta, active, created_at
+                    SELECT id, workspace_id, owner_id, kind, label, config_meta, active, created_at,
+                           last_tested_at, last_test_status, last_test_error
                     FROM autolysis_connectors
                     WHERE workspace_id = %s AND active = true
                     ORDER BY created_at DESC
@@ -1760,6 +1767,9 @@ class ConnectorRepository:
                     "label": r[4], "config_meta": r[5] or {}, "active": r[6],
                     "has_secret": True,
                     "created_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+                    "last_tested_at": r[8].isoformat() if r[8] and hasattr(r[8], "isoformat") else (str(r[8]) if r[8] else None),
+                    "last_test_status": r[9],
+                    "last_test_error": r[10],
                 }
                 for r in rows
             ]
@@ -1769,7 +1779,11 @@ class ConnectorRepository:
                 if v.get("workspace_id") == workspace_id and v.get("active", True):
                     safe = {k: val for k, val in v.items() if k != "encrypted_secret"}
                     safe["has_secret"] = bool(v.get("encrypted_secret"))
+                    safe.setdefault("last_tested_at", None)
+                    safe.setdefault("last_test_status", None)
+                    safe.setdefault("last_test_error", None)
                     out.append(safe)
+            out.sort(key=lambda r: r.get("created_at") or "", reverse=True)
             return out
 
     def create_connector(
@@ -1784,6 +1798,7 @@ class ConnectorRepository:
         import re as _re
         from urllib.parse import urlparse, parse_qs
         from services.connectors.base import encrypt_credential, validate_https_url, validate_safe_host
+        from services.sql_validator import validate_readonly_sql
 
         role = workspaces_repo.get_member_role(workspace_id, actor_id)
         if role not in {"owner", "admin", "editor"}:
@@ -1808,7 +1823,7 @@ class ConnectorRepository:
                     allowed_hosts={"docs.google.com", "sheets.googleapis.com"},
                     resolve_dns=False,
                 )
-            elif not _re.match(r"^[A-Za-z0-9_-]{16,120}$", secret_clean):
+            elif not _re.match(r"^[A-Za-z0-9_-]{10,128}$", secret_clean):
                 raise ValueError("Invalid Google Sheets URL or spreadsheet ID.")
         elif clean_kind == "postgres_ro":
             parsed = urlparse(secret_clean)
@@ -1819,22 +1834,36 @@ class ConnectorRepository:
                 raise ValueError("Postgres connector requires sslmode=require, verify-ca, or verify-full.")
             validate_safe_host(parsed.hostname, resolve_dns=False)
         elif clean_kind == "stripe_ro":
+            if secret_clean.startswith("sk_"):
+                raise ValueError("Secret keys (sk_...) are blocked. Use a restricted read-only key (rk_...).")
             if not _re.match(r"^rk_(test|live)_[A-Za-z0-9]{10,}$", secret_clean):
                 raise ValueError("Stripe connector strictly requires a restricted read-only key (rk_ prefix: test or live).")
 
-        encrypted = encrypt_credential(secret_clean)
+        safe_meta: dict = {}
+        raw_meta = config_meta if isinstance(config_meta, dict) else {}
+        if clean_kind == "google_sheets":
+            if isinstance(raw_meta.get("range"), str) and raw_meta["range"].strip():
+                safe_meta["range"] = _strip_ctrl(raw_meta["range"], 120)
+            gid_val = str(raw_meta.get("gid") or "").strip()
+            if gid_val.isdigit():
+                safe_meta["gid"] = gid_val
+        elif clean_kind == "postgres_ro":
+            raw_sql = str(raw_meta.get("sql") or raw_meta.get("sql_preview") or "").strip()
+            if raw_sql:
+                if len(raw_sql) > 2000:
+                    raise ValueError("Read-only SQL query must be 2000 characters or fewer.")
+                validated_sql = validate_readonly_sql(raw_sql)
+                safe_meta["sql"] = validated_sql
+                safe_meta["sql_preview"] = _strip_ctrl(validated_sql, 180)
+        elif clean_kind == "stripe_ro":
+            res_name = str(raw_meta.get("resource") or "charges").strip().lower()
+            if res_name not in {"charges", "invoices", "subscriptions", "customers", "balance_transactions"}:
+                raise ValueError(f"Unsupported Stripe resource '{res_name}'.")
+            safe_meta["resource"] = res_name
+
+        encrypted = encrypt_credential(secret_clean, aad={"workspace_id": workspace_id, "kind": clean_kind})
         conn_id = f"con_{uuid.uuid4().hex[:16]}"
         now = _now_utc()
-        allowed_meta_keys = {
-            "google_sheets": {"range"},
-            "postgres_ro": {"sql_preview"},
-            "stripe_ro": {"resource"},
-        }[clean_kind]
-        safe_meta = {
-            str(k): _strip_ctrl(v, 180)
-            for k, v in (config_meta or {}).items()
-            if isinstance(k, str) and k in allowed_meta_keys and isinstance(v, (str, int, float, bool))
-        }
         record = {
             "id": conn_id,
             "workspace_id": workspace_id,
@@ -1845,6 +1874,9 @@ class ConnectorRepository:
             "encrypted_secret": encrypted,
             "active": True,
             "created_at": now.isoformat(),
+            "last_tested_at": None,
+            "last_test_status": None,
+            "last_test_error": None,
         }
         pool = db._get_postgres_pool()
         if pool:
@@ -1867,6 +1899,119 @@ class ConnectorRepository:
         safe = {k: v for k, v in record.items() if k != "encrypted_secret"}
         safe["has_secret"] = True
         return safe
+
+    def get_connector_with_secret(
+        self,
+        workspace_id: str,
+        actor_id: str,
+        conn_id: str,
+        min_role: str = "editor",
+    ) -> tuple[dict, str]:
+        """Internal helper: load & decrypt connector secret with RBAC + lazy key rotation/re-encrypt."""
+        from services.connectors.base import decrypt_credential, encrypt_credential, needs_credential_reencrypt
+
+        role = workspaces_repo.get_member_role(workspace_id, actor_id)
+        if role is None:
+            raise PermissionError("Not a member of this workspace.")
+        if ROLE_RANK.get(role, 0) < ROLE_RANK.get(min_role, 2):
+            raise PermissionError(f"Requires workspace role '{min_role}' or higher.")
+
+        pool = db._get_postgres_pool()
+        row_dict: dict | None = None
+        enc_secret: str | None = None
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT id, workspace_id, owner_id, kind, label, config_meta, encrypted_secret,
+                           active, created_at, last_tested_at, last_test_status, last_test_error
+                    FROM autolysis_connectors
+                    WHERE id = %s AND workspace_id = %s AND active = true
+                    """,
+                    (conn_id, workspace_id),
+                ).fetchone()
+            if row:
+                row_dict = {
+                    "id": row[0], "workspace_id": row[1], "owner_id": row[2], "kind": row[3],
+                    "label": row[4], "config_meta": row[5] or {}, "active": row[7], "has_secret": bool(row[6]),
+                    "created_at": row[8].isoformat() if hasattr(row[8], "isoformat") else str(row[8]),
+                    "last_tested_at": row[9].isoformat() if row[9] and hasattr(row[9], "isoformat") else (str(row[9]) if row[9] else None),
+                    "last_test_status": row[10], "last_test_error": row[11],
+                }
+                enc_secret = row[6]
+        else:
+            with _MEM_LOCK:
+                existing = _MEM_STATE["connectors"].get(conn_id)
+                if existing and existing.get("workspace_id") == workspace_id and existing.get("active", True):
+                    row_dict = {k: val for k, val in existing.items() if k != "encrypted_secret"}
+                    row_dict["has_secret"] = bool(existing.get("encrypted_secret"))
+                    enc_secret = existing.get("encrypted_secret")
+
+        if not row_dict or not enc_secret:
+            raise LookupError("Connector not found.")
+        aad = {"workspace_id": workspace_id, "kind": row_dict["kind"]}
+        secret = decrypt_credential(enc_secret, aad=aad)
+
+        # Zero-downtime lazy re-encryption after MultiFernet rotation or Render -> OCI Vault migration.
+        if needs_credential_reencrypt(enc_secret):
+            try:
+                new_enc = encrypt_credential(secret, aad=aad)
+                if pool:
+                    with pool.connection() as conn:
+                        conn.execute(
+                            "UPDATE autolysis_connectors SET encrypted_secret = %s WHERE id = %s AND workspace_id = %s",
+                            (new_enc, conn_id, workspace_id),
+                        )
+                else:
+                    with _MEM_LOCK:
+                        if conn_id in _MEM_STATE["connectors"]:
+                            _MEM_STATE["connectors"][conn_id]["encrypted_secret"] = new_enc
+            except Exception as exc:
+                logger.warning("connector_lazy_reencrypt_failed", conn_id=conn_id, error=str(exc)[:120])
+
+        return row_dict, secret
+
+    def record_test_result(
+        self,
+        workspace_id: str,
+        conn_id: str,
+        status: str,
+        error_msg: str | None = None,
+        actor_id: str | None = None,
+    ) -> dict:
+        from services.connectors.base import sanitize_connector_error
+
+        clean_status = "ok" if status == "ok" else "error"
+        clean_err = sanitize_connector_error(error_msg, max_len=240) if (clean_status == "error" and error_msg) else None
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE autolysis_connectors
+                    SET last_tested_at = %s, last_test_status = %s, last_test_error = %s
+                    WHERE id = %s AND workspace_id = %s
+                    """,
+                    (now, clean_status, clean_err, conn_id, workspace_id),
+                )
+        else:
+            with _MEM_LOCK:
+                existing = _MEM_STATE["connectors"].get(conn_id)
+                if existing and existing.get("workspace_id") == workspace_id:
+                    existing["last_tested_at"] = now.isoformat()
+                    existing["last_test_status"] = clean_status
+                    existing["last_test_error"] = clean_err
+        if actor_id:
+            audit_repo.log_event(
+                actor_id, "connector.tested", "connector", conn_id,
+                workspace_id=workspace_id, metadata={"status": clean_status},
+            )
+        return {
+            "last_tested_at": now.isoformat(),
+            "last_test_status": clean_status,
+            "last_test_error": clean_err,
+        }
 
     def delete_connector(self, workspace_id: str, actor_id: str, conn_id: str) -> bool:
         role = workspaces_repo.get_member_role(workspace_id, actor_id)
@@ -1975,7 +2120,7 @@ class BillingRepository:
             with pool.connection() as conn:
                 srow = conn.execute(
                     """
-                    SELECT plan_tier, provider, status, current_period_end
+                    SELECT plan_tier, provider, status, current_period_end, provider_sub_id
                     FROM autolysis_subscriptions
                     WHERE owner_id = %s
                     """,
@@ -1987,6 +2132,7 @@ class BillingRepository:
                         "provider": srow[1],
                         "status": srow[2],
                         "current_period_end": srow[3],
+                        "provider_sub_id": srow[4],
                     }
                 brow = conn.execute(
                     "SELECT COALESCE(SUM(delta), 0) FROM autolysis_report_credits_ledger WHERE owner_id = %s",
@@ -2003,21 +2149,24 @@ class BillingRepository:
                     sum(int(e["delta"]) for e in _MEM_STATE["credits_ledger"] if e["owner_id"] == owner_id),
                 )
 
-        if sub and sub.get("status") == "active" and sub.get("plan_tier") in _PAID_SUB_TIERS:
+        if sub and sub.get("status") in {"active", "cancel_at_period_end"} and sub.get("plan_tier") in _PAID_SUB_TIERS:
             period_end = _parse_iso_dt(sub.get("current_period_end"))
             # Fail closed on missing or invalid subscription expiry dates.
             if period_end is not None and period_end > now:
                 tier = sub["plan_tier"]
+                canceling = sub.get("status") == "cancel_at_period_end"
                 return {
                     "owner_id": owner_id,
                     "plan_tier": tier,
-                    "status": "active",
+                    "status": "cancel_at_period_end" if canceling else "active",
                     "provider": sub.get("provider"),
                     "current_period_end": period_end.isoformat() if period_end else None,
                     "report_credits_balance": balance,
                     "unbranded_exports": True,
                     "retention_days": PLAN_LIMITS[tier]["retention_days"],
                     "has_active_subscription": True,
+                    "cancel_at_period_end": canceling,
+                    "can_cancel": bool(sub.get("provider_sub_id") and not canceling),
                 }
 
         if balance > 0:
@@ -2031,6 +2180,8 @@ class BillingRepository:
                 "unbranded_exports": True,
                 "retention_days": PLAN_LIMITS["report_pack"]["retention_days"],
                 "has_active_subscription": False,
+                "cancel_at_period_end": False,
+                "can_cancel": False,
             }
 
         return {
@@ -2043,7 +2194,192 @@ class BillingRepository:
             "unbranded_exports": False,
             "retention_days": PLAN_LIMITS["free"]["retention_days"],
             "has_active_subscription": False,
+            "cancel_at_period_end": False,
+            "can_cancel": False,
         }
+
+    def record_checkout(
+        self,
+        checkout_id: str,
+        owner_id: str,
+        provider: str,
+        kind: str,
+        sku: str,
+        currency: str,
+        amount: int,
+    ) -> dict:
+        clean_id = _strip_ctrl(checkout_id, 128)
+        clean_kind = "subscription" if kind == "subscription" else "order"
+        now = _now_utc()
+        rec = {
+            "id": clean_id,
+            "owner_id": owner_id,
+            "provider": _strip_ctrl(provider, 32).lower(),
+            "kind": clean_kind,
+            "sku": _strip_ctrl(sku, 48).lower(),
+            "currency": _strip_ctrl(currency, 8).upper(),
+            "amount": int(amount),
+            "status": "created",
+            "payment_id": None,
+            "created_at": now.isoformat(),
+            "verified_at": None,
+        }
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_billing_checkouts
+                        (id, owner_id, provider, kind, sku, currency, amount, status, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'created', %s)
+                    """,
+                    (clean_id, owner_id, rec["provider"], clean_kind, rec["sku"], rec["currency"], rec["amount"], now),
+                )
+        else:
+            with _MEM_LOCK:
+                _MEM_STATE["billing_checkouts"][clean_id] = dict(rec)
+        return rec
+
+    def get_checkout(self, checkout_id: str, owner_id: str) -> dict | None:
+        clean_id = _strip_ctrl(checkout_id, 128)
+        if not clean_id or not owner_id:
+            return None
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT id, owner_id, provider, kind, sku, currency, amount, status, payment_id, created_at, verified_at
+                    FROM autolysis_billing_checkouts
+                    WHERE id = %s AND owner_id = %s
+                    """,
+                    (clean_id, owner_id),
+                ).fetchone()
+            if not row:
+                return None
+            return {
+                "id": row[0], "owner_id": row[1], "provider": row[2], "kind": row[3],
+                "sku": row[4], "currency": row[5], "amount": int(row[6]), "status": row[7],
+                "payment_id": row[8],
+                "created_at": row[9].isoformat() if hasattr(row[9], "isoformat") else str(row[9]),
+                "verified_at": row[10].isoformat() if row[10] and hasattr(row[10], "isoformat") else (str(row[10]) if row[10] else None),
+            }
+        with _MEM_LOCK:
+            rec = _MEM_STATE["billing_checkouts"].get(clean_id)
+            return dict(rec) if rec and rec.get("owner_id") == owner_id else None
+
+    def mark_checkout_status(
+        self,
+        checkout_id: str,
+        owner_id: str,
+        status: str,
+        payment_id: str | None = None,
+    ) -> None:
+        clean_status = status if status in {"created", "verified", "failed"} else "failed"
+        now = _now_utc() if clean_status == "verified" else None
+        clean_pid = _strip_ctrl(payment_id, 128) if payment_id else None
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE autolysis_billing_checkouts
+                    SET status = %s,
+                        payment_id = COALESCE(%s, payment_id),
+                        verified_at = COALESCE(%s, verified_at)
+                    WHERE id = %s AND owner_id = %s
+                    """,
+                    (clean_status, clean_pid, now, checkout_id, owner_id),
+                )
+        else:
+            with _MEM_LOCK:
+                rec = _MEM_STATE["billing_checkouts"].get(checkout_id)
+                if rec and rec.get("owner_id") == owner_id:
+                    rec["status"] = clean_status
+                    if clean_pid:
+                        rec["payment_id"] = clean_pid
+                    if now:
+                        rec["verified_at"] = now.isoformat()
+
+    def get_active_subscription_record(self, owner_id: str) -> dict | None:
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT owner_id, plan_tier, provider, provider_sub_id, status, current_period_end
+                    FROM autolysis_subscriptions
+                    WHERE owner_id = %s
+                    """,
+                    (owner_id,),
+                ).fetchone()
+            if not row:
+                return None
+            return {
+                "owner_id": row[0], "plan_tier": row[1], "provider": row[2],
+                "provider_sub_id": row[3], "status": row[4],
+                "current_period_end": row[5].isoformat() if row[5] and hasattr(row[5], "isoformat") else row[5],
+            }
+        with _MEM_LOCK:
+            rec = _MEM_STATE["subscriptions"].get(owner_id)
+            return dict(rec) if rec else None
+
+    def mark_subscription_status(
+        self,
+        status: str,
+        owner_id: str | None = None,
+        provider_sub_id: str | None = None,
+    ) -> bool:
+        allowed = {"active", "cancel_at_period_end", "cancelled", "halted", "paused", "completed"}
+        clean_status = status if status in allowed else "cancelled"
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                if owner_id:
+                    row = conn.execute(
+                        "SELECT current_period_end, owner_id FROM autolysis_subscriptions WHERE owner_id = %s",
+                        (owner_id,),
+                    ).fetchone()
+                elif provider_sub_id:
+                    row = conn.execute(
+                        "SELECT current_period_end, owner_id FROM autolysis_subscriptions WHERE provider_sub_id = %s",
+                        (provider_sub_id,),
+                    ).fetchone()
+                else:
+                    return False
+                if not row:
+                    return False
+                period_end = _parse_iso_dt(row[0])
+                eff_status = (
+                    "cancel_at_period_end"
+                    if clean_status == "cancelled" and period_end and period_end > now
+                    else clean_status
+                )
+                conn.execute(
+                    "UPDATE autolysis_subscriptions SET status = %s, updated_at = %s WHERE owner_id = %s",
+                    (eff_status, now, row[1]),
+                )
+                return True
+        with _MEM_LOCK:
+            target = None
+            if owner_id and owner_id in _MEM_STATE["subscriptions"]:
+                target = _MEM_STATE["subscriptions"][owner_id]
+            elif provider_sub_id:
+                target = next(
+                    (s for s in _MEM_STATE["subscriptions"].values() if s.get("provider_sub_id") == provider_sub_id),
+                    None,
+                )
+            if not target:
+                return False
+            period_end = _parse_iso_dt(target.get("current_period_end"))
+            target["status"] = (
+                "cancel_at_period_end"
+                if clean_status == "cancelled" and period_end and period_end > now
+                else clean_status
+            )
+            target["updated_at"] = now.isoformat()
+            return True
 
     def grant_credits(
         self,
@@ -2351,7 +2687,7 @@ class BillingRepository:
                     ).fetchone()
                     target_tier = item["plan_tier"]
                     base_dt = now
-                    if existing_sub and existing_sub[2] == "active":
+                    if existing_sub and existing_sub[2] in {"active", "cancel_at_period_end"}:
                         prev_end = _parse_iso_dt(existing_sub[1])
                         if prev_end and prev_end > now:
                             # Refuse silent downgrade of a higher active tier.
@@ -2367,8 +2703,8 @@ class BillingRepository:
                         ON CONFLICT (owner_id) DO UPDATE SET
                             plan_tier = EXCLUDED.plan_tier,
                             provider = EXCLUDED.provider,
-                            provider_customer_id = EXCLUDED.provider_customer_id,
-                            provider_sub_id = EXCLUDED.provider_sub_id,
+                            provider_customer_id = COALESCE(EXCLUDED.provider_customer_id, autolysis_subscriptions.provider_customer_id),
+                            provider_sub_id = COALESCE(EXCLUDED.provider_sub_id, autolysis_subscriptions.provider_sub_id),
                             status = 'active',
                             current_period_end = EXCLUDED.current_period_end,
                             updated_at = EXCLUDED.updated_at
@@ -2398,7 +2734,7 @@ class BillingRepository:
                     existing_sub = _MEM_STATE["subscriptions"].get(clean_owner)
                     target_tier = item["plan_tier"]
                     base_dt = now
-                    if existing_sub and existing_sub.get("status") == "active":
+                    if existing_sub and existing_sub.get("status") in {"active", "cancel_at_period_end"}:
                         prev_end = _parse_iso_dt(existing_sub.get("current_period_end"))
                         if prev_end and prev_end > now:
                             if tier_rank.get(target_tier, 0) < tier_rank.get(existing_sub.get("plan_tier"), 0):
@@ -2409,8 +2745,8 @@ class BillingRepository:
                         "owner_id": clean_owner,
                         "plan_tier": target_tier,
                         "provider": clean_provider,
-                        "provider_customer_id": provider_customer_id,
-                        "provider_sub_id": provider_sub_id,
+                        "provider_customer_id": provider_customer_id or (existing_sub or {}).get("provider_customer_id"),
+                        "provider_sub_id": provider_sub_id or (existing_sub or {}).get("provider_sub_id"),
                         "status": "active",
                         "current_period_end": period_end.isoformat(),
                         "updated_at": now.isoformat(),

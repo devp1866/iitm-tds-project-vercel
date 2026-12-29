@@ -13,6 +13,9 @@
   let _wsList = [];
   let _p3InFlight = false;
   let _p3BootDone = false;
+  let _previewReturnFocus = null;
+  let _confirmDelConnId = '';
+  let _confirmAnalyzeConnId = '';
 
   function _esc(v) {
     if (window.escapeHtml) return window.escapeHtml(v);
@@ -112,6 +115,236 @@
     _syncRoleUi();
   }
 
+  function _fmtShortTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function _closePreviewModal() {
+    const modal = document.getElementById('ws-conn-preview-modal');
+    if (modal) modal.classList.add('hidden');
+    if (_previewReturnFocus && typeof _previewReturnFocus.focus === 'function') {
+      _previewReturnFocus.focus();
+      _previewReturnFocus = null;
+    }
+  }
+
+  function _openPreviewModal(label, preview, triggerBtn) {
+    const modal = document.getElementById('ws-conn-preview-modal');
+    const titleEl = document.getElementById('ws-conn-preview-title');
+    const tbody = document.getElementById('ws-conn-preview-tbody');
+    const warnEl = document.getElementById('ws-conn-preview-warnings');
+    const metaEl = document.getElementById('ws-conn-preview-meta');
+    if (!modal || !tbody) return;
+    _previewReturnFocus = triggerBtn || document.activeElement;
+    if (titleEl) titleEl.textContent = `Schema Preview · ${label}`;
+    const warns = Array.isArray(preview.warnings) ? preview.warnings : [];
+    if (warnEl) {
+      warnEl.classList.toggle('hidden', !warns.length);
+      warnEl.innerHTML = warns.map(w => `<div class="badge badge-warn-rows">${_esc(w)}</div>`).join('');
+    }
+    const cols = Array.isArray(preview.columns) ? preview.columns : [];
+    tbody.innerHTML = cols.length
+      ? cols.map(col => `
+          <tr>
+            <td><code dir="ltr">${_esc(col.name)}</code></td>
+            <td><span class="badge badge-slate"><bdi dir="ltr">${_esc(col.dtype)}</bdi></span></td>
+            <td>${_esc(col.null_count)}</td>
+          </tr>`).join('')
+      : '<tr><td colspan="3" class="text-muted">No columns returned in sample.</td></tr>';
+    if (metaEl) {
+      metaEl.textContent = `${cols.length} columns · ${preview.row_count_sampled ?? 0} rows sampled · ${preview.latency_ms ?? 0} ms · 0 raw rows returned`;
+    }
+    modal.classList.remove('hidden');
+    document.getElementById('ws-conn-preview-close')?.focus();
+  }
+
+  function _renderConnList(listEl, items, wsId) {
+    const isViewer = _activeRole() === 'viewer';
+    const detailsEl = document.getElementById('ws-conn-form-details');
+    if (detailsEl && _connectorsEnabled && !items.length) {
+      detailsEl.setAttribute('open', '');
+    }
+    if (!_connectorsEnabled || !items.length) {
+      listEl.innerHTML = _connectorsEnabled
+        ? '<p class="text-sm text-muted">No connectors saved in this workspace yet.</p>'
+        : '';
+      return;
+    }
+    listEl.innerHTML = items.map(c => {
+      const testStatus = c.last_test_status;
+      const testBadge = testStatus === 'ok'
+        ? `<span class="badge badge-mint">OK${c.last_tested_at ? ` · ${_esc(_fmtShortTime(c.last_tested_at))}` : ''}</span>`
+        : testStatus === 'error'
+          ? `<span class="badge badge-warn-rows">Error${c.last_tested_at ? ` · ${_esc(_fmtShortTime(c.last_tested_at))}` : ''}</span>`
+          : '<span class="badge badge-slate">Untested</span>';
+      const delBlock = _confirmDelConnId === c.id
+        ? `<span class="ws-conn-inline-panel" role="group" aria-label="Confirm delete connector">
+             <button type="button" class="btn btn-danger btn-sm" data-confirm-del-conn="${_esc(c.id)}">Confirm delete</button>
+             <button type="button" class="btn btn-ghost btn-sm" data-cancel-del-conn="1">Cancel</button>
+           </span>`
+        : `<button type="button" class="btn btn-danger btn-sm" data-del-conn="${_esc(c.id)}">Delete</button>`;
+      const analyzeBlock = _confirmAnalyzeConnId === c.id
+        ? `<div class="ws-conn-inline-panel mt-sm" role="group" aria-label="Confirm snapshot analysis">
+             <span class="text-xs text-muted">Pull a bounded snapshot into a temporary 2-hour analysis job?</span>
+             <button type="button" class="btn btn-primary btn-sm" data-confirm-analyze-conn="${_esc(c.id)}">Run snapshot</button>
+             <button type="button" class="btn btn-ghost btn-sm" data-cancel-analyze-conn="1">Cancel</button>
+           </div>`
+        : '';
+      return `
+      <div class="ws-card ws-conn-card">
+        <div class="ws-grow">
+          <div class="ws-card-name">${_esc(c.label)}</div>
+          <div class="ws-card-badges mt-sm">
+            <span class="badge badge-sky"><bdi dir="ltr">${_esc(c.kind)}</bdi></span>
+            ${c.kind === 'google_sheets' ? '<span class="badge badge-warn-rows">Link-shared CSV only</span>' : ''}
+            ${testBadge}
+            <span class="badge badge-zero-rows">Credential saved · never shown</span>
+          </div>
+          ${c.last_test_status === 'error' && c.last_test_error
+            ? `<p class="ws-conn-error-line text-xs mt-xs" role="note">${_esc(c.last_test_error)}</p>`
+            : ''}
+          ${isViewer ? '' : analyzeBlock}
+        </div>
+        ${isViewer ? '' : `
+        <div class="ws-conn-actions-row">
+          <button type="button" class="btn btn-secondary btn-sm" data-test-conn="${_esc(c.id)}">Test Connection</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-preview-conn="${_esc(c.id)}" data-conn-label="${_esc(c.label)}">Preview Schema</button>
+          <button type="button" class="btn btn-primary btn-sm" data-analyze-conn="${_esc(c.id)}">Analyze Snapshot</button>
+          <span class="ws-conn-sep" aria-hidden="true"></span>
+          ${delBlock}
+        </div>`}
+      </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('[data-test-conn]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        _setStatus('ws-conn-status', 'Testing connector (10s timeout)...', 'info');
+        try {
+          const res = await _api(`/api/v1/connectors/${encodeURIComponent(btn.dataset.testConn)}/test`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workspace_id: wsId }),
+          });
+          const warnTxt = Array.isArray(res.data?.warnings) && res.data.warnings.length
+            ? ` Warning: ${res.data.warnings.join(' ')}`
+            : '';
+          if (!res.ok || !res.data?.ok) {
+            _setStatus('ws-conn-status', `${res.data?.message || res.data?.error || 'Connection test failed.'}${warnTxt}`, 'error');
+          } else {
+            _setStatus('ws-conn-status', `${res.data.message || 'Connection OK.'} (${res.data.latency_ms ?? 0} ms)${warnTxt}`, 'success');
+          }
+          await _loadConnectors();
+        } catch (err) {
+          _setStatus('ws-conn-status', _errMsg(err, 'Connection test failed.'), 'error');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-preview-conn]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        _setStatus('ws-conn-status', 'Fetching schema metadata only...', 'info');
+        try {
+          const res = await _api(`/api/v1/connectors/${encodeURIComponent(btn.dataset.previewConn)}/preview`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workspace_id: wsId }),
+          });
+          if (!res.ok) {
+            _setStatus('ws-conn-status', res.data?.error || 'Schema preview failed.', 'error');
+            return;
+          }
+          _setStatus('ws-conn-status', 'Schema preview loaded (0 raw rows returned).', 'success');
+          _openPreviewModal(btn.dataset.connLabel || 'Connector', res.data || {}, btn);
+        } catch (err) {
+          _setStatus('ws-conn-status', _errMsg(err, 'Schema preview failed.'), 'error');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-analyze-conn]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        _confirmAnalyzeConnId = btn.dataset.analyzeConn;
+        _confirmDelConnId = '';
+        _renderConnList(listEl, items, wsId);
+      });
+    });
+    listEl.querySelectorAll('[data-cancel-analyze-conn]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        _confirmAnalyzeConnId = '';
+        _renderConnList(listEl, items, wsId);
+      });
+    });
+    listEl.querySelectorAll('[data-confirm-analyze-conn]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        _setStatus('ws-conn-status', 'Pulling bounded snapshot and starting job...', 'info');
+        try {
+          const res = await _api(`/api/v1/connectors/${encodeURIComponent(btn.dataset.confirmAnalyzeConn)}/analyze`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workspace_id: wsId, save_mode: 'ephemeral' }),
+          });
+          _confirmAnalyzeConnId = '';
+          if (!res.ok || !res.data?.job_id) {
+            _setStatus('ws-conn-status', res.data?.error || 'Could not start snapshot analysis.', 'error');
+            _renderConnList(listEl, items, wsId);
+            return;
+          }
+          const stEl = document.getElementById('ws-conn-status');
+          if (stEl) {
+            const jid = encodeURIComponent(res.data.job_id);
+            stEl.className = 'ws-status-line ws-status-success';
+            stEl.innerHTML = `Snapshot analysis queued. <a class="proof-link" href="/?job=${jid}">Open job →</a>`;
+          }
+          _renderConnList(listEl, items, wsId);
+        } catch (err) {
+          _confirmAnalyzeConnId = '';
+          _setStatus('ws-conn-status', _errMsg(err, 'Could not start snapshot analysis.'), 'error');
+          _renderConnList(listEl, items, wsId);
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-del-conn]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        _confirmDelConnId = btn.dataset.delConn;
+        _confirmAnalyzeConnId = '';
+        _renderConnList(listEl, items, wsId);
+      });
+    });
+    listEl.querySelectorAll('[data-cancel-del-conn]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        _confirmDelConnId = '';
+        _renderConnList(listEl, items, wsId);
+      });
+    });
+    listEl.querySelectorAll('[data-confirm-del-conn]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const res = await _api(`/api/v1/connectors/${encodeURIComponent(btn.dataset.confirmDelConn)}?workspace_id=${encodeURIComponent(wsId)}`, { method: 'DELETE' });
+          _confirmDelConnId = '';
+          if (!res.ok) _setStatus('ws-conn-status', res.data?.error || 'Delete failed', 'error');
+          else await _loadConnectors();
+        } catch (err) {
+          _confirmDelConnId = '';
+          _setStatus('ws-conn-status', _errMsg(err, 'Delete failed'), 'error');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+    });
+  }
+
   async function _loadConnectors() {
     const wsId = _activeWsId();
     const qs = wsId ? `?workspace_id=${encodeURIComponent(wsId)}` : '';
@@ -134,38 +367,7 @@
     const listEl = document.getElementById('ws-conn-list');
     if (!listEl) return;
     const items = Array.isArray(data.connectors) ? data.connectors : [];
-    if (!_connectorsEnabled || !items.length) {
-      listEl.innerHTML = _connectorsEnabled
-        ? '<p class="text-sm text-muted">No connectors saved in this workspace yet.</p>'
-        : '';
-      return;
-    }
-    const isViewer = _activeRole() === 'viewer';
-    listEl.innerHTML = items.map(c => `
-      <div class="ws-card">
-        <div>
-          <div class="ws-card-name">${_esc(c.label)}</div>
-          <div class="ws-card-badges mt-sm">
-            <span class="badge badge-sky"><bdi dir="ltr">${_esc(c.kind)}</bdi></span>
-            <span class="badge badge-zero-rows">Credential saved · never shown</span>
-          </div>
-        </div>
-        ${isViewer ? '' : `<button type="button" class="btn btn-danger btn-sm" data-del-conn="${_esc(c.id)}">Delete</button>`}
-      </div>`).join('');
-    listEl.querySelectorAll('[data-del-conn]').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        try {
-          const res = await _api(`/api/v1/connectors/${encodeURIComponent(btn.dataset.delConn)}?workspace_id=${encodeURIComponent(wsId)}`, { method: 'DELETE' });
-          if (!res.ok) _setStatus('ws-conn-status', res.data?.error || 'Delete failed', 'error');
-          else await _loadConnectors();
-        } catch (err) {
-          _setStatus('ws-conn-status', _errMsg(err, 'Delete failed'), 'error');
-        } finally {
-          if (btn.isConnected) btn.disabled = false;
-        }
-      });
-    });
+    _renderConnList(listEl, items, wsId);
   }
 
   async function _loadMetrics() {
@@ -250,6 +452,18 @@
     document.getElementById('conn-tab-postgres')?.addEventListener('click', e => _switchProviderTab('postgres_ro', e.currentTarget));
     document.getElementById('conn-tab-stripe')?.addEventListener('click', e => _switchProviderTab('stripe_ro', e.currentTarget));
 
+    document.getElementById('ws-conn-preview-close')?.addEventListener('click', _closePreviewModal);
+    document.getElementById('ws-conn-preview-done')?.addEventListener('click', _closePreviewModal);
+    document.getElementById('ws-conn-preview-modal')?.addEventListener('click', e => {
+      if (e.target === e.currentTarget) _closePreviewModal();
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        const modal = document.getElementById('ws-conn-preview-modal');
+        if (modal && !modal.classList.contains('hidden')) _closePreviewModal();
+      }
+    });
+
     document.getElementById('ws-conn-form')?.addEventListener('submit', async e => {
       e.preventDefault();
       const wsId = _activeWsId();
@@ -262,7 +476,8 @@
       } else if (_activeKind === 'postgres_ro') {
         label = document.getElementById('conn-pg-label')?.value.trim() || '';
         credential = document.getElementById('conn-pg-uri')?.value || '';
-        meta = { sql_preview: (document.getElementById('conn-pg-sql')?.value || '').slice(0, 180) };
+        const sqlVal = (document.getElementById('conn-pg-sql')?.value || '').trim().slice(0, 2000);
+        meta = { sql: sqlVal, sql_preview: sqlVal.slice(0, 180) };
       } else {
         label = document.getElementById('conn-stripe-label')?.value.trim() || '';
         credential = document.getElementById('conn-stripe-key')?.value.trim() || '';

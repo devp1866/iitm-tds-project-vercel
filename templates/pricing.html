@@ -48,6 +48,22 @@
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-sky)" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
       <span data-i18n="price_billing_off">Online checkout is not enabled yet. Free tier is live today; contact us to join early access for Pro, Team, or Enterprise.</span>
     </div>
+    {% else %}
+    <div id="pricing-account-bar" class="pricing-account-bar hidden" role="region" aria-label="Current subscription status">
+      <div class="pricing-account-info">
+        <span class="badge badge-mint" id="pricing-current-plan">FREE</span>
+        <span id="pricing-current-meta" class="text-sm text-muted"></span>
+      </div>
+      <div id="pricing-cancel-wrap" class="pricing-cancel-wrap hidden">
+        <button type="button" id="pricing-cancel-sub-btn" class="btn btn-ghost btn-sm">Cancel renewal</button>
+        <span id="pricing-cancel-confirm" class="ws-conn-inline-panel hidden" role="group" aria-label="Confirm subscription cancellation">
+          <span class="text-xs text-muted">Keep access until period ends?</span>
+          <button type="button" id="pricing-cancel-yes-btn" class="btn btn-danger btn-sm">Confirm cancel</button>
+          <button type="button" id="pricing-cancel-no-btn" class="btn btn-ghost btn-sm">Keep plan</button>
+        </span>
+      </div>
+    </div>
+    <div id="pricing-checkout-status" class="ws-status-line pricing-checkout-status" role="status" aria-live="polite"></div>
     {% endif %}
 
     {% set free_t = (tiers.free if tiers and tiers.free else {}) %}
@@ -175,6 +191,17 @@
 
         <div class="pricing-pack-cta">
           <div class="pricing-price-block">
+            {% if billing_enabled and billing_skus and billing_skus.report_pack %}
+            {% set rp_usd = (billing_skus.report_pack.amount_usd_cents // 100) %}
+            {% set rp_inr = (billing_skus.report_pack.amount_inr_paise // 100) %}
+            <span
+              class="pricing-amount"
+              id="pack-price"
+              dir="ltr"
+              data-usd="${{ rp_usd }}"
+              data-inr="₹{{ rp_inr }}"
+            >${{ rp_usd }}</span>
+            {% else %}
             <span
               class="pricing-amount"
               id="pack-price"
@@ -182,9 +209,10 @@
               data-usd="{{ pack_t.price_usd_label|default('$7–$9') }}"
               data-inr="{{ pack_t.price_inr_label|default('₹399–₹499') }}"
             >{{ pack_t.price_usd_label|default('$7–$9') }}</span>
+            {% endif %}
             <span class="pricing-period" id="pack-period" data-i18n="pack_period">one-time · 5 credits</span>
           </div>
-          <p class="pricing-alt-note" id="pack-note">USD · India PPP ₹399–₹499 available</p>
+          <p class="pricing-alt-note" id="pack-note">USD · India PPP {{ ('₹' ~ (billing_skus.report_pack.amount_inr_paise // 100)) if (billing_enabled and billing_skus and billing_skus.report_pack) else '₹399–₹499' }} available</p>
 
           {% if billing_enabled %}
           <button type="button" class="btn btn-primary w-full" data-plan="report_pack" data-i18n="pack_buy_cta">
@@ -223,6 +251,11 @@
 (function () {
   var cycle = 'monthly';
   var india = false;
+  window.AutolysisPricingState = {
+    getCycle: function () { return cycle; },
+    getCurrency: function () { return india ? 'INR' : 'USD'; },
+    isIndia: function () { return india; }
+  };
   function renderPrices() {
     var proEl = document.getElementById('pro-price');
     var teamEl = document.getElementById('team-price');
@@ -233,21 +266,25 @@
     if (proEl) proEl.textContent = india ? (cycle === 'annual' ? proEl.dataset.inrAnnual : proEl.dataset.inrMonthly) : (cycle === 'annual' ? proEl.dataset.annual : proEl.dataset.monthly);
     if (teamEl) teamEl.textContent = india ? (cycle === 'annual' ? teamEl.dataset.inrAnnual : teamEl.dataset.inrMonthly) : (cycle === 'annual' ? teamEl.dataset.annual : teamEl.dataset.monthly);
     if (packEl) packEl.textContent = india ? packEl.dataset.inr : packEl.dataset.usd;
-    if (proNote) proNote.textContent = (cycle === 'annual' ? 'Billed annually' : 'Billed monthly') + (india ? ' · India PPP applied' : ' · India PPP ₹499–₹699/mo available');
+    if (proNote) proNote.textContent = (cycle === 'annual' ? 'Billed annually' + (india ? ' (₹5,988/yr)' : ' ($84/yr)') : 'Billed monthly') + (india ? ' · India PPP applied' : ' · India PPP ₹499–₹699/mo available');
     if (teamNote) {
       teamNote.textContent = india
-        ? (cycle === 'annual' ? 'Billed annually in INR · 5 seats flat' : 'Flat ₹3,199/mo for up to 5 members')
-        : (cycle === 'annual' ? 'Billed annually · 5 seats flat' : 'Flat $39/mo for up to 5 members');
+        ? (cycle === 'annual' ? 'Billed annually (₹29,988/yr) · 5 seats flat' : 'Flat ₹3,199/mo for up to 5 members')
+        : (cycle === 'annual' ? 'Billed annually ($348/yr) · 5 seats flat' : 'Flat $39/mo for up to 5 members');
     }
     if (packNote) packNote.textContent = india ? 'INR · India PPP applied · No auto-renewal' : 'USD · India PPP ' + (packEl ? packEl.dataset.inr : '₹399–₹499') + ' available';
     document.getElementById('bill-monthly-btn')?.classList.toggle('active', cycle === 'monthly');
     document.getElementById('bill-monthly-btn')?.setAttribute('aria-pressed', String(cycle === 'monthly'));
     document.getElementById('bill-annual-btn')?.classList.toggle('active', cycle === 'annual');
     document.getElementById('bill-annual-btn')?.setAttribute('aria-pressed', String(cycle === 'annual'));
+    window.dispatchEvent(new CustomEvent('autolysis:pricing-changed', { detail: { cycle: cycle, currency: india ? 'INR' : 'USD' } }));
   }
   document.getElementById('bill-monthly-btn')?.addEventListener('click', function () { cycle = 'monthly'; renderPrices(); });
   document.getElementById('bill-annual-btn')?.addEventListener('click', function () { cycle = 'annual'; renderPrices(); });
   document.getElementById('pricing-india-toggle')?.addEventListener('change', function (e) { india = Boolean(e.target.checked); renderPrices(); });
 })();
 </script>
+{% if billing_enabled %}
+<script src="{{ url_for('static', filename='js/billing.js', v=asset_version) }}" defer></script>
+{% endif %}
 {% endblock %}

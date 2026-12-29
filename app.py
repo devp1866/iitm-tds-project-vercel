@@ -264,16 +264,27 @@ def add_security_headers(response):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+    rzp_on = os.getenv("BILLING_ENABLED", "false").strip().lower() == "true"
+    script_src = "'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com https://cdn.plot.ly https://cdnjs.cloudflare.com https://cdn.jsdelivr.net"
+    frame_src = "'self'"
+    connect_src = "'self' https://cdn.jsdelivr.net https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com"
+    img_src = "'self' data: blob:"
+    if rzp_on:
+        script_src += " https://checkout.razorpay.com https://cdn.razorpay.com"
+        frame_src += " https://api.razorpay.com https://checkout.razorpay.com"
+        connect_src += " https://api.razorpay.com https://lumberjack.razorpay.com"
+        img_src += " https://*.razorpay.com"
     response.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com https://cdn.plot.ly https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; "
-        "worker-src 'self' blob:; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; "
-        "img-src 'self' data: blob:; "
-        "connect-src 'self' https://cdn.jsdelivr.net https://*.googleapis.com https://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com; "
-        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'",
+        f"default-src 'self'; "
+        f"script-src {script_src}; "
+        f"frame-src {frame_src}; "
+        f"worker-src 'self' blob:; "
+        f"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        f"font-src 'self' https://fonts.gstatic.com; "
+        f"img-src {img_src}; "
+        f"connect-src {connect_src}; "
+        f"frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'",
     )
     if request.is_secure:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -544,8 +555,15 @@ def workspace_page():
 @app.route("/pricing")
 def pricing_page():
     """Transparent anti-credit-burn pricing tiers (checkout gated by BILLING_ENABLED)."""
+    from services.billing.base import BILLING_SKUS
+
     billing_enabled = os.getenv("BILLING_ENABLED", "false").strip().lower() == "true"
-    return render_template("pricing.html", tiers=PLAN_LIMITS, billing_enabled=billing_enabled)
+    return render_template(
+        "pricing.html",
+        tiers=PLAN_LIMITS,
+        billing_enabled=billing_enabled,
+        billing_skus=BILLING_SKUS,
+    )
 
 
 @app.route("/receipt/<share_token>")

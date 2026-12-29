@@ -12,10 +12,12 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import os
+import tempfile
 import threading
 import time
+import uuid
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, make_response, request
 import structlog
 
 from models import db
@@ -35,9 +37,19 @@ from models.repositories import (
 )
 from services.sql_validator import validate_metric_expression
 from services.auth import require_auth
-from services.billing.base import BILLING_SKUS, billing_enabled
+from services.billing.base import (
+    BILLING_SKUS,
+    billing_enabled,
+    billing_public_catalog,
+    get_razorpay_plan_id,
+)
 from services.billing.razorpay_provider import RazorpayProvider, verify_razorpay_webhook
-from services.connectors import connectors_enabled
+from services.connectors import connectors_enabled, sanitize_connector_error
+from services.connectors.runner import (
+    run_connector_preview,
+    run_connector_test,
+    write_connector_snapshot,
+)
 from services.email_service import (
     send_transactional_email,
     render_digest_email_html,
@@ -251,11 +263,36 @@ def openapi_spec():
             "/api/v1/account/data": {
                 "delete": {"summary": "Delete all user workspaces, API keys, jobs, reports, and files"},
             },
+            "/api/v1/billing/status": {
+                "get": {"summary": "Inspect authoritative billing entitlement, catalog readiness, and credit ledger"},
+            },
             "/api/v1/billing/orders": {
-                "post": {"summary": "Create a server-priced billing order (gated by BILLING_ENABLED)"},
+                "post": {"summary": "Create a one-time server-priced Razorpay Order (credits SKUs)"},
+            },
+            "/api/v1/billing/subscriptions": {
+                "post": {"summary": "Create a recurring Razorpay Subscription (pro/team SKUs)"},
+            },
+            "/api/v1/billing/verify": {
+                "post": {"summary": "Verify Checkout HMAC signature against server checkout ID & grant entitlement"},
+            },
+            "/api/v1/billing/subscription/cancel": {
+                "post": {"summary": "Cancel active subscription at end of current billing period"},
             },
             "/api/v1/webhooks/razorpay": {
                 "post": {"summary": "Handle HMAC-verified Razorpay webhooks with replay protection"},
+            },
+            "/api/v1/connectors": {
+                "get": {"summary": "List workspace read-only connectors (gated by ENABLE_CONNECTORS)"},
+                "post": {"summary": "Save encrypted write-only connector credentials"},
+            },
+            "/api/v1/connectors/{conn_id}/test": {
+                "post": {"summary": "Probe connector connectivity without returning raw rows"},
+            },
+            "/api/v1/connectors/{conn_id}/preview": {
+                "post": {"summary": "Preview connector schema only (0 raw rows, Cache-Control: no-store)"},
+            },
+            "/api/v1/connectors/{conn_id}/analyze": {
+                "post": {"summary": "Analyze a bounded read-only snapshot from a saved connector"},
             },
         },
     })
@@ -637,16 +674,38 @@ def get_usage():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# BILLING ORDERS & RAZORPAY WEBHOOKS (v3 Phase 4, gated by BILLING_ENABLED=false)
+# BILLING ORDERS, SUBSCRIPTIONS, VERIFY & RAZORPAY WEBHOOKS
 # ─────────────────────────────────────────────────────────────────────────────
 
 _GRANT_WEBHOOK_EVENTS = {"payment.captured", "order.paid", "subscription.charged"}
+_SUB_STATUS_WEBHOOK_EVENTS = {
+    "subscription.cancelled": "cancelled",
+    "subscription.halted": "halted",
+    "subscription.paused": "paused",
+    "subscription.completed": "completed",
+}
+
+
+@api_v1_bp.route("/billing/status", methods=["GET"])
+@require_auth
+def get_billing_status():
+    if g.current_user.get("auth_type") == "guest_demo":
+        return jsonify({"error": "Sign in to view billing status."}), 403
+    if not _has_scope("read:reports"):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    uid = g.current_user["uid"]
+    return jsonify({
+        "enabled": billing_enabled(),
+        "entitlement": billing_repo.get_entitlement(uid),
+        "catalog": billing_public_catalog(),
+        "recent_ledger": billing_repo.get_credit_ledger(uid, limit=10),
+    }), 200
 
 
 @api_v1_bp.route("/billing/orders", methods=["POST"])
 @require_auth
 def create_billing_order():
-    if g.current_user.get("auth_type") == "api_key":
+    if g.current_user.get("auth_type") in {"api_key", "guest_demo"}:
         return jsonify({"error": "Billing checkout requires a signed-in user session."}), 403
     if not billing_enabled():
         return jsonify({"error": "Online checkout is currently disabled (BILLING_ENABLED=false)."}), 503
@@ -655,14 +714,163 @@ def create_billing_order():
     currency = str(body.get("currency") or "INR").strip().upper()
     if sku not in BILLING_SKUS:
         return jsonify({"error": f"Unknown SKU. Allowed: {', '.join(sorted(BILLING_SKUS))}."}), 400
+    if BILLING_SKUS[sku]["kind"] != "credits":
+        return jsonify({"error": f"SKU '{sku}' is a subscription — use /api/v1/billing/subscriptions."}), 400
     # Client-supplied amount/price/credits/plan_tier are intentionally ignored.
     try:
         order = RazorpayProvider().create_order(sku=sku, currency=currency, owner_id=g.current_user["uid"])
+        billing_repo.record_checkout(
+            checkout_id=order["order_id"],
+            owner_id=g.current_user["uid"],
+            provider="razorpay",
+            kind="order",
+            sku=sku,
+            currency=order["currency"],
+            amount=order["amount"],
+        )
         return jsonify({"order": order}), 201
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 503
+
+
+@api_v1_bp.route("/billing/subscriptions", methods=["POST"])
+@require_auth
+def create_billing_subscription():
+    if g.current_user.get("auth_type") in {"api_key", "guest_demo"}:
+        return jsonify({"error": "Billing checkout requires a signed-in user session."}), 403
+    if not billing_enabled():
+        return jsonify({"error": "Online checkout is currently disabled (BILLING_ENABLED=false)."}), 503
+    body = _json_dict()
+    sku = str(body.get("sku") or "").strip().lower()
+    currency = str(body.get("currency") or "INR").strip().upper()
+    if sku not in BILLING_SKUS:
+        return jsonify({"error": f"Unknown SKU. Allowed: {', '.join(sorted(BILLING_SKUS))}."}), 400
+    if BILLING_SKUS[sku]["kind"] != "subscription":
+        return jsonify({"error": f"SKU '{sku}' is a one-time order — use /api/v1/billing/orders."}), 400
+    try:
+        sub = RazorpayProvider().create_subscription(sku=sku, currency=currency, owner_id=g.current_user["uid"])
+        billing_repo.record_checkout(
+            checkout_id=sub["subscription_id"],
+            owner_id=g.current_user["uid"],
+            provider="razorpay",
+            kind="subscription",
+            sku=sku,
+            currency=sub["currency"],
+            amount=sub["amount"],
+        )
+        return jsonify({"subscription": sub}), 201
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+
+
+@api_v1_bp.route("/billing/verify", methods=["POST"])
+@require_auth
+def verify_billing_checkout():
+    """Verify Razorpay Checkout signature against server-stored checkout ID, confirm via REST, grant atomically."""
+    if g.current_user.get("auth_type") in {"api_key", "guest_demo"}:
+        return jsonify({"error": "Billing verification requires a signed-in user session."}), 403
+    if not billing_enabled():
+        return jsonify({"error": "Online checkout is currently disabled (BILLING_ENABLED=false)."}), 503
+    uid = g.current_user["uid"]
+    body = _json_dict()
+    checkout_id = str(body.get("checkout_id") or "").strip()
+    payment_id = str(body.get("razorpay_payment_id") or "").strip()
+    signature = str(body.get("razorpay_signature") or "").strip()
+    if not checkout_id or not payment_id or not signature:
+        return jsonify({"error": "checkout_id, razorpay_payment_id, and razorpay_signature are required."}), 400
+
+    checkout = billing_repo.get_checkout(checkout_id, uid)
+    if not checkout:
+        return jsonify({"error": "Checkout session not found."}), 404
+    if checkout["status"] == "verified":
+        return jsonify({
+            "status": "already_verified",
+            "granted": False,
+            "entitlement": billing_repo.get_entitlement(uid),
+        }), 200
+
+    provider = RazorpayProvider()
+    # Always verify against the SERVER-stored checkout["id"], never browser-supplied order/subscription ID.
+    if checkout["kind"] == "order":
+        sig_ok = provider.verify_order_signature(checkout["id"], payment_id, signature)
+    else:
+        sig_ok = provider.verify_subscription_signature(payment_id, checkout["id"], signature)
+    if not sig_ok:
+        billing_repo.mark_checkout_status(checkout["id"], uid, "failed", payment_id=payment_id)
+        return jsonify({"error": "Payment signature verification failed."}), 401
+
+    try:
+        payment = provider.fetch_payment(payment_id)
+        sub_entity: dict = {}
+        if checkout["kind"] == "order":
+            if payment.get("status") != "captured":
+                return jsonify({"error": f"Payment is not captured yet (status: {payment.get('status')})."}), 409
+            if payment.get("order_id") != checkout["id"]:
+                return jsonify({"error": "Payment does not belong to this order."}), 400
+            if int(payment.get("amount") or -1) != int(checkout["amount"]) or str(payment.get("currency") or "").upper() != checkout["currency"]:
+                return jsonify({"error": "Verified payment amount or currency mismatch."}), 400
+        else:
+            sub_entity = provider.fetch_subscription(checkout["id"])
+            if sub_entity.get("status") not in {"active", "authenticated", "charged"}:
+                return jsonify({"error": f"Subscription is not active yet (status: {sub_entity.get('status')})."}), 409
+            expected_plan = get_razorpay_plan_id(checkout["sku"], checkout["currency"])
+            if expected_plan and sub_entity.get("plan_id") and sub_entity.get("plan_id") != expected_plan:
+                return jsonify({"error": "Subscription plan mismatch."}), 400
+            if payment.get("status") not in {"captured", "authorized"}:
+                return jsonify({"error": f"Subscription payment is not confirmed (status: {payment.get('status')})."}), 409
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+
+    payload_hash = hashlib.sha256(f"{checkout['id']}|{payment_id}|{signature}".encode("utf-8")).hexdigest()
+    grant_res = billing_repo.record_payment_event_and_grant(
+        provider="razorpay",
+        event_id=f"verify:{payment_id}",
+        owner_id=uid,
+        sku=checkout["sku"],
+        payload_hash=payload_hash,
+        payment_ref=payment_id,
+        provider_customer_id=payment.get("customer_id") or sub_entity.get("customer_id"),
+        provider_sub_id=checkout["id"] if checkout["kind"] == "subscription" else None,
+    )
+    billing_repo.mark_checkout_status(checkout["id"], uid, "verified", payment_id=payment_id)
+    return jsonify({
+        **grant_res,
+        "entitlement": billing_repo.get_entitlement(uid),
+    }), 200
+
+
+@api_v1_bp.route("/billing/subscription/cancel", methods=["POST"])
+@require_auth
+def cancel_billing_subscription():
+    if g.current_user.get("auth_type") in {"api_key", "guest_demo"}:
+        return jsonify({"error": "Subscription management requires a signed-in user session."}), 403
+    if not billing_enabled():
+        return jsonify({"error": "Online checkout is currently disabled (BILLING_ENABLED=false)."}), 503
+    uid = g.current_user["uid"]
+    sub = billing_repo.get_active_subscription_record(uid)
+    if not sub or not sub.get("provider_sub_id") or sub.get("status") != "active":
+        return jsonify({"error": "No active recurring subscription found to cancel."}), 404
+    try:
+        RazorpayProvider().cancel_subscription(sub["provider_sub_id"], cancel_at_cycle_end=True)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+    billing_repo.mark_subscription_status("cancel_at_period_end", owner_id=uid)
+    audit_repo.log_event(
+        uid, "billing.subscription_cancel_requested", "billing", sub["provider_sub_id"],
+        metadata={"plan_tier": sub.get("plan_tier")},
+    )
+    return jsonify({
+        "status": "cancel_at_period_end",
+        "entitlement": billing_repo.get_entitlement(uid),
+    }), 200
 
 
 @api_v1_bp.route("/webhooks/razorpay", methods=["POST"])
@@ -676,6 +884,21 @@ def razorpay_webhook():
 
     payload = _json_dict()
     event_name = str(payload.get("event") or "").strip().lower()
+    if event_name in _SUB_STATUS_WEBHOOK_EVENTS:
+        inner = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+        s_entity = ((inner.get("subscription") or {}).get("entity") or {}) if isinstance(inner.get("subscription"), dict) else {}
+        sub_id = str(s_entity.get("id") or "").strip()
+        notes = s_entity.get("notes") if isinstance(s_entity.get("notes"), dict) else {}
+        owner_id = str(notes.get("owner_id") or "").strip() or None
+        if not sub_id and not owner_id:
+            return jsonify({"status": "ignored", "event": event_name}), 200
+        updated = billing_repo.mark_subscription_status(
+            _SUB_STATUS_WEBHOOK_EVENTS[event_name],
+            owner_id=owner_id,
+            provider_sub_id=sub_id or None,
+        )
+        return jsonify({"status": "updated" if updated else "ignored", "event": event_name}), 200
+
     if event_name not in _GRANT_WEBHOOK_EVENTS:
         return jsonify({"status": "ignored", "event": event_name}), 200
 
@@ -845,10 +1068,168 @@ def create_connector():
     except PermissionError as exc:
         return jsonify({"error": str(exc)}), 403
     except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
+        return jsonify({"error": sanitize_connector_error(exc, secrets=[raw_cred])}), 400
     except RuntimeError as exc:
-        # Fail closed when cryptography package or CONNECTOR_ENCRYPTION_KEY is absent.
-        return jsonify({"error": str(exc)}), 503
+        # Fail closed when cryptography package or CONNECTOR_ENCRYPTION_KEYS/KMS config is absent.
+        return jsonify({"error": sanitize_connector_error(exc, secrets=[raw_cred])}), 503
+
+
+@api_v1_bp.route("/connectors/<conn_id>/test", methods=["POST"])
+@require_auth
+def test_connector_route(conn_id: str):
+    if not connectors_enabled():
+        return jsonify({"error": "Read-only connectors are disabled (ENABLE_CONNECTORS=false)."}), 503
+    body = _json_dict()
+    ws_id = str(body.get("workspace_id") or request.args.get("workspace_id") or "").strip()
+    if not ws_id or not _has_scope("write:jobs") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "workspace_id and write:jobs scope are required."}), 403
+    secret = ""
+    try:
+        conn_rec, secret = connectors_repo.get_connector_with_secret(
+            ws_id, g.current_user["uid"], conn_id, min_role="editor"
+        )
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({"error": sanitize_connector_error(exc)}), 503
+
+    try:
+        result = run_connector_test(conn_rec, secret, timeout_seconds=10)
+        persisted = connectors_repo.record_test_result(
+            ws_id, conn_id, "ok" if result["ok"] else "error", actor_id=g.current_user["uid"]
+        )
+        return jsonify({**result, **persisted}), 200
+    except Exception as exc:
+        safe_err = sanitize_connector_error(exc, secrets=[secret])
+        persisted = connectors_repo.record_test_result(
+            ws_id, conn_id, "error", error_msg=safe_err, actor_id=g.current_user["uid"]
+        )
+        return jsonify({
+            "ok": False,
+            "status": "error",
+            "warnings": [],
+            "message": safe_err,
+            **persisted,
+        }), 400
+
+
+@api_v1_bp.route("/connectors/<conn_id>/preview", methods=["POST"])
+@require_auth
+def preview_connector_route(conn_id: str):
+    if not connectors_enabled():
+        return jsonify({"error": "Read-only connectors are disabled (ENABLE_CONNECTORS=false)."}), 503
+    body = _json_dict()
+    ws_id = str(body.get("workspace_id") or request.args.get("workspace_id") or "").strip()
+    if not ws_id or not _has_scope("write:jobs") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "workspace_id and write:jobs scope are required."}), 403
+    secret = ""
+    try:
+        conn_rec, secret = connectors_repo.get_connector_with_secret(
+            ws_id, g.current_user["uid"], conn_id, min_role="editor"
+        )
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({"error": sanitize_connector_error(exc)}), 503
+
+    try:
+        preview = run_connector_preview(conn_rec, secret, max_rows=50, timeout_seconds=10)
+        resp = make_response(jsonify(preview), 200)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+    except Exception as exc:
+        resp = make_response(jsonify({"error": sanitize_connector_error(exc, secrets=[secret])}), 400)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+
+@api_v1_bp.route("/connectors/<conn_id>/analyze", methods=["POST"])
+@require_auth
+def analyze_connector_route(conn_id: str):
+    if not connectors_enabled():
+        return jsonify({"error": "Read-only connectors are disabled (ENABLE_CONNECTORS=false)."}), 503
+    body = _json_dict()
+    ws_id = str(body.get("workspace_id") or request.args.get("workspace_id") or "").strip()
+    if not ws_id or not _has_scope("write:jobs") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "workspace_id and write:jobs scope are required."}), 403
+    secret = ""
+    try:
+        conn_rec, secret = connectors_repo.get_connector_with_secret(
+            ws_id, g.current_user["uid"], conn_id, min_role="editor"
+        )
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except RuntimeError as exc:
+        return jsonify({"error": sanitize_connector_error(exc)}), 503
+
+    from jobs.job_queue import JobCapacityError, submit_job
+    from models.repositories import WORKSPACE_REPORT_CAPS, effective_workspace_retention_days
+
+    save_mode = "workspace" if str(body.get("save_mode") or "ephemeral").strip().lower() == "workspace" else "ephemeral"
+    expires_at = None
+    if save_mode == "workspace":
+        ws = next((w for w in workspaces_repo.list_for_user(g.current_user["uid"]) if w["id"] == ws_id), None)
+        if not ws:
+            return jsonify({"error": "Workspace not found."}), 404
+        plan_tier = str(ws.get("plan_tier") or "free")
+        cap = WORKSPACE_REPORT_CAPS.get(plan_tier)
+        if cap is not None and db.count_workspace_reports(ws_id) >= cap:
+            return jsonify({"error": f"Workspace saved report cap reached ({cap}). Delete an old report or use ephemeral mode."}), 429
+        eff_days = effective_workspace_retention_days(int(ws.get("retention_days") or 7), plan_tier)
+        expires_at = datetime.now(timezone.utc) + timedelta(days=eff_days)
+
+    job_id = str(uuid.uuid4())
+    upload_folder = current_app.config.get("UPLOAD_FOLDER") or tempfile.gettempdir()
+    file_path = ""
+    warnings: list[str] = []
+    try:
+        file_path, filename, ext, warnings = write_connector_snapshot(
+            conn_rec, secret, upload_folder, job_id, timeout_seconds=10
+        )
+        submit_job(
+            file_path=file_path,
+            filename=filename,
+            file_ext=ext,
+            enable_cleaning=bool(body.get("clean", False)),
+            owner_id=g.current_user["uid"],
+            job_id=job_id,
+            workspace_id=ws_id if save_mode == "workspace" else None,
+            save_mode=save_mode,
+            apply_metrics=bool(body.get("apply_metrics", True)),
+            expires_at=expires_at,
+        )
+        audit_repo.log_event(
+            g.current_user["uid"], "connector.analyzed", "connector", conn_id,
+            workspace_id=ws_id, metadata={"kind": conn_rec["kind"], "label": conn_rec["label"]},
+        )
+        return jsonify({
+            "job_id": job_id,
+            "workspace_id": ws_id,
+            "save_mode": save_mode,
+            "warnings": warnings,
+        }), 202
+    except JobCapacityError as exc:
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        resp = make_response(jsonify({"error": str(exc)}), 429)
+        resp.headers["Retry-After"] = "15"
+        return resp
+    except Exception as exc:
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        return jsonify({"error": sanitize_connector_error(exc, secrets=[secret])}), 400
 
 
 @api_v1_bp.route("/connectors/<conn_id>", methods=["DELETE"])

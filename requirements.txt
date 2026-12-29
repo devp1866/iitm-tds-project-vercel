@@ -42,3 +42,4 @@ python-dotenv>=1.0.0
 structlog>=24.1.0
 Jinja2>=3.1.0
 requests>=2.31.0
+cryptography==50.0.2      # Authenticated MultiFernet / AES-GCM connector credential encryption

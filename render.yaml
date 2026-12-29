@@ -82,8 +82,22 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      - key: CONNECTOR_KMS_PROVIDER
+        value: "fernet"
+      - key: CONNECTOR_ENCRYPTION_KEYS
+        sync: false
       - key: CONNECTOR_ENCRYPTION_KEY
         sync: false
+      - key: CONNECTOR_MAX_ROWS
+        value: "25000"
+      - key: CONNECTOR_MAX_BYTES
+        value: "10485760"
+      - key: OCI_KMS_CRYPTO_ENDPOINT
+        sync: false
+      - key: OCI_KMS_KEY_ID
+        sync: false
+      - key: OCI_AUTH_MODE
+        value: "instance_principal"
       - key: SCHEDULE_WEBHOOK_SECRET
         sync: false
       - key: RAZORPAY_KEY_ID
@@ -91,6 +105,22 @@ services:
       - key: RAZORPAY_KEY_SECRET
         sync: false
       - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: RAZORPAY_PLAN_PRO_MONTHLY_INR
+        sync: false
+      - key: RAZORPAY_PLAN_PRO_MONTHLY_USD
+        sync: false
+      - key: RAZORPAY_PLAN_PRO_ANNUAL_INR
+        sync: false
+      - key: RAZORPAY_PLAN_PRO_ANNUAL_USD
+        sync: false
+      - key: RAZORPAY_PLAN_TEAM_MONTHLY_INR
+        sync: false
+      - key: RAZORPAY_PLAN_TEAM_MONTHLY_USD
+        sync: false
+      - key: RAZORPAY_PLAN_TEAM_ANNUAL_INR
+        sync: false
+      - key: RAZORPAY_PLAN_TEAM_ANNUAL_USD
         sync: false
       - key: REQUIRE_AUTH
         value: "true"

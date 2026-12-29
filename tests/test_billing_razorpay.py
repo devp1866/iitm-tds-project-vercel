@@ -313,7 +313,7 @@ def test_security_audit_regressions(monkeypatch):
         connectors_repo.create_connector(ws["id"], "u_key", "stripe_ro", "Huge", "rk_test_" + ("a" * 5000))
 
     # H5: delete_user_data clears connectors, metrics, and audit logs.
-    monkeypatch.setattr("services.connectors.base.encrypt_credential", lambda v: f"enc:{v[:4]}")
+    monkeypatch.setattr("services.connectors.base.encrypt_credential", lambda v, aad=None: f"enc:{v[:4]}")
     connectors_repo.create_connector(
         ws["id"], "u_key", "stripe_ro", "OK", "rk_test_ValidKey123456",
         config_meta={"resource": "charges", "Password": "must_be_dropped"},
@@ -330,3 +330,207 @@ def test_security_audit_regressions(monkeypatch):
     assert db.cancel_job("job_done_race", "u_race2") is False
     assert db.update_job_status("job_done_race", "done", progress=100) is True
     assert db.get_job("job_done_race")["status"] == "done"
+
+
+def _sign_checkout(secret: str, message: str) -> str:
+    return hmac.new(secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def test_order_rejects_subscription_and_verify_roundtrip_with_dedupe(monkeypatch):
+    reset_memory_repositories()
+    key_secret = "rzp_test_secret_xyz"
+    wh_secret = "rzp_wh_secret_xyz"
+    monkeypatch.setenv("REQUIRE_AUTH", "false")
+    monkeypatch.setenv("BILLING_ENABLED", "true")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_id_xyz")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", key_secret)
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", wh_secret)
+    client = app.test_client()
+
+    # Subscription SKU rejected by /orders
+    bad = client.post("/api/v1/billing/orders", json={"sku": "pro_monthly", "currency": "INR"})
+    assert bad.status_code == 400
+
+    # Create one-time Report Pack order
+    order_resp = MagicMock(status_code=200)
+    order_resp.json.return_value = {"id": "order_live_001"}
+    with patch("services.billing.razorpay_provider.requests.post", return_value=order_resp):
+        r_ord = client.post("/api/v1/billing/orders", json={"sku": "report_pack", "currency": "INR"})
+    assert r_ord.status_code == 201
+    assert r_ord.get_json()["order"]["checkout_type"] == "order"
+
+    # Tampered signature rejected 401
+    r_bad_sig = client.post(
+        "/api/v1/billing/verify",
+        json={"checkout_id": "order_live_001", "razorpay_payment_id": "pay_001", "razorpay_signature": "bad"},
+    )
+    assert r_bad_sig.status_code == 401
+
+    # Missing order_id in Razorpay payment response fails closed (400)
+    sig = _sign_checkout(key_secret, "order_live_001|pay_001")
+    pay_missing_oid = MagicMock(status_code=200)
+    pay_missing_oid.json.return_value = {"id": "pay_001", "order_id": None, "status": "captured", "amount": 49900, "currency": "INR"}
+    with patch("services.billing.razorpay_provider.requests.get", return_value=pay_missing_oid):
+        r_miss = client.post(
+            "/api/v1/billing/verify",
+            json={"checkout_id": "order_live_001", "razorpay_payment_id": "pay_001", "razorpay_signature": sig},
+        )
+    assert r_miss.status_code == 400
+
+    # Valid verification grants 5 credits once
+    pay_ok = MagicMock(status_code=200)
+    pay_ok.json.return_value = {"id": "pay_001", "order_id": "order_live_001", "status": "captured", "amount": 49900, "currency": "INR"}
+    with patch("services.billing.razorpay_provider.requests.get", return_value=pay_ok):
+        r_ver = client.post(
+            "/api/v1/billing/verify",
+            json={"checkout_id": "order_live_001", "razorpay_payment_id": "pay_001", "razorpay_signature": sig},
+        )
+    assert r_ver.status_code == 200
+    assert r_ver.get_json()["entitlement"]["report_credits_balance"] == 5
+
+    # Subsequent payment.captured webhook with same payment_id -> duplicate (no double grant)
+    raw_wh = json.dumps({
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_001",
+                    "order_id": "order_live_001",
+                    "status": "captured",
+                    "amount": 49900,
+                    "currency": "INR",
+                    "notes": {"owner_id": "local-dev", "sku": "report_pack"},
+                }
+            }
+        },
+    }).encode("utf-8")
+    r_wh = client.post(
+        "/api/v1/webhooks/razorpay",
+        data=raw_wh,
+        content_type="application/json",
+        headers={"X-Razorpay-Signature": _sign_rzp(wh_secret, raw_wh), "X-Razorpay-Event-Id": "evt_after_verify"},
+    )
+    assert r_wh.status_code == 200 and r_wh.get_json()["status"] == "duplicate"
+    assert billing_repo.get_credit_balance("local-dev") == 5
+
+
+def test_subscription_create_verify_cancel_and_webhook_sync(monkeypatch):
+    reset_memory_repositories()
+    key_secret = "rzp_sub_secret_abc"
+    wh_secret = "rzp_sub_wh_abc"
+    monkeypatch.setenv("REQUIRE_AUTH", "false")
+    monkeypatch.setenv("BILLING_ENABLED", "true")
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_sub_id")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", key_secret)
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", wh_secret)
+    monkeypatch.delenv("RAZORPAY_PLAN_PRO_MONTHLY_INR", raising=False)
+    client = app.test_client()
+
+    # Credits SKU rejected by /subscriptions
+    assert client.post("/api/v1/billing/subscriptions", json={"sku": "report_pack", "currency": "INR"}).status_code == 400
+    # Missing plan_id fails clearly with 503
+    r_no_plan = client.post("/api/v1/billing/subscriptions", json={"sku": "pro_monthly", "currency": "INR"})
+    assert r_no_plan.status_code == 503
+    assert "RAZORPAY_PLAN_PRO_MONTHLY_INR" in r_no_plan.get_json()["error"]
+
+    monkeypatch.setenv("RAZORPAY_PLAN_PRO_MONTHLY_INR", "plan_pro_m_inr")
+    sub_create = MagicMock(status_code=200)
+    sub_create.json.return_value = {"id": "sub_live_001"}
+    with patch("services.billing.razorpay_provider.requests.post", return_value=sub_create):
+        r_sub = client.post("/api/v1/billing/subscriptions", json={"sku": "pro_monthly", "currency": "INR"})
+    assert r_sub.status_code == 201
+    assert r_sub.get_json()["subscription"]["subscription_id"] == "sub_live_001"
+
+    # Reversed Razorpay subscription HMAC formula: payment_id|subscription_id
+    wrong_order_sig = _sign_checkout(key_secret, "sub_live_001|pay_sub_001")
+    r_wrong = client.post(
+        "/api/v1/billing/verify",
+        json={"checkout_id": "sub_live_001", "razorpay_payment_id": "pay_sub_001", "razorpay_signature": wrong_order_sig},
+    )
+    assert r_wrong.status_code == 401
+
+    good_sig = _sign_checkout(key_secret, "pay_sub_001|sub_live_001")
+
+    def _fake_get(url, **kw):
+        m = MagicMock(status_code=200)
+        if "/payments/" in url:
+            m.json.return_value = {"id": "pay_sub_001", "status": "captured", "amount": 69900, "currency": "INR", "customer_id": "cust_sub_1"}
+        else:
+            m.json.return_value = {"id": "sub_live_001", "status": "active", "plan_id": "plan_pro_m_inr", "customer_id": "cust_sub_1"}
+        return m
+
+    def _fake_cancel(url, **kw):
+        m = MagicMock(status_code=200)
+        m.json.return_value = {"id": "sub_live_001", "status": "active"}
+        return m
+
+    with patch("services.billing.razorpay_provider.requests.get", side_effect=_fake_get):
+        r_ver = client.post(
+            "/api/v1/billing/verify",
+            json={"checkout_id": "sub_live_001", "razorpay_payment_id": "pay_sub_001", "razorpay_signature": good_sig},
+        )
+    assert r_ver.status_code == 200
+    ent = r_ver.get_json()["entitlement"]
+    assert ent["plan_tier"] == "pro" and ent["has_active_subscription"] is True and ent["can_cancel"] is True
+
+    # Status endpoint reflects configured plan & active tier
+    st = client.get("/api/v1/billing/status")
+    assert st.status_code == 200
+    assert st.get_json()["catalog"]["pro_monthly"]["configured"]["INR"] is True
+    assert st.get_json()["catalog"]["team_annual"]["configured"]["USD"] is False
+
+    # Cancel renewal keeps paid access through current_period_end
+    with patch("services.billing.razorpay_provider.requests.post", side_effect=_fake_cancel):
+        r_can = client.post("/api/v1/billing/subscription/cancel")
+    assert r_can.status_code == 200
+    c_ent = r_can.get_json()["entitlement"]
+    assert c_ent["plan_tier"] == "pro"
+    assert c_ent["cancel_at_period_end"] is True
+    assert c_ent["can_cancel"] is False
+
+    # subscription.cancelled webhook also preserves access while period remains
+    raw_c = json.dumps({
+        "event": "subscription.cancelled",
+        "payload": {"subscription": {"entity": {"id": "sub_live_001", "notes": {"owner_id": "local-dev"}}}},
+    }).encode("utf-8")
+    r_cwh = client.post(
+        "/api/v1/webhooks/razorpay",
+        data=raw_c,
+        content_type="application/json",
+        headers={"X-Razorpay-Signature": _sign_rzp(wh_secret, raw_c)},
+    )
+    assert r_cwh.status_code == 200
+    assert billing_repo.get_entitlement("local-dev")["plan_tier"] == "pro"
+    assert billing_repo.get_entitlement("local-dev")["cancel_at_period_end"] is True
+
+
+def test_pricing_csp_and_checkout_script_gated_by_flag(monkeypatch):
+    client = app.test_client()
+    monkeypatch.setenv("BILLING_ENABLED", "false")
+    r_off = client.get("/pricing")
+    assert "checkout.razorpay.com" not in r_off.headers.get("Content-Security-Policy", "")
+    assert "js/billing.js" not in r_off.get_data(as_text=True)
+
+    monkeypatch.setenv("BILLING_ENABLED", "true")
+    r_on = client.get("/pricing")
+    csp = r_on.headers.get("Content-Security-Policy", "")
+    assert "https://checkout.razorpay.com" in csp
+    assert "https://cdn.razorpay.com" in csp
+    assert "https://api.razorpay.com" in csp
+    html_on = r_on.get_data(as_text=True)
+    assert "js/billing.js" in html_on
+    assert 'id="pricing-account-bar"' in html_on
+    assert "$8" in html_on and "₹499" in html_on
+
+
+def test_alembic_0009_upgrade_and_downgrade_sql():
+    import subprocess, sys
+    up = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head", "--sql"], capture_output=True, text=True, check=False)
+    assert up.returncode == 0, up.stderr
+    assert "autolysis_billing_checkouts" in up.stdout
+    down = subprocess.run(
+        [sys.executable, "-m", "alembic", "downgrade", "0009_billing_checkouts:0008_connector_test_status", "--sql"],
+        capture_output=True, text=True, check=False,
+    )
+    assert down.returncode == 0, down.stderr
+    assert "DROP TABLE autolysis_billing_checkouts" in down.stdout

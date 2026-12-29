@@ -308,7 +308,7 @@
             <span class="badge badge-sky">Secrets write-only</span>
             <span class="badge badge-slate">10s timeout</span>
           </div>
-          <details id="ws-conn-form-details" class="ws-ledger-details" open>
+          <details id="ws-conn-form-details" class="ws-ledger-details">
             <summary class="ws-ledger-summary">
               <span class="ws-ledger-chevron" aria-hidden="true">▸</span>
               <span data-i18n="ws_conn_config_preview">Add connector configuration</span>
@@ -321,6 +321,9 @@
               </div>
               <form id="ws-conn-form" class="conn-form" novalidate>
                 <div id="conn-panel-sheets" role="tabpanel" aria-labelledby="conn-tab-sheets">
+                  <div class="ws-card-badges mb-sm">
+                    <span class="badge badge-warn-rows" data-i18n="ws_conn_sheets_badge">Link-shared CSV only (not private OAuth)</span>
+                  </div>
                   <div class="ws-inline-form">
                     <div class="form-group ws-grow"><label class="form-label" for="conn-sheets-label">Connection label</label><input id="conn-sheets-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Weekly Sales Sheet"></div>
                     <div class="form-group ws-grow"><label class="form-label" for="conn-sheets-url">Sheet URL or ID</label><input id="conn-sheets-url" class="form-input font-mono" dir="ltr" type="url" autocomplete="off" spellcheck="false" placeholder="https://docs.google.com/spreadsheets/d/..."></div>
@@ -332,7 +335,7 @@
                     <div class="form-group ws-grow"><label class="form-label" for="conn-pg-label">Connection label</label><input id="conn-pg-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Analytics Replica"></div>
                     <div class="form-group ws-grow"><label class="form-label" for="conn-pg-uri">Read-only Postgres URI (write-only)</label><input id="conn-pg-uri" class="form-input font-mono" dir="ltr" type="password" autocomplete="new-password" spellcheck="false" placeholder="postgresql://ro@host:5432/db?sslmode=verify-full"></div>
                   </div>
-                  <div class="form-group"><label class="form-label" for="conn-pg-sql">Read-only SELECT query</label><textarea id="conn-pg-sql" class="form-textarea font-mono" dir="ltr" rows="2" spellcheck="false" placeholder="SELECT id, created_at, amount FROM orders LIMIT 5000"></textarea></div>
+                  <div class="form-group"><label class="form-label" for="conn-pg-sql">Read-only SELECT query</label><textarea id="conn-pg-sql" class="form-textarea font-mono" dir="ltr" rows="3" maxlength="2000" spellcheck="false" placeholder="SELECT id, created_at, amount FROM orders LIMIT 5000"></textarea></div>
                 </div>
                 <div id="conn-panel-stripe" role="tabpanel" aria-labelledby="conn-tab-stripe" hidden>
                   <div class="ws-inline-form">
@@ -559,6 +562,39 @@ print(resp.json())</code></pre>
         </section>
       </div>
 
+    </div>
+  </div>
+
+  <!-- Schema-only connector preview modal (0 raw rows returned) -->
+  <div id="ws-conn-preview-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="ws-conn-preview-title">
+    <div class="modal-content modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="ws-conn-preview-title" class="modal-title" data-i18n="ws_conn_schema_modal_title">Connector Schema Preview</h3>
+          <p id="ws-conn-preview-sub" class="text-xs text-muted mt-xs" data-i18n="ws_conn_zero_rows_note">Schema metadata only — zero raw data rows are returned or stored.</p>
+        </div>
+        <button type="button" id="ws-conn-preview-close" class="btn btn-ghost btn-sm" aria-label="Close schema preview">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="ws-conn-preview-warnings" class="ws-conn-warn-list hidden" role="note"></div>
+        <div class="stats-table-wrap">
+          <table class="stats-table">
+            <caption class="sr-only">Sampled connector column schema with type and null counts only.</caption>
+            <thead>
+              <tr>
+                <th scope="col">Column</th>
+                <th scope="col">Type</th>
+                <th scope="col">Nulls (sample)</th>
+              </tr>
+            </thead>
+            <tbody id="ws-conn-preview-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span id="ws-conn-preview-meta" class="text-xs text-muted"></span>
+        <button type="button" id="ws-conn-preview-done" class="btn btn-secondary btn-sm">Done</button>
+      </div>
     </div>
   </div>
 </main>
