@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block html_lang %}{{ page.lang }}{% endblock %}
+{% block html_dir %}{{ page.dir }}{% endblock %}
+{% block title %}{{ page.title }}{% endblock %}
+{% block description %}{{ page.description }}{% endblock %}
+{% block canonical_path %}{{ page.path }}{% endblock %}
+{% block og_path %}{{ page.path }}{% endblock %}
+{% block og_title %}{{ page.title }}{% endblock %}
+{% block og_description %}{{ page.description }}{% endblock %}
+{% block tw_title %}{{ page.title }}{% endblock %}
+
+{% block head %}
+<link rel="alternate" hreflang="en" href="{{ site_url }}/local-csv-analyzer">
+<link rel="alternate" hreflang="hi" href="{{ site_url }}/hi/csv-analysis">
+<link rel="alternate" hreflang="es" href="{{ site_url }}/es/analisis-csv-local">
+<link rel="alternate" hreflang="ar" href="{{ site_url }}/arabic-rtl-charts">
+<link rel="alternate" hreflang="x-default" href="{{ site_url }}/">
+{% if page.lang == 'ar' %}
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;600;700&display=swap">
+{% elif page.lang == 'hi' %}
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700&display=swap">
+{% endif %}
+<script type="application/ld+json">
+{{ {
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": page.title,
+  "description": page.description,
+  "inLanguage": page.lang,
+  "url": site_url ~ page.path
+}|tojson }}
+</script>
+{% endblock %}
+
+{% block content %}
+<main id="main-content" class="section-padded" lang="{{ page.lang }}" dir="{{ page.dir }}">
+  <div class="container-sm">
+
+    <header class="page-header usecase-header">
+      <div class="hero-eyebrow">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+        <span>{{ page.eyebrow }}</span>
+      </div>
+      <h1 class="page-title">{{ page.h1 }}</h1>
+      <p class="page-sub">{{ page.sub }}</p>
+
+      <div class="usecase-cta-row">
+        <a href="{{ page.cta_href }}" class="btn btn-primary btn-lg">{{ page.cta_label }}</a>
+        <a href="{{ page.alt_href }}" class="btn btn-secondary btn-lg">{{ page.alt_label }}</a>
+      </div>
+
+      <div class="usecase-trust-inline">
+        <span class="badge badge-zero-rows">0 raw rows sent to AI</span>
+        {% if paid_zero_training_tier %}
+        <span class="badge badge-mint">{{ ai_tier_label }}</span>
+        {% else %}
+        <span class="badge badge-warn-rows">{{ ai_tier_label }}</span>
+        {% endif %}
+      </div>
+    </header>
+
+    <section class="mb-lg" aria-label="Key highlights">
+      <div class="capability-grid usecase-highlights">
+        {% for heading, body in page.highlights %}
+        <article class="capability-card">
+          <h2 class="usecase-feat-title">{{ heading }}</h2>
+          <p class="text-sm text-muted usecase-feat-desc">{{ body }}</p>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="card card-pad usecase-bottom-cta" aria-label="Get started">
+      <div>
+        <h2 class="usecase-bottom-title">{{ page.cta_label }}</h2>
+        <p class="text-sm text-muted">{{ page.description }}</p>
+      </div>
+      <a href="{{ page.cta_href }}" class="btn btn-primary">{{ page.cta_label }}</a>
+    </section>
+
+    <nav class="proof-wedges mt-lg" aria-label="Other workflows">
+      <div class="proof-wedges-list">
+        <a href="/local-csv-analyzer" class="proof-wedge-pill">Local CSV Analyzer</a>
+        <a href="/messy-excel-cleaner" class="proof-wedge-pill">Messy Excel Cleaner</a>
+        <a href="/arabic-rtl-charts" class="proof-wedge-pill" lang="ar" dir="rtl">رسوم بيانية عربية (RTL)</a>
+        <a href="/hi/csv-analysis" class="proof-wedge-pill" lang="hi">हिंदी CSV विश्लेषण</a>
+        <a href="/es/analisis-csv-local" class="proof-wedge-pill" lang="es">Análisis CSV Local</a>
+        <a href="/students" class="proof-wedge-pill">For Students &amp; Theses</a>
+      </div>
+    </nav>
+
+  </div>
+</main>
+{% endblock %}

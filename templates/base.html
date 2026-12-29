@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{% block html_lang %}en{% endblock %}" dir="{% block html_dir %}ltr{% endblock %}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -247,6 +247,7 @@
 <script src="{{ url_for('static', filename='js/join_assistant.js', v=asset_version) }}" defer></script>
 <script src="{{ url_for('static', filename='js/chat.js', v=asset_version) }}" defer></script>
 <script src="{{ url_for('static', filename='js/export.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/pptx_export.js', v=asset_version) }}" defer></script>
 <script src="{{ url_for('static', filename='js/app.js', v=asset_version) }}" defer></script>
 
 {% block scripts %}{% endblock %}

@@ -190,3 +190,21 @@ def test_csv_tsv_skip_title_rows_server_side(tmp_path):
     df_tsv = read_dataset(str(messy_tsv), file_type="tsv", preflight_fixes={"skip_title_rows": True})
     assert list(df_tsv.columns) == ["city", "sales"]
     assert df_tsv.height == 2
+
+
+def test_regional_date_conventions_annotate_without_mutating():
+    """Phase 2: detect Indian FY2025-26 and Hijri years as non-destructive info notes."""
+    from services.messy_preflight import detect_regional_date_conventions
+
+    notes = detect_regional_date_conventions(
+        ["fiscal_year", "hijri_year", "city"],
+        [
+            ["FY2025-26", "1446 AH", "Mumbai"],
+            ["FY2025-26", "1447 AH", "Dubai"],
+            ["FY2024-25", "1446 AH", "Riyadh"],
+        ],
+    )
+    ids = {n["id"] for n in notes}
+    assert "indian_fiscal_year" in ids
+    assert "hijri_calendar_note" in ids
+    assert all(n["fix_key"] is None and n["recommended"] is False for n in notes)

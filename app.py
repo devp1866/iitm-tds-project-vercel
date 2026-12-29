@@ -300,14 +300,176 @@ def _validate_messages(messages) -> list[dict] | None:
 # PAGES
 # ─────────────────────────────────────────────────────────────────────────────
 
+def load_public_eval_summary() -> dict | None:
+    """Load sanitized public eval benchmark JSON if present (never fabricates metrics)."""
+    summary_path = os.path.join(ROOT_DIR, "evals", "results", "latest_public_summary.json")
+    if not os.path.exists(summary_path):
+        return None
+    try:
+        with open(summary_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        logger.warning("public_eval_summary_load_failed", error=str(exc)[:120])
+        return None
+
+
+SEO_USECASES: dict[str, dict] = {
+    "local-csv-analyzer": {
+        "path": "/local-csv-analyzer",
+        "lang": "en",
+        "dir": "ltr",
+        "title": "Local CSV Analyzer (Zero Raw Rows Uploaded) — Autolysis",
+        "description": "Inspect CSV, TSV, and JSON locally in your browser with DuckDB-WASM SQL, deterministic statistics, and zero raw rows sent to AI.",
+        "eyebrow": "Zero-Upload Browser SQL",
+        "h1": "Analyze CSV files locally with 0 raw rows uploaded",
+        "sub": "Preview schemas offline, run read-only DuckDB-WASM SQL right inside your browser, and inspect every aggregate-only AI payload before it leaves the host.",
+        "highlights": [
+            ("Local DuckDB-WASM engine", "Runs single-threaded SQL queries directly on your device — lazy-loaded (~5.0 MB) only when you opt in."),
+            ("Inspectable AI payload", "Audit the exact aggregate-only JSON via GET /api/payload/<job_id> with raw anomaly rows stripped."),
+            ("Reproducible exit", "Export deterministic .py, .ipynb, and .sql recipes using zero LLM tokens."),
+        ],
+        "cta_label": "Open Local Analyzer",
+        "cta_href": "/?preset=saas_orders",
+        "alt_label": "Try Multi-File Joins",
+        "alt_href": "/?open=join",
+    },
+    "messy-excel-cleaner": {
+        "path": "/messy-excel-cleaner",
+        "lang": "en",
+        "dir": "ltr",
+        "title": "Messy Excel & CSV Cleaner (6-Class Preflight) — Autolysis",
+        "description": "Auto-detect merged headers, title rows above headers, footer totals, mixed currencies, European decimals, and ambiguous dates before running EDA.",
+        "eyebrow": "6-Class Messy Preflight",
+        "h1": "Clean messy Excel & CSV files before AI ever touches them",
+        "sub": "Stop getting #VALUE! errors or hallucinated totals from banner rows, merged cells, and currency strings. Toggle reversible fixes and export your cleaning JSON recipe.",
+        "highlights": [
+            ("Title rows & footers", "Detects metadata banners above headers (CSV/TSV/XLSX) plus Total/Grand Total footer rows."),
+            ("Currencies & locale decimals", "Parses $, ₹, €, AED strings and 1.234,56 European decimals without corrupting source labels."),
+            ("Multi-sheet XLSX joins", "Pick 2–3 sheets or files, auto-detect join keys, and catch duplicate-key fan-out explosions."),
+        ],
+        "cta_label": "Clean & Analyze a File",
+        "cta_href": "/",
+        "alt_label": "Compare Pricing",
+        "alt_href": "/pricing",
+    },
+    "arabic-rtl-charts": {
+        "path": "/arabic-rtl-charts",
+        "lang": "ar",
+        "dir": "rtl",
+        "title": "تحليل ملفات CSV والرسوم البيانية العربية (RTL) — Autolysis",
+        "description": "حلّل جداول البيانات العربية مع واجهة RTL كاملة، رسوم Plotly معكوسة تلقائياً، وتقارير PDF وPPTX متوافقة مع اللغة العربية.",
+        "eyebrow": "دعم كامل للغة العربية RTL",
+        "h1": "حلّل بياناتك وأنشئ رسوماً وتقارير عربية احترافية",
+        "sub": "واجهة عربية كاملة من اليمين إلى اليسار مع عكس تلقائي لمحاور الرسوم البيانية، دعم التواريخ الهجرية كبيانات محفوظة، وتصدير PDF وPPTX وHTML.",
+        "highlights": [
+            ("رسوم وتقارير RTL أصلية", "محاور ووسائل إيضاح Plotly معكوسة تلقائياً مع عزل الأرقام والرموز البرمجية LTR."),
+            ("خصوصية بدون إرسال صفوف خام", "تشغيل استعلامات DuckDB-WASM محلياً داخل المتصفح مع فحص حمولة JSON قبل إرسالها للذكاء الاصطناعي."),
+            ("بيانات تجريبية عربية جاهزة", "جرّب ملف مبيعات الخليج (AED والسنوات الهجرية 1446–1447 AH) بنقرة واحدة."),
+        ],
+        "cta_label": "جرّب البيانات العربية الآن",
+        "cta_href": "/?preset=arabic_sales",
+        "alt_label": "عرض الأسعار",
+        "alt_href": "/pricing",
+    },
+    "hi-csv-analysis": {
+        "path": "/hi/csv-analysis",
+        "lang": "hi",
+        "dir": "ltr",
+        "title": "मुफ़्त CSV और Excel डेटा विश्लेषण (हिंदी + INR) — Autolysis",
+        "description": "भारतीय संख्या प्रारूप (hi-IN), INR मुद्रा, वित्त वर्ष (FY2025-26) और 0 कच्ची पंक्तियों के साथ सुरक्षित डेटा विश्लेषण और PPTX/PDF रिपोर्ट।",
+        "eyebrow": "हिंदी · INR · FY2025-26",
+        "h1": "अपनी CSV और Excel फ़ाइलों का सटीक विश्लेषण हिंदी में करें",
+        "sub": "बिना कच्ची पंक्तियाँ AI को भेजे, गंदे स्प्रेडशीट साफ़ करें, हर संख्या सत्यापित करें, और भारतीय नंबर फॉर्मेटिंग (hi-IN) में PDF व PPTX रिपोर्ट बनाएँ।",
+        "highlights": [
+            ("भारतीय संदर्भ तैयार", "INR बिक्री, FY2025-26 वित्त वर्ष लेबल और hi-IN संख्या समूहन के साथ स्वतः पहचान।"),
+            ("ब्राउज़र-स्थानीय SQL सुरक्षा", "DuckDB-WASM के साथ डेटा आपके डिवाइस पर ही रहता है — कोई क्रेडिट बर्न नहीं।"),
+            ("किफ़ायती मूल्य", "फ़्री टियर में शुरू करें; एक बार का रिपोर्ट पैक (₹399–₹499 अनुमानित) जल्द उपलब्ध होगा।"),
+        ],
+        "cta_label": "हिंदी सैंपल डेटा आज़माएँ",
+        "cta_href": "/?preset=hindi_retail",
+        "alt_label": "मूल्य निर्धारण देखें",
+        "alt_href": "/pricing",
+    },
+    "es-analisis-csv-local": {
+        "path": "/es/analisis-csv-local",
+        "lang": "es",
+        "dir": "ltr",
+        "title": "Análisis CSV y Excel Local sin Subir Filas Crudas — Autolysis",
+        "description": "Limpia decimales europeos (1.234,56), ejecuta SQL local con DuckDB-WASM y exporta informes PDF, PPTX y notebooks reproducibles.",
+        "eyebrow": "SQL Local · Decimales 1.234,56",
+        "h1": "Analiza CSV y Excel auditables sin exponer filas crudas",
+        "sub": "Detecta encabezados desplazados, monedas mixtas y decimales europeos/LATAM automáticamente, verifica cifras y exporta código Python, SQL y PPTX.",
+        "highlights": [
+            ("Decimales y monedas mixtas", "Convierte 1.234,56 y cadenas €, USD, BRL sin destruir los datos originales."),
+            ("Verificación determinista", "Cada métrica narrativa se contrasta contra estadísticas de Polars antes de mostrarse."),
+            ("Sin quemar créditos en errores", "Las consultas fallidas de IA no consumen cuota mensual."),
+        ],
+        "cta_label": "Abrir Analizador",
+        "cta_href": "/?preset=saas_orders",
+        "alt_label": "Ver Precios",
+        "alt_href": "/pricing",
+    },
+    "students": {
+        "path": "/students",
+        "lang": "en",
+        "dir": "ltr",
+        "title": "Free Automated EDA & Notebook Export for Students — Autolysis",
+        "description": "Upload thesis or coursework CSV/XLSX datasets, export reproducible .py/.ipynb/.sql code, chart-embedded PDFs, and verified audit badges.",
+        "eyebrow": "Coursework & Thesis Ready",
+        "h1": "Ship reproducible EDA reports & notebooks — zero credit burn",
+        "sub": "Built out of IIT Madras TDS coursework: explore datasets locally, catch anomalies, verify numbers deterministically, and export clean Jupyter notebooks you can actually defend.",
+        "highlights": [
+            ("Zero-token code export", "Download clean .py, .ipynb, and .sql scripts reproducing every cleaning step, IQR fence, and model seed."),
+            ("Portfolio-ready trust badge", "Share signed /receipt/<token> pages and embeddable SVG badges in your GitHub README."),
+            ("No surprise credit drain", "Free local DuckDB-WASM SQL plus 2-hr ephemeral analysis with zero penalty on failed queries."),
+        ],
+        "cta_label": "Try Sample Dataset",
+        "cta_href": "/?preset=saas_orders",
+        "alt_label": "View About & Methodology",
+        "alt_href": "/about",
+    },
+}
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", eval_summary=load_public_eval_summary())
 
 
 @app.route("/about")
 def about():
-    return render_template("about.html")
+    return render_template("about.html", eval_summary=load_public_eval_summary())
+
+
+@app.route("/local-csv-analyzer")
+def seo_local_csv():
+    return render_template("landing_usecase.html", page=SEO_USECASES["local-csv-analyzer"])
+
+
+@app.route("/messy-excel-cleaner")
+def seo_messy_excel():
+    return render_template("landing_usecase.html", page=SEO_USECASES["messy-excel-cleaner"])
+
+
+@app.route("/arabic-rtl-charts")
+def seo_arabic_rtl():
+    return render_template("landing_usecase.html", page=SEO_USECASES["arabic-rtl-charts"])
+
+
+@app.route("/hi/csv-analysis")
+def seo_hindi_csv():
+    return render_template("landing_usecase.html", page=SEO_USECASES["hi-csv-analysis"])
+
+
+@app.route("/es/analisis-csv-local")
+def seo_spanish_csv():
+    return render_template("landing_usecase.html", page=SEO_USECASES["es-analisis-csv-local"])
+
+
+@app.route("/students")
+def seo_students():
+    return render_template("landing_usecase.html", page=SEO_USECASES["students"])
 
 
 @app.route("/privacy")
@@ -389,7 +551,9 @@ def robots_txt():
     base_url = (os.getenv("SITE_URL") or request.url_root).strip().rstrip("/")
     body = (
         "User-agent: *\n"
-        "Allow: /\nAllow: /pricing\nAllow: /about\nAllow: /privacy\nAllow: /report/\n\n"
+        "Allow: /\nAllow: /pricing\nAllow: /about\nAllow: /privacy\nAllow: /report/\n"
+        "Allow: /local-csv-analyzer\nAllow: /messy-excel-cleaner\nAllow: /arabic-rtl-charts\n"
+        "Allow: /hi/csv-analysis\nAllow: /es/analisis-csv-local\nAllow: /students\n\n"
         "Disallow: /workspace\nDisallow: /receipt/\nDisallow: /badge/\n"
         "Disallow: /submit\nDisallow: /status/\nDisallow: /result/\n"
         "Disallow: /chat\nDisallow: /column-analyze\nDisallow: /contact\n"
@@ -406,6 +570,10 @@ def sitemap_xml():
     from xml.sax.saxutils import escape as xml_escape
 
     base_url = xml_escape((os.getenv("SITE_URL") or request.url_root).strip().rstrip("/"))
+    seo_urls = "\n".join(
+        f"  <url><loc>{base_url}{xml_escape(cfg['path'])}</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>"
+        for cfg in SEO_USECASES.values()
+    )
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
@@ -413,6 +581,7 @@ def sitemap_xml():
         f"  <url><loc>{base_url}/pricing</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>\n"
         f"  <url><loc>{base_url}/about</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>\n"
         f"  <url><loc>{base_url}/privacy</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>\n"
+        f"{seo_urls}\n"
         "</urlset>\n"
     )
     return Response(xml, mimetype="application/xml")
@@ -559,10 +728,49 @@ DEMO_CSV_BYTES = (
 ).encode("utf-8")
 
 
+_SAMPLE_PRESETS = {
+    "saas_orders": ("sample_saas_orders.csv", None),
+    "hindi_retail": ("sample_hindi_retail.csv", os.path.join("static", "samples", "sample_hindi_retail.csv")),
+    "arabic_sales": ("sample_arabic_sales.csv", os.path.join("static", "samples", "sample_arabic_sales.csv")),
+}
+
+
+def _load_sample_bytes(preset: str) -> tuple[str, bytes] | None:
+    entry = _SAMPLE_PRESETS.get(preset)
+    if not entry:
+        return None
+    filename, rel_path = entry
+    if rel_path is None:
+        return filename, DEMO_CSV_BYTES
+    full_path = os.path.join(ROOT_DIR, rel_path)
+    if not os.path.exists(full_path):
+        return None
+    with open(full_path, "rb") as fh:
+        return filename, fh.read()
+
+
+@app.route("/sample/<preset>", methods=["GET"])
+@limiter.exempt
+def download_sample_preset(preset: str):
+    """Serve one of the allowlisted synthetic regional sample CSVs."""
+    loaded = _load_sample_bytes(preset)
+    if not loaded:
+        abort(404)
+    filename, raw_bytes = loaded
+    return Response(
+        raw_bytes,
+        mimetype="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @app.route("/submit/demo", methods=["POST"])
 @limiter.limit("20 per hour")
 def submit_demo():
-    """Analyze the bundled canonical demo CSV (available without sign-in)."""
+    """Analyze one of the bundled canonical demo CSVs (available without sign-in)."""
     user = current_user()
     is_guest = user is None
     if is_guest:
@@ -573,6 +781,12 @@ def submit_demo():
         owner_id = user["uid"]
 
     data = request.get_json(silent=True) or {}
+    preset = str(data.get("preset") or request.form.get("preset") or "saas_orders").strip().lower()
+    loaded = _load_sample_bytes(preset)
+    if not loaded:
+        return jsonify({"error": "Unsupported sample preset."}), 400
+    sample_filename, sample_bytes = loaded
+
     raw_clean = data.get("enable_cleaning", request.form.get("enable_cleaning", "false"))
     enable_cleaning = str(raw_clean).lower() == "true"
     raw_recipe = data.get("cleaning_recipe")
@@ -587,20 +801,20 @@ def submit_demo():
     file_path = os.path.join(app.config["UPLOAD_FOLDER"], f"{temp_id}.csv")
     try:
         with open(file_path, "wb") as handle:
-            handle.write(DEMO_CSV_BYTES)
+            handle.write(sample_bytes)
         submit_kwargs = {"enable_cleaning": enable_cleaning, "owner_id": owner_id}
         if cleaning_recipe is not None:
             submit_kwargs["cleaning_recipe"] = cleaning_recipe
         submitted_job_id = submit_job(
             file_path,
-            "sample_saas_orders.csv",
+            sample_filename,
             "csv",
             **submit_kwargs,
         )
         if is_guest:
             grant_guest_demo_job(submitted_job_id)
-        logger.info("demo_analysis_submitted", job_id=submitted_job_id, guest=is_guest)
-        return jsonify({"job_id": submitted_job_id, "demo": True}), 202
+        logger.info("demo_analysis_submitted", job_id=submitted_job_id, guest=is_guest, preset=preset)
+        return jsonify({"job_id": submitted_job_id, "demo": True, "preset": preset}), 202
     except JobCapacityError as e:
         if os.path.exists(file_path):
             try:

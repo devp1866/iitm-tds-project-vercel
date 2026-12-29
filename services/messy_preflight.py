@@ -57,6 +57,11 @@ _US_DECIMAL_RE = re.compile(r"^[+\-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$|^[+\-]?\d+\.\
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?$")
 _SLASH_DATE_RE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
 _DASH_DMY_RE = re.compile(r"^(\d{1,2})-(\d{1,2})-(\d{4})$")
+_INDIAN_FY_RE = re.compile(r"^\s*FY\s*['’]?\d{2,4}\s*[-/]\s*\d{2,4}\s*$", re.IGNORECASE)
+_HIJRI_YEAR_RE = re.compile(
+    r"^\s*1[345]\d{2}\s*(?:AH|H|هـ|ه)\s*$|(?:محرم|صفر|ربيع|جمادى|رجب|شعبان|رمضان|شوال|ذو\s+القعدة|ذو\s+الحجة)",
+    re.IGNORECASE,
+)
 
 
 def parse_preflight_fixes(raw: Any) -> dict[str, bool]:
@@ -333,7 +338,58 @@ def _build_issues_from_columns(col_names: list[str], data_rows: list[list[Any]])
             "recommended": True,
             "meta": {"dates": date_cols},
         })
+    issues.extend(detect_regional_date_conventions(col_names, data_rows))
     return issues
+
+
+def detect_regional_date_conventions(
+    col_names: list[str],
+    data_rows: list[list[Any]],
+) -> list[dict[str, Any]]:
+    """Annotate Indian Apr–Mar fiscal years (FY2025-26) & Hijri dates without mutating data."""
+    fy_cols: list[str] = []
+    hijri_cols: list[str] = []
+    for ci, name in enumerate(col_names):
+        samples = [
+            str(r[ci]).strip()
+            for r in data_rows[:100]
+            if ci < len(r) and not _is_empty_cell(r[ci])
+        ]
+        if not samples:
+            continue
+        fy_hits = sum(1 for s in samples if _INDIAN_FY_RE.match(s))
+        hijri_hits = sum(1 for s in samples if _HIJRI_YEAR_RE.search(s))
+        if fy_hits >= max(2, int(len(samples) * 0.5)):
+            fy_cols.append(name)
+        if hijri_hits >= max(2, int(len(samples) * 0.5)):
+            hijri_cols.append(name)
+
+    notes: list[dict[str, Any]] = []
+    if fy_cols:
+        notes.append({
+            "id": "indian_fiscal_year",
+            "kind": "regional_date_note",
+            "severity": "info",
+            "label": "Indian fiscal-year labels detected (Apr–Mar)",
+            "detail": f"Preserving labels verbatim in {', '.join(fy_cols[:4])} (no automatic date conversion applied).",
+            "columns": fy_cols,
+            "fix_key": None,
+            "recommended": False,
+            "meta": {"convention": "indian_fy_apr_mar"},
+        })
+    if hijri_cols:
+        notes.append({
+            "id": "hijri_calendar_note",
+            "kind": "regional_date_note",
+            "severity": "info",
+            "label": "Hijri calendar markers detected",
+            "detail": f"Preserving Hijri values verbatim in {', '.join(hijri_cols[:4])} (no Gregorian conversion applied).",
+            "columns": hijri_cols,
+            "fix_key": None,
+            "recommended": False,
+            "meta": {"convention": "hijri"},
+        })
+    return notes
 
 
 def detect_csv_title_row(

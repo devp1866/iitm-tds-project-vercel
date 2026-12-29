@@ -44,6 +44,7 @@ jobs:
         node --check static/js/duckdb_worker_client.js
         node --check static/js/join_assistant.js
         node --check static/js/workspace.js
+        node --check static/js/pptx_export.js
 
     - name: Basic static security & secret check
       run: |
@@ -54,7 +55,7 @@ jobs:
 
     - name: Run tests with pytest
       env:
-        SECRET_KEY: test_secret_key
+        SECRET_KEY: test_secret_key_ci_123456
         MAX_FILE_SIZE_MB: 50
         GOOGLE_API_KEY: dummy_token
       run: |

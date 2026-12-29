@@ -300,6 +300,16 @@ window.addEventListener('DOMContentLoaded', async () => {
   initTabs();
   initModalHandlers();
   initExportMenu();
+  initCurrencyPreset();
+
+  // Deep-link presets from SEO landing pages (?preset=..., ?sample=..., ?open=join)
+  const reqPreset = params.get('preset') || params.get('sample');
+  if (!urlJobId && !saved && reqPreset && /^(saas_orders|hindi_retail|arabic_sales)$/.test(reqPreset)) {
+    loadSampleDataset(reqPreset);
+  }
+  if (params.get('open') === 'join') {
+    window.JoinAssistant?.open?.();
+  }
 });
 
 window.addEventListener('autolysis:auth-changed', event => {
@@ -1526,37 +1536,80 @@ function _clearPreview() {
   if (icon) icon.style.opacity = '';
 }
 
-function loadSampleDataset() {
-  const sampleCsv = [
-    'order_date,region,plan_tier,seats,mrr_usd,churn_risk,support_tickets',
-    '2026-01-05,North America,Pro,12,480,0.12,1',
-    '2026-01-08,Europe,Starter,3,87,0.34,2',
-    '2026-01-12,Asia Pacific,Enterprise,45,2250,0.08,0',
-    '2026-01-15,North America,Pro,18,720,0.15,1',
-    '2026-01-19,Latin America,Starter,4,116,0.41,3',
-    '2026-01-22,Europe,Enterprise,60,3000,0.06,1',
-    '2026-01-26,North America,Pro,15,,0.18,2',
-    '2026-02-02,Asia Pacific,Pro,22,880,0.11,1',
-    '2026-02-05,Europe,Starter,2,58,0.52,4',
-    '2026-02-09,North America,Enterprise,85,4250,0.04,0',
-    '2026-02-14,Middle East,Pro,14,560,0.20,2',
-    '2026-02-18,Europe,Pro,19,760,0.14,1',
-    '2026-02-21,North America,Starter,5,145,0.29,2',
-    '2026-02-25,Asia Pacific,Enterprise,50,2500,0.07,1',
-    '2026-03-01,Latin America,Pro,11,440,,3',
-    '2026-03-05,North America,Enterprise,240,18500,0.79,14',
-    '2026-03-09,Europe,Pro,16,640,0.13,1',
-    '2026-03-14,Asia Pacific,Starter,3,87,0.38,2',
-    '2026-03-18,North America,Pro,21,840,0.10,0',
-    '2026-03-22,Europe,Enterprise,55,2750,0.05,1',
-    '2026-03-27,Middle East,Starter,4,116,0.31,2',
-    '2026-04-02,North America,Pro,17,680,0.16,1',
-    '2026-04-06,Asia Pacific,Pro,25,1000,0.09,1',
-    '2026-04-10,Europe,Starter,2,58,0.47,3',
-    '2026-04-15,North America,Enterprise,70,3500,0.05,0',
-  ].join('\n');
-  const file = new File([sampleCsv], 'sample_saas_orders.csv', { type: 'text/csv' });
-  _previewFile(file, true);
+let _activeDemoPreset = 'saas_orders';
+
+const CURRENCY_LOCALES = {
+  USD: 'en-US',
+  INR: 'en-IN',
+  AED: 'en-AE',
+  SAR: 'ar-SA',
+  EUR: 'de-DE',
+  BRL: 'pt-BR',
+};
+
+let _displayCurrency = 'SOURCE';
+
+window.CurrencyPreset = {
+  get() { return _displayCurrency; },
+  set(code) {
+    _displayCurrency = (code && code !== 'SOURCE' && CURRENCY_LOCALES[code]) ? code : 'SOURCE';
+    const note = document.getElementById('currency-note');
+    if (note) {
+      note.textContent = _displayCurrency === 'SOURCE'
+        ? 'Display only · raw data unchanged'
+        : `Formatted as ${_displayCurrency} · raw values unchanged`;
+    }
+  },
+  format(val) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return String(val ?? '—');
+    if (_displayCurrency === 'SOURCE') {
+      return Number.isInteger(val) ? val.toLocaleString() : val.toFixed(2);
+    }
+    try {
+      return new Intl.NumberFormat(CURRENCY_LOCALES[_displayCurrency], {
+        style: 'currency',
+        currency: _displayCurrency,
+        maximumFractionDigits: 2,
+      }).format(val);
+    } catch {
+      return `${_displayCurrency} ${val.toFixed(2)}`;
+    }
+  },
+};
+
+function initCurrencyPreset() {
+  const sel = document.getElementById('currency-select');
+  if (!sel) return;
+  sel.addEventListener('change', () => {
+    window.CurrencyPreset.set(sel.value);
+    toast('info', 'Display currency updated', sel.value === 'SOURCE'
+      ? 'Showing original numeric formatting.'
+      : `Exports & raw data remain unchanged — display formatted as ${sel.value}.`);
+  });
+}
+
+async function loadSampleDataset(preset = 'saas_orders') {
+  const safePreset = /^(saas_orders|hindi_retail|arabic_sales)$/.test(preset) ? preset : 'saas_orders';
+  _activeDemoPreset = safePreset;
+  document.querySelectorAll('.sample-chip').forEach(btn => {
+    const active = btn.dataset.sample === safePreset;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  const presetNames = {
+    saas_orders: 'sample_saas_orders.csv',
+    hindi_retail: 'sample_hindi_retail.csv',
+    arabic_sales: 'sample_arabic_sales.csv',
+  };
+  try {
+    const resp = await fetch(`/sample/${safePreset}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const csvText = await resp.text();
+    const file = new File([csvText], presetNames[safePreset], { type: 'text/csv' });
+    _previewFile(file, true);
+  } catch (err) {
+    toast('error', 'Sample unavailable', `Could not load ${safePreset}: ${err.message || err}`);
+  }
 }
 
 async function handleFile(file, sheetName = null, isDemo = false) {
@@ -1574,8 +1627,8 @@ async function handleFile(file, sheetName = null, isDemo = false) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           enableCleaning
-            ? { enable_cleaning: true, cleaning_recipe: activeRecipe }
-            : { enable_cleaning: false }
+            ? { preset: _activeDemoPreset, enable_cleaning: true, cleaning_recipe: activeRecipe }
+            : { preset: _activeDemoPreset, enable_cleaning: false }
         ),
       });
     } else {
@@ -1976,6 +2029,8 @@ function setSection(name) {
     const el = document.getElementById(`${s}-section`);
     if (el) el.classList.toggle('hidden', s !== name);
   });
+  const proofStrip = document.getElementById('proof-strip');
+  if (proofStrip) proofStrip.classList.toggle('hidden', name !== 'hero');
 }
 
 // ─── New Session ──────────────────────────────────────────────────────────────
@@ -2220,6 +2275,22 @@ async function downloadServerPDF() {
     toast('success', 'Server PDF downloaded!', 'Executive report saved.');
   } catch (err) {
     toast('error', 'Server PDF failed', err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function exportExecutivePPTX() {
+  _setExportMenuOpen(false);
+  if (!currentResults) return toast('warning', 'No report yet', 'Run analysis first.');
+  const btn = document.getElementById('export-pptx-btn');
+  if (btn) btn.disabled = true;
+  try {
+    toast('info', 'Building .pptx deck…', 'Lazy-loading PptxGenJS in your browser (0 bytes server RAM).', 2500);
+    const res = await window.PptxExportModule.exportPptxDeck(currentResults);
+    toast('success', 'Executive deck downloaded!', `${res.slides} slides generated client-side.`);
+  } catch (err) {
+    toast('error', 'PPTX export failed', err.message || 'Could not generate PowerPoint deck.');
   } finally {
     if (btn) btn.disabled = false;
   }

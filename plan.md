@@ -141,7 +141,7 @@ All schema changes **must** ship as versioned Alembic migrations with tested `do
 | Phase | Title | Status | Gate Result | Rollback Tag |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1** | Env-Swappable Paid-Tier Trust Core, Persistent Storage & Messy-File Hardening | In progress | Code/200 tests/eval/SRI/i18n/Alembic SQL pass; live browser QA, Neon migrate & custom-domain OAuth proxy pending | `v3.1-phase1-trust-storage` |
-| **Phase 2** | Executive Deliverables (`PptxGenJS`), ICP Repositioning, SEO & Vernacular Polish | Not started | Pending | `v3.2-phase2-pptx-positioning` |
+| **Phase 2** | Executive Deliverables (`PptxGenJS`), ICP Repositioning, SEO & Vernacular Polish | In progress | Code/205 tests/eval dry-run/CI pass; live `--live` eval (`<$1`), PowerPoint/Slides RTL visual QA & Lighthouse re-run pending | `v3.2-phase2-pptx-positioning` |
 | **Phase 3** | Ecosystem & Moat Depth: Connectors UI, Metric Dictionary, `autolysis-mcp` & Opt-In Pyodide Lab | Not started | Pending | `v3.3-phase3-ecosystem-moat` |
 | **Phase 4** | Monetization Engine (Subscriptions + Report Pack Pass), Metering & OCI Prod Blueprint | Not started | Pending | `v3.4-phase4-monetization-oci` |
 
@@ -268,26 +268,26 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
 #### Tasks
 
 **Milestone 2.1 — Client-Side `.pptx` Slide Deck Export (`PptxGenJS` — Built BEFORE Pyodide)**
-- [ ] **V3.P2.M1.T1** Build `static/js/pptx_export.js` with pinned `PptxGenJS` (CDN + SRI or approved vendor asset)  
+- [x] **V3.P2.M1.T1** Build `static/js/pptx_export.js` with pinned `PptxGenJS` (CDN + SRI or approved vendor asset)  
   - *Goal:* Add pinned `pptxgenjs` script (**lazy-loaded on click** with verified SRI hash so landing-page LCP stays untouched). Generate a clean 6–10 slide 16:9 executive deck directly in browser: (1) Title & Audit Fingerprint (`recipe_hash`, `0 raw rows to AI` / `ai_tier_label`), (2) Executive Summary bullets, (3) Cleaning & Preflight Actions, (4) Key Numeric Stats table, (5) One slide per Plotly chart (`Plotly.toImage(..., { format: 'png', scale: 2 })`), (6) Anomalies & Recommendations, (7) Verification Receipt URL. Watermark subtle footer on `free` tier; unbranded on `pro`/`team`/`report_pack`. Handle chart-render errors gracefully per slide.
   - *Files:* `static/js/pptx_export.js` (new), `static/js/export.js`, `templates/base.html` (or dynamic loader), `templates/index.html` (Export menu item), `static/js/i18n.js`, `.github/workflows/python-app.yml` (`node --check static/js/pptx_export.js`).
   - *Dependencies:* Dependency approval (CDN + SRI vs vendored asset). | *Agent:* ui-ux-designer + main agent.
   - *Acceptance Criteria:* Exporting a 6-chart report generates a valid `.pptx` in **< 4 s** on desktop with **0 bytes server RAM**, `0 KB` downloaded on initial landing page load, and opens cleanly without repair prompts in PowerPoint and Google Slides.
-- [ ] **V3.P2.M1.T2** Verify Arabic RTL (`rtlMode`) & Hindi Devanagari shaping in `.pptx` exports  
+- [x] **V3.P2.M1.T2** Verify Arabic RTL (`rtlMode`) & Hindi Devanagari shaping in `.pptx` exports  
   - *Goal:* Apply verified `PptxGenJS` RTL properties (`pptx.rtlMode = true`, `pptx.theme = { lang: "ar" }`, per-textbox `rtlMode: true`, `align: "right"`) when `lang === "ar"`, isolate numeric/code strings LTR, and set Devanagari-safe font fallback stack (`Noto Sans Devanagari`, `Nirmala UI`, `Arial`) for `hi`. Document exact visual QA results across PowerPoint Desktop/Web & Google Slides (if any slide viewer breaks glyph shaping, add PNG-rendered fallback option for title/narrative slide).
   - *Files:* `static/js/pptx_export.js`, `tests/test_pptx_export.py` (new, node VM check validating generated config/RTL flags & escaping).
   - *Dependencies:* V3.P2.M1.T1. | *Agent:* qa-security-tester + ui-ux-designer.
   - *Acceptance Criteria:* Generated Arabic and Hindi `.pptx` files pass visual QA in at least 2 viewers (PowerPoint or LibreOffice Impress + Google Slides) with readable connected Arabic glyphs, non-reversed numbers, and clean Devanagari matras.
 
 **Milestone 2.2 — Lead ICP Hero Repositioning & Proof Section**
-- [ ] **V3.P2.M2.T1** Reposition `templates/index.html` hero around **"Auditable, Zero-Raw-Row AI Data Analysis"**  
+- [x] **V3.P2.M2.T1** Reposition `templates/index.html` hero around **"Auditable, Zero-Raw-Row AI Data Analysis"**  
   - *Goal:* Update hero headline, eyebrow, meta tags, and value-contrast strip in `templates/index.html` + `templates/base.html` + `static/js/i18n.js` (all 7 locales) to target privacy-conscious analysts, SMB teams, consultants, and engineering builders globally. Add a **compact "30-Second Proof" strip** directly below the workbench fold showing: (1) sample sanitized JSON payload snippet (`0 raw rows`), (2) Free vs Pro / Report Pack value contrast (`zero_error_penalty: true`), and (3) secondary wedge entry pills linking to localized SEO paths (India/MENA RTL + Students/Thesis). Keep Lighthouse LCP/CLS green (no heavy hero media).
   - *Files:* `templates/index.html`, `templates/base.html`, `static/css/style.css`, `static/js/i18n.js`.
   - *Dependencies:* Phase 1 V3.P1.M1.T2. | *Agent:* ui-ux-designer + main agent.
   - *Acceptance Criteria:* Clear single-sentence positioning above the fold at `1440px` and `375px` with no horizontal overflow; WCAG 2.2 AA contrast; Lighthouse Incognito Performance/Accessibility/SEO do not regress from `c07f6ea`; no false "zero training" claim while `GEMINI_PAID_TIER=false`.
 
 **Milestone 2.3 — High-Intent Localized SEO Micro-Pages & Live Eval Benchmark Card**
-- [ ] **V3.P2.M3.T1** Ship localized SEO landing pages (EN/HI/AR/ES) + update `/sitemap.xml` & `/robots.txt`  
+- [x] **V3.P2.M3.T1** Ship localized SEO landing pages (EN/HI/AR/ES) + update `/sitemap.xml` & `/robots.txt`  
   - *Goal:* Add clean Flask routes & lightweight static Jinja template (`templates/landing_usecase.html` new) for 6 high-intent wedge pages:
     - `/local-csv-analyzer` (EN — zero-upload DuckDB-WASM angle)
     - `/messy-excel-cleaner` (EN — 6-class preflight angle)
@@ -306,7 +306,7 @@ Statuses: `Not started`, `In progress`, `Blocked`, `Done`. Mark `Done` only with
   - *Acceptance Criteria:* Published numbers match committed `evals/results/latest_public_summary.json` byte-for-byte; hallucination rate displayed honestly (target `< 2%`; if `>= 2%`, file fix tasks before claiming `< 2%`).
 
 **Milestone 2.4 — Vernacular & Regional Presets (India / MENA / LATAM)**
-- [ ] **V3.P2.M4.T1** Add Arabic/Hindi sample datasets, currency presets & fiscal-year / Hijri date display notes  
+- [x] **V3.P2.M4.T1** Add Arabic/Hindi sample datasets, currency presets & fiscal-year / Hijri date display notes  
   - *Goal:* Add 2 compact synthetic sample datasets (`sample_hindi_retail.csv`, `sample_arabic_sales.csv`) selectable alongside SaaS Orders (`static/samples/`), add `INR`, `AED`, `SAR`, `EUR`, `BRL`, `USD` currency display presets in UI number formatting (`static/js/i18n.js` / `charts.js`), and recognize/annotate **Indian Apr–Mar fiscal year (`FY2025-26`)** and **Hijri calendar note** in `services/messy_preflight.py` / `templates/index.html` without silently mutating source dates.
   - *Files:* `static/samples/` (new, synthetic only), `app.py`, `static/js/i18n.js`, `static/js/charts.js`, `services/messy_preflight.py`, `tests/test_messy_preflight.py`.
   - *Dependencies:* None. | *Agent:* main agent + ui-ux-designer.

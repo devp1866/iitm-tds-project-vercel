@@ -91,6 +91,31 @@
       </section>
     </div>
 
+    <!-- Verified Accuracy Benchmark (honestly reflects evals/results/latest_public_summary.json) -->
+    <section class="card card-pad mb-lg" id="benchmark" aria-labelledby="benchmark-heading">
+      <div class="proof-card-head">
+        <div>
+          <h2 class="section-kicker" id="benchmark-heading">Verified Accuracy Benchmark</h2>
+          <p class="text-sm text-muted">Fixed 18-dataset suite covering messy spreadsheets, currencies, European decimals, Arabic/Hindi headers, and deterministic numeric verification.</p>
+        </div>
+        {% if eval_summary %}
+        <span class="badge badge-zero-rows" dir="ltr">{{ eval_summary.model_id }} · {{ eval_summary.date|default('verified') }}</span>
+        {% else %}
+        <span class="badge badge-slate">Live eval pending</span>
+        {% endif %}
+      </div>
+      {% if eval_summary %}
+      <div class="ws-kpi-grid mt-md">
+        <div class="ws-kpi"><div class="ws-kpi-val" dir="ltr">{{ eval_summary.datasets_total|default(18) }}</div><div class="ws-kpi-label">Fixtures</div></div>
+        <div class="ws-kpi"><div class="ws-kpi-val" dir="ltr">{{ ((eval_summary.eda_pass_rate|default(0)) * 100)|round(1) }}%</div><div class="ws-kpi-label">EDA pass rate</div></div>
+        <div class="ws-kpi"><div class="ws-kpi-val" dir="ltr">{{ ((eval_summary.preflight_detect_rate|default(0)) * 100)|round(1) }}%</div><div class="ws-kpi-label">Preflight detection</div></div>
+        <div class="ws-kpi"><div class="ws-kpi-val" dir="ltr">{{ ((eval_summary.live_hallucination_rate|default(0)) * 100)|round(2) }}%</div><div class="ws-kpi-label">Live hallucination rate</div></div>
+      </div>
+      {% else %}
+      <p class="text-sm text-muted mt-sm">Offline CI dry-run verifies all 18 synthetic datasets (<code>evals/run_eval.py --dry-run</code>). Run <code>python evals/run_eval.py --live</code> to publish measured live model hallucination metrics here — Autolysis never displays unverified or estimated benchmark numbers.</p>
+      {% endif %}
+    </section>
+
     <!-- Capabilities -->
     <section aria-label="Platform capabilities">
       <h2 class="section-kicker mb-md">Capabilities</h2>
