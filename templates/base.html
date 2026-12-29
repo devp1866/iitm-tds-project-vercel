@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{% block html_lang %}en{% endblock %}" dir="{% block html_dir %}ltr{% endblock %}">
+<html lang="{% block html_lang %}en{% endblock %}" dir="{% block html_dir %}ltr{% endblock %}"{% block html_attrs %}{% endblock %}>
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -33,7 +33,6 @@
 
   <!-- Favicon -->
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-  <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='favicon.svg') }}">
   <meta name="theme-color" content="#081119">
   <meta name="color-scheme" content="dark">
   <meta name="msapplication-TileColor" content="#081119">
@@ -41,6 +40,7 @@
   <script>
     (function () {
       try {
+        if (document.documentElement.dataset.lockLocale === 'true') return;
         var savedLang = localStorage.getItem('autolysis_lang');
         if (savedLang && /^(en|es|hi|fr|de|pt|ar)$/.test(savedLang)) {
           document.documentElement.lang = savedLang;
@@ -143,7 +143,7 @@
             id="auth-user-btn"
             class="btn btn-ghost btn-sm auth-user-pill"
             type="button"
-            aria-haspopup="true"
+            aria-haspopup="menu"
             aria-expanded="false"
             aria-controls="auth-user-menu"
             title="Account menu"
@@ -161,6 +161,14 @@
               <div id="auth-menu-email" class="auth-menu-email"></div>
               <div id="auth-menu-status" class="auth-menu-status">Verified account</div>
             </div>
+            <div class="auth-menu-uid-row">
+              <div class="auth-menu-uid-meta">
+                <span class="auth-menu-uid-label" data-i18n="auth_uid_label">User ID</span>
+                <code id="auth-menu-uid" class="auth-menu-uid-code" dir="ltr">—</code>
+              </div>
+              <button id="auth-copy-uid-btn" class="btn btn-ghost btn-sm" type="button" role="menuitem" data-i18n="auth_copy_uid">Copy ID</button>
+            </div>
+            <span id="auth-copy-uid-status" class="sr-only" role="status" aria-live="polite"></span>
             <button id="auth-signout-menu-btn" class="auth-menu-item auth-menu-danger" type="button" role="menuitem">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
               <span data-i18n="nav_signout">Sign out</span>
@@ -177,7 +185,7 @@
 </nav>
 
 <!-- Auth Modal -->
-<div id="auth-modal-overlay" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+<div id="auth-modal-overlay" class="modal-overlay" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="auth-modal-title">
   <div class="modal auth-modal">
     <div class="modal-header">
       <h2 class="modal-title" id="auth-modal-title">Sign in to Autolysis</h2>

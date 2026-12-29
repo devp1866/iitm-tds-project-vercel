@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}Shared Report — Autolysis{% endblock %}
+{% block robots %}noindex, nofollow{% endblock %}
 {% block description %}Public analysis report shared via Autolysis — automated statistics, interactive Plotly charts, and anomaly detection.{% endblock %}
 {% block head %}<script src="https://cdn.plot.ly/plotly-2.32.0.min.js" integrity="sha512-Aw/O5tGIneAFOqDUyrKBgoMFuUnM8AN+JIYAeG0anjDbCRCeyTY6S41Kvnp07K1pz7HSUNYe/a+a/Ub9raDHXg==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>{% endblock %}
 
@@ -9,7 +10,7 @@
   <div class="container" id="report-main">
 
     <!-- Loading state -->
-    <div id="report-loading" style="text-align:center; padding:80px 20px;">
+    <div id="report-loading" role="status" aria-live="polite" aria-busy="true" style="text-align:center; padding:80px 20px;">
       <div class="payload-spinner" style="width:40px;height:40px;border-width:3px;margin:0 auto 18px;"></div>
       <p class="text-muted">Loading shared report...</p>
     </div>
@@ -24,7 +25,7 @@
               Shared Report
             </span>
           </div>
-          <h1 class="results-title" id="report-filename">Analysis Report</h1>
+          <h1 class="results-title" id="report-filename"><bdi dir="ltr">Analysis Report</bdi></h1>
           <p class="results-meta" id="report-meta"></p>
         </div>
         <div class="results-actions">
@@ -61,7 +62,7 @@
           </div>
         </div>
         <div id="story-cards-track" class="story-track" tabindex="0" aria-label="Scrollable story cards"></div>
-        <div id="story-dots" class="story-dots" role="tablist" aria-label="Choose story card"></div>
+        <div id="story-dots" class="story-dots" role="group" aria-label="Choose story card"></div>
       </section>
 
       <div class="tab-bar mb-lg" role="tablist" aria-label="Shared report sections">
@@ -91,14 +92,17 @@
     </div>
 
     <!-- Error state -->
-    <div id="report-error" class="hidden" style="max-width:460px; margin:60px auto; text-align:center;">
+    <div id="report-error" class="hidden" role="alert" style="max-width:460px; margin:60px auto; text-align:center;">
       <div class="card card-pad">
         <div class="upload-icon" style="color:var(--accent-peach); margin-bottom:16px;" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         </div>
-        <h2 style="font-size:1.35rem; font-weight:700; margin-bottom:8px;">Report Not Found</h2>
-        <p class="text-muted mb-lg" style="font-size:0.9rem;">This shared report may have expired (2-hour TTL) or the link is incorrect.</p>
-        <a href="/" class="btn btn-primary">Analyze Your Own Data</a>
+        <h2 id="report-error-title" style="font-size:1.35rem; font-weight:700; margin-bottom:8px;">Report Not Found</h2>
+        <p id="report-error-desc" class="text-muted mb-lg" style="font-size:0.9rem;">This shared report may have expired (2-hour TTL) or the link is incorrect.</p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+          <button type="button" id="report-retry-btn" class="btn btn-secondary hidden" onclick="window.location.reload()">Retry</button>
+          <a href="/" class="btn btn-primary">Analyze Your Own Data</a>
+        </div>
       </div>
     </div>
 
@@ -121,29 +125,58 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  document.querySelectorAll('[data-tab]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('[data-tab]').forEach(b => {
-        const active = b.dataset.tab === btn.dataset.tab;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-selected', String(active));
+  const reportTabs = Array.from(document.querySelectorAll('[data-tab]'));
+  const activateReportTab = (btn) => {
+    reportTabs.forEach(b => {
+      const active = b.dataset.tab === btn.dataset.tab;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', String(active));
+      b.tabIndex = active ? 0 : -1;
+    });
+    document.querySelectorAll('[data-panel]').forEach(p => {
+      p.classList.toggle('active', p.dataset.panel === btn.dataset.tab);
+    });
+    if (btn.dataset.tab === 'r-charts') {
+      document.querySelectorAll('#r-charts-grid .js-plotly-plot').forEach(el => {
+        try { window.Plotly?.Plots?.resize(el); } catch {}
       });
-      document.querySelectorAll('[data-panel]').forEach(p => {
-        p.classList.toggle('active', p.dataset.panel === btn.dataset.tab);
-      });
+    }
+  };
+  reportTabs.forEach((btn, idx) => {
+    btn.tabIndex = btn.classList.contains('active') ? 0 : -1;
+    btn.addEventListener('click', () => activateReportTab(btn));
+    btn.addEventListener('keydown', e => {
+      const rtl = document.documentElement.dir === 'rtl';
+      let next = null;
+      if (e.key === 'ArrowRight') next = (idx + (rtl ? -1 : 1) + reportTabs.length) % reportTabs.length;
+      else if (e.key === 'ArrowLeft') next = (idx + (rtl ? 1 : -1) + reportTabs.length) % reportTabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = reportTabs.length - 1;
+      if (next !== null) {
+        e.preventDefault();
+        reportTabs[next].focus();
+        activateReportTab(reportTabs[next]);
+      }
     });
   });
 
+  let httpStatus = 0;
   try {
     const res = await fetch(`/api/report/${encodeURIComponent(token)}`);
-    const data = await res.json();
+    httpStatus = res.status;
+    const data = await res.json().catch(() => ({}));
 
-    if (!res.ok || data.error) throw new Error(data.error || 'Not found');
+    if (!res.ok || data.error) {
+      const err = new Error(data.error || 'Report unavailable');
+      err.status = res.status;
+      throw err;
+    }
 
     document.getElementById('report-loading').classList.add('hidden');
     document.getElementById('report-content').classList.remove('hidden');
 
-    document.getElementById('report-filename').textContent = data.filename || 'Analysis Report';
+    const fnEl = document.getElementById('report-filename');
+    if (fnEl) fnEl.innerHTML = `<bdi dir="ltr">${escapeHtml(data.filename || 'Analysis Report')}</bdi>`;
     if (data.created_at) {
       const formatted = window.I18N
         ? I18N.formatDateTime(data.created_at)
@@ -151,15 +184,21 @@ document.addEventListener('DOMContentLoaded', async () => {
       document.getElementById('report-meta').textContent = `Analyzed on ${formatted}`;
     }
 
-    if (data.readme) {
-      document.getElementById('r-report-content').innerHTML = safeMarkdown(data.readme);
+    const reportEl = document.getElementById('r-report-content');
+    if (reportEl) {
+      if (data.readme) reportEl.innerHTML = safeMarkdown(data.readme);
+      else reportEl.innerHTML = '<p class="text-muted">No narrative summary was recorded for this report.</p>';
     }
     if (window.StoryCards?.render) {
       window.StoryCards.render(data);
     }
 
     const grid = document.getElementById('r-charts-grid');
-    if (data.charts && data.charts.length > 0 && window.Plotly) {
+    if (!data.charts || data.charts.length === 0) {
+      if (grid) grid.innerHTML = '<div class="card card-pad" style="grid-column:1/-1;text-align:center;"><p class="text-muted">No charts available for this report.</p></div>';
+    } else if (!window.Plotly) {
+      if (grid) grid.innerHTML = '<div class="card card-pad" style="grid-column:1/-1;text-align:center;"><p class="text-muted">Chart library could not load — refresh or disable content blockers to view interactive charts.</p></div>';
+    } else {
       data.charts.forEach((chart, i) => {
         const id = `rc-${i}`;
         const card = document.createElement('div');
@@ -172,7 +211,7 @@ document.addEventListener('DOMContentLoaded', async () => {
               <div class="chart-card-type">${escapeHtml(chart.type || '')}</div>
             </div>
           </div>
-          <div id="${id}" style="height:290px;" role="img" aria-label="${escapeHtml(title)}"></div>
+          <div id="${id}" class="report-chart-canvas" role="region" aria-label="${escapeHtml(title)}"></div>
         `;
         grid.appendChild(card);
         setTimeout(() => {
@@ -183,7 +222,7 @@ document.addEventListener('DOMContentLoaded', async () => {
               plot_bgcolor: 'rgba(0,0,0,0)',
               height: 290,
               title: undefined,
-              font: { color: '#eaf3fa', family: 'Inter, sans-serif', size: 11 },
+              font: { color: '#eaf3fa', family: 'Inter, "Noto Sans Arabic", "Noto Sans Devanagari", sans-serif', size: 11 },
               xaxis: Object.assign({ gridcolor: 'rgba(148,184,212,0.16)', automargin: true }, chart.figure.layout?.xaxis || {}),
               yaxis: Object.assign({ gridcolor: 'rgba(148,184,212,0.16)', automargin: true }, chart.figure.layout?.yaxis || {}),
             });
@@ -191,8 +230,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           }
         }, 80 * (i % 4));
       });
-    } else if (grid) {
-      grid.innerHTML = '<div class="card card-pad" style="grid-column:1/-1;text-align:center;"><p class="text-muted">No charts available for this report.</p></div>';
     }
 
     const anomalyEl = document.getElementById('r-anomaly-summary');
@@ -204,15 +241,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         anomalyEl.innerHTML = `<p class="text-muted">${escapeHtml(ad.error)}</p>`;
       } else {
         const count = Number(ad.anomaly_count || 0);
+        const countStr = window.I18N?.formatNumber ? I18N.formatNumber(count) : count.toLocaleString();
         const pct = ad.anomaly_pct ?? 0;
         anomalyEl.innerHTML = `
           <div class="anomaly-kpi-grid">
             <div class="anomaly-kpi">
-              <div class="anomaly-kpi-val" style="color:var(--accent-danger);">${count.toLocaleString()}</div>
+              <div class="anomaly-kpi-val text-danger"><bdi dir="ltr">${escapeHtml(countStr)}</bdi></div>
               <div class="anomaly-kpi-label">Anomalies Detected</div>
             </div>
             <div class="anomaly-kpi">
-              <div class="anomaly-kpi-val" style="color:var(--accent-peach);">${escapeHtml(String(pct))}%</div>
+              <div class="anomaly-kpi-val text-peach"><bdi dir="ltr">${escapeHtml(String(pct))}%</bdi></div>
               <div class="anomaly-kpi-label">of Dataset</div>
             </div>
           </div>
@@ -221,6 +259,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   } catch (e) {
     document.getElementById('report-loading').classList.add('hidden');
+    const isMissing = (e && (e.status === 404 || e.status === 410)) || httpStatus === 404 || httpStatus === 410;
+    const tEl = document.getElementById('report-error-title');
+    const dEl = document.getElementById('report-error-desc');
+    const rBtn = document.getElementById('report-retry-btn');
+    if (!isMissing) {
+      if (tEl) tEl.textContent = 'Unable to load report';
+      if (dEl) dEl.textContent = 'A network or server error occurred while loading this report. Please retry.';
+      if (rBtn) rBtn.classList.remove('hidden');
+    }
     document.getElementById('report-error').classList.remove('hidden');
   }
 });

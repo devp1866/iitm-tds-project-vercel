@@ -35,8 +35,22 @@ _FORBIDDEN_FUNCTIONS = frozenset({
     "csv_scan", "json_scan", "ndjson_scan", "excel_scan",
     "sniff_csv", "parquet_scan", "parquet_metadata", "parquet_schema",
     "st_read", "excel_text", "system", "shell", "popen",
-    "dblink", "query_to_xml", "pg_sleep", "pg_read_file", "pg_ls_dir", "pg_stat_file",
+    "dblink", "query_to_xml", "database_to_xml", "schema_to_xml",
+    "table_to_xml", "cursor_to_xml", "set_config", "txid_current",
+    "pg_sleep", "pg_read_file", "pg_ls_dir", "pg_stat_file",
     "lo_import", "lo_export",
+})
+_METRIC_FORBIDDEN_KEYWORDS = _FORBIDDEN_KEYWORDS | frozenset({
+    "select", "with", "from", "join", "union", "intersect", "except",
+    "into", "lateral", "values", "table",
+})
+_METRIC_CLAUSE_KEYWORDS = frozenset({
+    "case", "when", "then", "else", "end", "and", "or", "not", "is",
+    "null", "true", "false", "as", "distinct", "filter", "where",
+    "over", "partition", "by", "order", "asc", "desc", "in", "like",
+    "ilike", "between", "cast", "nulls", "first", "last", "rows",
+    "range", "groups", "unbounded", "preceding", "following", "current",
+    "row", "interval",
 })
 _FORBIDDEN_FUNC_PREFIXES = ("pragma_", "duckdb_", "pg_", "lo_")
 _FROM_CLAUSE_END_WORDS = frozenset({
@@ -192,3 +206,71 @@ def validate_readonly_sql(raw_sql: str, max_length: int = MAX_SQL_LENGTH) -> str
                 pass
 
     return cleaned
+
+
+def validate_metric_expression(raw_expr: str, max_length: int = 240) -> str:
+    """Validate a pure scalar/aggregate KPI expression (no DDL/DML/subqueries/comments).
+
+    Reuses ``_tokenize_outside_quotes`` so comments, semicolons, dollar quotes,
+    escape strings, and null bytes are rejected consistently with DuckDB SQL chat.
+    """
+    if not isinstance(raw_expr, str):
+        raise ValueError("KPI formula must be a string.")
+    cleaned = " ".join(raw_expr.replace("\x00", " ").split())
+    if not cleaned:
+        raise ValueError("KPI formula cannot be empty.")
+    if len(cleaned) > max_length:
+        raise ValueError(f"KPI formula exceeds maximum length ({max_length} chars).")
+
+    tokens = _tokenize_outside_quotes(cleaned)
+    if not tokens:
+        raise ValueError("KPI formula cannot be empty.")
+
+    depth = 0
+    for idx, (kind, val) in enumerate(tokens):
+        if kind == "word":
+            low = val.lower()
+            if low in _METRIC_FORBIDDEN_KEYWORDS:
+                raise ValueError(f"Forbidden SQL keyword in KPI formula: {val.upper()}.")
+            if low in _FORBIDDEN_FUNCTIONS or low.startswith(_FORBIDDEN_FUNC_PREFIXES):
+                raise ValueError(f"Forbidden SQL function in KPI formula: {val}.")
+        elif kind == "ident":
+            low = val.lower()
+            if low in _FORBIDDEN_FUNCTIONS or low.startswith(_FORBIDDEN_FUNC_PREFIXES):
+                raise ValueError(f"Forbidden SQL function in KPI formula: {val}.")
+        elif kind == "string":
+            if _URI_SCHEME_RE.match(val.strip()) and idx > 0 and tokens[idx - 1] == ("punct", "("):
+                raise ValueError("External URLs inside KPI formula calls are not allowed.")
+        elif kind == "punct":
+            if val == "(":
+                depth += 1
+            elif val == ")":
+                depth -= 1
+                if depth < 0:
+                    raise ValueError("Unbalanced closing parenthesis ')' in KPI formula.")
+    if depth != 0:
+        raise ValueError("Unbalanced opening parenthesis '(' in KPI formula.")
+    return cleaned
+
+
+def extract_metric_identifiers(raw_expr: str) -> set[str]:
+    """Extract lowercase column-like identifiers from a validated KPI expression."""
+    try:
+        tokens = _tokenize_outside_quotes(str(raw_expr or ""))
+    except ValueError:
+        return set()
+    idents: set[str] = set()
+    for idx, (kind, val) in enumerate(tokens):
+        if kind == "ident":
+            low = val.lower()
+            if low and not (idx + 1 < len(tokens) and tokens[idx + 1] == ("punct", "(")):
+                idents.add(low)
+        elif kind == "word":
+            low = val.lower()
+            if low in _METRIC_CLAUSE_KEYWORDS:
+                continue
+            if idx + 1 < len(tokens) and tokens[idx + 1] == ("punct", "("):
+                continue
+            if low:
+                idents.add(low)
+    return idents

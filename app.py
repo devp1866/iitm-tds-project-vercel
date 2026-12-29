@@ -143,6 +143,31 @@ def start_request_context():
         if required not in scopes and "admin:workspaces" not in scopes:
             return jsonify({"error": f"Insufficient API key scope (requires {required})."}), 403
 
+        # Enforce workspace binding for workspace-scoped API keys on non-/api/v1/ routes.
+        bound_ws = user.get("workspace_id")
+        if bound_ws:
+            if path == "/submit":
+                req_ws = (request.form.get("workspace_id") or "").strip()
+                if not req_ws or req_ws != bound_ws:
+                    return jsonify({"error": "Workspace-bound API key can only submit jobs for its bound workspace."}), 403
+            else:
+                target_job_id = None
+                if path.startswith(("/status/", "/result/", "/api/payload/", "/job/")):
+                    parts = [p for p in path.split("/") if p]
+                    target_job_id = parts[-1] if parts else None
+                elif path.startswith("/export/"):
+                    parts = [p for p in path.split("/") if p]
+                    target_job_id = parts[-1] if parts else None
+                elif path.startswith(("/chat", "/column-analyze")):
+                    body_json = request.get_json(silent=True)
+                    if isinstance(body_json, dict):
+                        target_job_id = str(body_json.get("job_id") or "").strip() or None
+                if not target_job_id:
+                    return jsonify({"error": "Workspace-bound API key requires a matching workspace job_id."}), 403
+                rec = get_job(target_job_id) or get_report_by_job(target_job_id, user["uid"])
+                if not rec or rec.get("workspace_id") != bound_ws:
+                    return jsonify({"error": "API key is bound to a different workspace and cannot access this job."}), 403
+
 
 @app.after_request
 def add_request_metadata(response):

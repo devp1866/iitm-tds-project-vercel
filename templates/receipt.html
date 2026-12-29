@@ -23,7 +23,7 @@
       </header>
 
       <div class="receipt-badge-box">
-        <img src="{{ receipt.badge_url }}" alt="{{ receipt.verification_label|default('Autolysis Verified Analysis') }}" class="receipt-badge-img">
+        <img src="{{ receipt.badge_url }}" height="28" alt="{{ receipt.verification_label|default('Autolysis Verified Analysis') }}" class="receipt-badge-img">
         <span class="badge {{ 'badge-zero-rows' if receipt.zero_raw_rows_sent else 'badge-peach' }}">
           {{ '0 raw rows sent to AI' if receipt.zero_raw_rows_sent else 'Check execution mode' }}
         </span>
@@ -89,6 +89,7 @@
         <a href="/report/{{ receipt.share_token }}" class="btn btn-primary btn-sm" data-i18n="receipt_view_report">Open Shared Report</a>
         <a href="/" class="btn btn-ghost btn-sm" data-i18n="ws_back_analyze">Back to Analyzer</a>
       </footer>
+      <span id="receipt-copy-status" class="sr-only" role="status" aria-live="polite"></span>
     </article>
 
   </div>
@@ -98,14 +99,41 @@
 {% block scripts %}
 <script>
 document.querySelectorAll('[data-copy-target]').forEach(function (btn) {
-  btn.addEventListener('click', function () {
+  var orig = btn.textContent;
+  var resetTimer = null;
+  btn.addEventListener('click', async function () {
     var el = document.getElementById(btn.dataset.copyTarget);
-    if (!el || !navigator.clipboard?.writeText) return;
-    var orig = btn.textContent;
-    navigator.clipboard.writeText(el.textContent || '').then(function () {
-      btn.textContent = 'Copied!';
-      setTimeout(function () { btn.textContent = orig; }, 1800);
-    }).catch(function () {});
+    if (!el) return;
+    var text = el.textContent || '';
+    var status = document.getElementById('receipt-copy-status');
+    var ok = false;
+    if (navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+    }
+    if (!ok) {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        ok = Boolean(document.execCommand('copy'));
+        ta.remove();
+      } catch (e) {}
+    }
+    btn.textContent = ok ? 'Copied!' : 'Select & copy';
+    if (status) {
+      status.textContent = '';
+      setTimeout(function () {
+        status.textContent = ok ? 'Copied to clipboard.' : 'Copy failed — select and copy manually.';
+      }, 10);
+    }
+    if (resetTimer) clearTimeout(resetTimer);
+    resetTimer = setTimeout(function () { btn.textContent = orig; }, 1800);
   });
 });
 </script>

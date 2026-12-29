@@ -64,7 +64,7 @@
         <li><strong>Verify it yourself:</strong> Open the <strong>“What gets sent to AI?”</strong> modal on any completed job (powered by <code>GET /api/payload/&lt;job_id&gt;</code>) to inspect the exact JSON eligible to be sent to the model.</li>
         <li><strong>Note on chat &amp; agent mode:</strong> Avoid pasting raw sensitive rows into chat. Optional server-side Python Agent mode is disabled by default in production.</li>
       </ul>
-      <p>
+      <p{% if not paid_zero_training_tier and llm_backend != 'vertex' %} class="privacy-tier-warn"{% endif %}>
         {% if llm_backend == 'vertex' %}
         This deployment is configured to use <strong>Google Cloud Vertex AI</strong>, where data handling follows your Google Cloud / Vertex AI enterprise terms (inputs are not used to train foundation models).
         {% elif paid_zero_training_tier %}

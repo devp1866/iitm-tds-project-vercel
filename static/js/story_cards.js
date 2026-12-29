@@ -126,11 +126,16 @@
     const lang = document.documentElement.lang || 'en';
     const isRtl = document.documentElement.dir === 'rtl' || lang === 'ar';
 
-    ctx.fillStyle = '#081119';
+    const css = (typeof getComputedStyle === 'function' && document.documentElement)
+      ? getComputedStyle(document.documentElement)
+      : null;
+    const tok = (name, fb) => (css?.getPropertyValue(name)?.trim() || fb);
+
+    ctx.fillStyle = tok('--bg-canvas', '#081119');
     ctx.fillRect(0, 0, 1200, 630);
-    ctx.fillStyle = '#0e1a26';
+    ctx.fillStyle = tok('--bg-surface', '#0e1a26');
     ctx.fillRect(48, 48, 1104, 534);
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = tok('--p-sky-400', '#8ecaff');
     ctx.fillRect(48, 48, 1104, 10);
 
     ctx.direction = isRtl ? 'rtl' : 'ltr';
@@ -139,19 +144,19 @@
 
     const labelText = (lang === 'ar' || lang === 'hi') ? card.label : card.label.toUpperCase();
     const metricText = isRtl ? `\u2066${card.metric}\u2069` : card.metric;
-    ctx.fillStyle = '#7ef2e0';
+    ctx.fillStyle = tok('--accent-mint', '#7ef2e0');
     ctx.font = 'bold 24px Inter, "Noto Sans Arabic", "Noto Sans Devanagari", Arial, sans-serif';
     ctx.fillText(labelText, x, 138);
 
-    ctx.fillStyle = '#eaf3fa';
+    ctx.fillStyle = tok('--text-primary', '#eaf3fa');
     ctx.font = 'bold 54px "Space Grotesk", Inter, "Noto Sans Arabic", "Noto Sans Devanagari", Arial, sans-serif';
     _wrapCanvasText(ctx, metricText, x, 226, 992, 64, 2);
 
-    ctx.fillStyle = '#a8c3d8';
+    ctx.fillStyle = tok('--text-secondary', '#a8c3d8');
     ctx.font = '28px Inter, "Noto Sans Arabic", "Noto Sans Devanagari", Arial, sans-serif';
     _wrapCanvasText(ctx, card.body, x, 344, 992, 42, 4);
 
-    ctx.fillStyle = '#6d8ba3';
+    ctx.fillStyle = tok('--text-muted', '#82a4be');
     ctx.font = '20px "JetBrains Mono", "Noto Sans Arabic", "Noto Sans Devanagari", monospace';
     ctx.fillText(_t('story_footer', 'Autolysis · Auditable Zero-Raw-Row Analysis'), x, 540);
 
@@ -196,7 +201,6 @@
       dotEls.forEach((d, i) => {
         const on = i === activeIdx;
         d.classList.toggle('active', on);
-        d.setAttribute('aria-selected', String(on));
         d.setAttribute('aria-current', on ? 'true' : 'false');
       });
       if (scroll && cardEls[activeIdx]) {
@@ -253,8 +257,6 @@
       const dot = document.createElement('button');
       dot.type = 'button';
       dot.className = `story-dot${i === 0 ? ' active' : ''}`;
-      dot.setAttribute('role', 'tab');
-      dot.setAttribute('aria-selected', String(i === 0));
       dot.setAttribute('aria-current', i === 0 ? 'true' : 'false');
       dot.setAttribute('aria-label', `Card ${i + 1}: ${card.label}`);
       dot.addEventListener('click', () => setActive(i, true));

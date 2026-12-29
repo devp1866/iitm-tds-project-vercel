@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block html_lang %}{{ page.lang }}{% endblock %}
 {% block html_dir %}{{ page.dir }}{% endblock %}
+{% block html_attrs %} data-lock-locale="true"{% endblock %}
 {% block title %}{{ page.title }}{% endblock %}
 {% block description %}{{ page.description }}{% endblock %}
 {% block canonical_path %}{{ page.path }}{% endblock %}
@@ -50,11 +51,11 @@
       </div>
 
       <div class="usecase-trust-inline">
-        <span class="badge badge-zero-rows">0 raw rows sent to AI</span>
+        <span class="badge badge-zero-rows"><bdi dir="ltr">0 raw rows sent to AI</bdi></span>
         {% if paid_zero_training_tier %}
-        <span class="badge badge-mint">{{ ai_tier_label }}</span>
+        <span class="badge badge-mint"><bdi dir="ltr">{{ ai_tier_label }}</bdi></span>
         {% else %}
-        <span class="badge badge-warn-rows">{{ ai_tier_label }}</span>
+        <span class="badge badge-warn-rows"><bdi dir="ltr">{{ ai_tier_label }}</bdi></span>
         {% endif %}
       </div>
     </header>
@@ -80,12 +81,12 @@
 
     <nav class="proof-wedges mt-lg" aria-label="Other workflows">
       <div class="proof-wedges-list">
-        <a href="/local-csv-analyzer" class="proof-wedge-pill">Local CSV Analyzer</a>
-        <a href="/messy-excel-cleaner" class="proof-wedge-pill">Messy Excel Cleaner</a>
-        <a href="/arabic-rtl-charts" class="proof-wedge-pill" lang="ar" dir="rtl">رسوم بيانية عربية (RTL)</a>
-        <a href="/hi/csv-analysis" class="proof-wedge-pill" lang="hi">हिंदी CSV विश्लेषण</a>
-        <a href="/es/analisis-csv-local" class="proof-wedge-pill" lang="es">Análisis CSV Local</a>
-        <a href="/students" class="proof-wedge-pill">For Students &amp; Theses</a>
+        <a href="/local-csv-analyzer" class="proof-wedge-pill{% if page.path == '/local-csv-analyzer' %} active{% endif %}"{% if page.path == '/local-csv-analyzer' %} aria-current="page"{% endif %} lang="en" dir="ltr">Local CSV Analyzer</a>
+        <a href="/messy-excel-cleaner" class="proof-wedge-pill{% if page.path == '/messy-excel-cleaner' %} active{% endif %}"{% if page.path == '/messy-excel-cleaner' %} aria-current="page"{% endif %} lang="en" dir="ltr">Messy Excel Cleaner</a>
+        <a href="/arabic-rtl-charts" class="proof-wedge-pill{% if page.path == '/arabic-rtl-charts' %} active{% endif %}"{% if page.path == '/arabic-rtl-charts' %} aria-current="page"{% endif %} lang="ar" dir="rtl">رسوم بيانية عربية (RTL)</a>
+        <a href="/hi/csv-analysis" class="proof-wedge-pill{% if page.path == '/hi/csv-analysis' %} active{% endif %}"{% if page.path == '/hi/csv-analysis' %} aria-current="page"{% endif %} lang="hi">हिंदी CSV विश्लेषण</a>
+        <a href="/es/analisis-csv-local" class="proof-wedge-pill{% if page.path == '/es/analisis-csv-local' %} active{% endif %}"{% if page.path == '/es/analisis-csv-local' %} aria-current="page"{% endif %} lang="es">Análisis CSV Local</a>
+        <a href="/students" class="proof-wedge-pill{% if page.path == '/students' %} active{% endif %}"{% if page.path == '/students' %} aria-current="page"{% endif %} lang="en" dir="ltr">For Students &amp; Theses</a>
       </div>
     </nav>
 

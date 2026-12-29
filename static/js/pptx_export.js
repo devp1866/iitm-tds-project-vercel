@@ -58,10 +58,14 @@
     return 'Arial';
   }
 
-  function _formatVal(val) {
+  function _formatVal(val, colName = '') {
     if (val === null || val === undefined || val === '') return '—';
     if (typeof val === 'number' && Number.isFinite(val)) {
-      if (window.CurrencyPreset?.format) return window.CurrencyPreset.format(val);
+      if (window.CurrencyPreset?.format) {
+        const useCurr = window.CurrencyPreset.get?.() !== 'SOURCE'
+          && (!colName || !window.CurrencyPreset.isMonetaryColumn || window.CurrencyPreset.isMonetaryColumn(colName));
+        if (useCurr) return window.CurrencyPreset.format(val);
+      }
       return Number.isInteger(val) ? val.toLocaleString() : val.toFixed(2);
     }
     return _cleanText(val, 60);
@@ -332,8 +336,8 @@
         _cleanText(info?.dtype || '—', 14),
         String(info?.n_unique ?? '—'),
         info?.pct_missing !== undefined ? `${info.pct_missing}%` : '—',
-        info?.is_numeric ? _formatVal(info.mean) : '—',
-        info?.is_numeric ? _formatVal(info.median) : '—',
+        info?.is_numeric ? _formatVal(info.mean, name) : '—',
+        info?.is_numeric ? _formatVal(info.median, name) : '—',
       ].map(v => ({ text: v, options: { fill } })));
     });
     s4.addTable(statRows, {

@@ -1,12 +1,8 @@
 /**
- * static/js/workspace_phase3.js — Autolysis v3 (Phase 3)
- * Wires Read-Only Connectors panel (Google Sheets -> Postgres RO -> Stripe rk_)
- * and Workspace Semantic Metric Dictionary inside /workspace.
- *
- * Security invariants:
- *   - Never echoes stored secrets back into DOM or logs.
- *   - Clears password inputs immediately on submit.
- *   - Uses 10s AbortController timeout on all connector calls.
+ * static/js/workspace_phase3.js — Autolysis Workspace Data & KPIs Module
+ * Wires Read-Only Connectors (Google Sheets -> Postgres RO -> Stripe rk_)
+ * and Workspace Semantic Metric Dictionary inside /workspace?tab=data,
+ * synchronized to the promoted #ws-active-ws-select workspace switcher.
  */
 (function () {
   'use strict';
@@ -15,6 +11,8 @@
   let _activeKind = 'google_sheets';
   let _connectorsEnabled = false;
   let _wsList = [];
+  let _p3InFlight = false;
+  let _p3BootDone = false;
 
   function _esc(v) {
     if (window.escapeHtml) return window.escapeHtml(v);
@@ -26,6 +24,11 @@
     if (!el) return;
     el.textContent = msg || '';
     el.className = `ws-status-line${kind ? ` ws-status-${kind}` : ''}`;
+  }
+
+  function _errMsg(err, fallback) {
+    if (err && err.name === 'AbortError') return 'Request timed out — please retry.';
+    return err?.message || fallback;
   }
 
   async function _api(url, opts = {}) {
@@ -44,13 +47,15 @@
   }
 
   function _activeWsId() {
-    return document.getElementById('ws-conn-workspace')?.value || '';
+    return window.WorkspaceState?.getActiveWorkspaceId?.()
+      || document.getElementById('ws-active-ws-select')?.value
+      || '';
   }
 
   function _activeRole() {
     const id = _activeWsId();
     const found = _wsList.find(w => w.id === id);
-    return found?.role || 'viewer';
+    return found?.role || window.WorkspaceState?.getActiveRole?.() || 'viewer';
   }
 
   function _syncRoleUi() {
@@ -59,6 +64,11 @@
     document.getElementById('ws-conn-viewer-note')?.classList.toggle('hidden', !isViewer);
     document.getElementById('ws-metrics-viewer-badge')?.classList.toggle('hidden', !isViewer);
     document.getElementById('ws-metrics-viewer-note')?.classList.toggle('hidden', !isViewer);
+
+    const detailsEl = document.getElementById('ws-conn-form-details');
+    if (detailsEl && !_connectorsEnabled) {
+      detailsEl.removeAttribute('open');
+    }
 
     const disableConn = isViewer || !_connectorsEnabled || !_activeWsId();
     const saveBtn = document.getElementById('ws-conn-save-btn');
@@ -70,39 +80,54 @@
     }
 
     const addMetricBtn = document.getElementById('ws-metric-add-btn');
-    if (addMetricBtn) addMetricBtn.disabled = isViewer || !_activeWsId();
+    if (addMetricBtn) {
+      addMetricBtn.disabled = isViewer || !_activeWsId();
+      const limitHint = document.getElementById('ws-metric-limit-hint');
+      if (isViewer) addMetricBtn.setAttribute('aria-describedby', 'ws-metrics-viewer-note');
+      else if (limitHint && !limitHint.classList.contains('hidden')) addMetricBtn.setAttribute('aria-describedby', 'ws-metric-limit-hint');
+      else addMetricBtn.removeAttribute('aria-describedby');
+    }
   }
 
   async function _loadWorkspaces() {
-    const sel = document.getElementById('ws-conn-workspace');
-    if (!sel) return;
-    const { ok, data } = await _api('/api/v1/workspaces');
+    if (window.WorkspaceState?.getWorkspaces) {
+      const fromShared = window.WorkspaceState.getWorkspaces();
+      if (Array.isArray(fromShared) && fromShared.length) {
+        _wsList = fromShared;
+        _syncRoleUi();
+        return;
+      }
+    }
+    let ok = false, data = {};
+    try {
+      const resp = await _api('/api/v1/workspaces');
+      ok = resp.ok;
+      data = resp.data || {};
+    } catch (err) {
+      _setStatus('ws-conn-status', _errMsg(err, 'Could not load workspaces.'), 'error');
+      return;
+    }
     if (!ok) return;
     _wsList = Array.isArray(data.workspaces) ? data.workspaces : [];
-    const prev = sel.value;
-    sel.innerHTML = '';
-    if (!_wsList.length) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = 'Create a workspace first';
-      sel.appendChild(opt);
-    } else {
-      _wsList.forEach(w => {
-        const opt = document.createElement('option');
-        opt.value = w.id;
-        opt.textContent = `${w.name} (${w.role})`;
-        sel.appendChild(opt);
-      });
-      if (_wsList.some(w => w.id === prev)) sel.value = prev;
-    }
     _syncRoleUi();
   }
 
   async function _loadConnectors() {
     const wsId = _activeWsId();
     const qs = wsId ? `?workspace_id=${encodeURIComponent(wsId)}` : '';
-    const { status, data } = await _api(`/api/v1/connectors${qs}`);
+    let status = 0, data = {};
+    try {
+      const resp = await _api(`/api/v1/connectors${qs}`);
+      status = resp.status;
+      data = resp.data || {};
+    } catch (err) {
+      _setStatus('ws-conn-status', _errMsg(err, 'Could not load connectors.'), 'error');
+      return;
+    }
     _connectorsEnabled = status !== 503 && Boolean(data.enabled);
+    if (!_connectorsEnabled && status !== 503 && status >= 400) {
+      _setStatus('ws-conn-status', data.error || 'Could not load connectors.', 'error');
+    }
     document.getElementById('ws-conn-disabled-banner')?.classList.toggle('hidden', _connectorsEnabled);
     _syncRoleUi();
 
@@ -121,7 +146,7 @@
         <div>
           <div class="ws-card-name">${_esc(c.label)}</div>
           <div class="ws-card-badges mt-sm">
-            <span class="badge badge-sky">${_esc(c.kind)}</span>
+            <span class="badge badge-sky"><bdi dir="ltr">${_esc(c.kind)}</bdi></span>
             <span class="badge badge-zero-rows">Credential saved · never shown</span>
           </div>
         </div>
@@ -129,9 +154,16 @@
       </div>`).join('');
     listEl.querySelectorAll('[data-del-conn]').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const res = await _api(`/api/v1/connectors/${encodeURIComponent(btn.dataset.delConn)}?workspace_id=${encodeURIComponent(wsId)}`, { method: 'DELETE' });
-        if (!res.ok) _setStatus('ws-conn-status', res.data?.error || 'Delete failed', 'error');
-        else await _loadConnectors();
+        btn.disabled = true;
+        try {
+          const res = await _api(`/api/v1/connectors/${encodeURIComponent(btn.dataset.delConn)}?workspace_id=${encodeURIComponent(wsId)}`, { method: 'DELETE' });
+          if (!res.ok) _setStatus('ws-conn-status', res.data?.error || 'Delete failed', 'error');
+          else await _loadConnectors();
+        } catch (err) {
+          _setStatus('ws-conn-status', _errMsg(err, 'Delete failed'), 'error');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       });
     });
   }
@@ -145,7 +177,15 @@
       if (countEl) countEl.textContent = '0 / 25 metrics';
       return;
     }
-    const { ok, data } = await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/metrics`);
+    let ok = false, data = {};
+    try {
+      const resp = await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/metrics`);
+      ok = resp.ok;
+      data = resp.data || {};
+    } catch (err) {
+      _setStatus('ws-metrics-status', _errMsg(err, 'Could not load metrics.'), 'error');
+      return;
+    }
     if (!ok) {
       _setStatus('ws-metrics-status', data?.error || 'Could not load metrics.', 'error');
       return;
@@ -156,6 +196,7 @@
       countEl.className = `badge ${items.length >= 23 ? 'badge-warn-rows' : 'badge-slate'} metric-count-pill`;
     }
     document.getElementById('ws-metric-limit-hint')?.classList.toggle('hidden', items.length < 25);
+    _syncRoleUi();
     const isViewer = _activeRole() === 'viewer';
     if (!items.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="text-muted">No KPI metrics pinned yet. Add one above to prevent silent formula assumptions.</td></tr>';
@@ -167,13 +208,20 @@
         <td><code dir="ltr">${_esc(m.formula_sql)}</code></td>
         <td>${_esc(m.unit || '—')}</td>
         <td>${_esc(m.description || '—')}</td>
-        <td style="text-align:end;">${isViewer ? '—' : `<button type="button" class="btn btn-danger btn-sm" data-del-metric="${_esc(m.slug)}">Delete</button>`}</td>
+        <td class="ws-col-action">${isViewer ? '—' : `<button type="button" class="btn btn-danger btn-sm" data-del-metric="${_esc(m.slug)}">Delete</button>`}</td>
       </tr>`).join('');
     tbody.querySelectorAll('[data-del-metric]').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const res = await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/metrics/${encodeURIComponent(btn.dataset.delMetric)}`, { method: 'DELETE' });
-        if (!res.ok) _setStatus('ws-metrics-status', res.data?.error || 'Delete failed', 'error');
-        else await _loadMetrics();
+        btn.disabled = true;
+        try {
+          const res = await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/metrics/${encodeURIComponent(btn.dataset.delMetric)}`, { method: 'DELETE' });
+          if (!res.ok) _setStatus('ws-metrics-status', res.data?.error || 'Delete failed', 'error');
+          else await _loadMetrics();
+        } catch (err) {
+          _setStatus('ws-metrics-status', _errMsg(err, 'Delete failed'), 'error');
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       });
     });
   }
@@ -202,11 +250,6 @@
     document.getElementById('conn-tab-postgres')?.addEventListener('click', e => _switchProviderTab('postgres_ro', e.currentTarget));
     document.getElementById('conn-tab-stripe')?.addEventListener('click', e => _switchProviderTab('stripe_ro', e.currentTarget));
 
-    document.getElementById('ws-conn-workspace')?.addEventListener('change', async () => {
-      _syncRoleUi();
-      await Promise.allSettled([_loadConnectors(), _loadMetrics()]);
-    });
-
     document.getElementById('ws-conn-form')?.addEventListener('submit', async e => {
       e.preventDefault();
       const wsId = _activeWsId();
@@ -225,19 +268,26 @@
         credential = document.getElementById('conn-stripe-key')?.value.trim() || '';
         meta = { resource: document.getElementById('conn-stripe-resource')?.value || 'charges' };
       }
-      const { ok, data } = await _api('/api/v1/connectors', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace_id: wsId, kind: _activeKind, label, credential, config_meta: meta }),
-      });
-      // Immediately clear secret input fields regardless of outcome.
-      ['conn-pg-uri', 'conn-stripe-key'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-      if (!ok) {
-        _setStatus('ws-conn-status', data?.error || 'Could not save connector.', 'error');
-        return;
+      const saveBtn = document.getElementById('ws-conn-save-btn');
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const { ok, data } = await _api('/api/v1/connectors', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workspace_id: wsId, kind: _activeKind, label, credential, config_meta: meta }),
+        });
+        if (!ok) {
+          _setStatus('ws-conn-status', data?.error || 'Could not save connector.', 'error');
+          return;
+        }
+        _setStatus('ws-conn-status', 'Connector saved (credential write-only).', 'success');
+        await _loadConnectors();
+      } catch (err) {
+        _setStatus('ws-conn-status', _errMsg(err, 'Could not save connector.'), 'error');
+      } finally {
+        ['conn-pg-uri', 'conn-stripe-key'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+        _syncRoleUi();
       }
-      _setStatus('ws-conn-status', 'Connector saved (credential write-only).', 'success');
-      await _loadConnectors();
     });
 
     const labelEl = document.getElementById('ws-metric-label');
@@ -254,26 +304,57 @@
       e.preventDefault();
       const wsId = _activeWsId();
       if (!wsId) return;
-      const { ok, data } = await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/metrics`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          label: labelEl?.value.trim() || '',
-          slug: slugEl?.value.trim() || '',
-          unit: document.getElementById('ws-metric-unit')?.value.trim() || '',
-          formula_sql: document.getElementById('ws-metric-formula')?.value.trim() || '',
-          description: document.getElementById('ws-metric-desc')?.value.trim() || '',
-        }),
-      });
-      if (!ok) {
-        _setStatus('ws-metrics-status', data?.error || 'Could not save metric.', 'error');
-        return;
+      const addBtn = document.getElementById('ws-metric-add-btn');
+      if (addBtn) addBtn.disabled = true;
+      try {
+        const { ok, data } = await _api(`/api/v1/workspaces/${encodeURIComponent(wsId)}/metrics`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            label: labelEl?.value.trim() || '',
+            slug: slugEl?.value.trim() || '',
+            unit: document.getElementById('ws-metric-unit')?.value.trim() || '',
+            formula_sql: document.getElementById('ws-metric-formula')?.value.trim() || '',
+            description: document.getElementById('ws-metric-desc')?.value.trim() || '',
+          }),
+        });
+        if (!ok) {
+          _setStatus('ws-metrics-status', data?.error || 'Could not save metric.', 'error');
+          return;
+        }
+        e.target.reset();
+        slugTouched = false;
+        _setStatus('ws-metrics-status', 'KPI metric pinned.', 'success');
+        await _loadMetrics();
+      } catch (err) {
+        _setStatus('ws-metrics-status', _errMsg(err, 'Could not save metric.'), 'error');
+      } finally {
+        _syncRoleUi();
       }
-      e.target.reset();
-      slugTouched = false;
-      _setStatus('ws-metrics-status', 'KPI metric pinned.', 'success');
-      await _loadMetrics();
     });
+  }
+
+  function _clearPhase3Ui() {
+    _wsList = [];
+    const cl = document.getElementById('ws-conn-list');
+    if (cl) cl.innerHTML = '';
+    const mb = document.getElementById('ws-metrics-tbody');
+    if (mb) mb.innerHTML = '';
+  }
+
+  async function refreshPhase3() {
+    if (!window.AuthModule?.getUser?.()) {
+      _clearPhase3Ui();
+      return;
+    }
+    if (_p3InFlight) return;
+    _p3InFlight = true;
+    try {
+      await _loadWorkspaces();
+      await Promise.allSettled([_loadConnectors(), _loadMetrics()]);
+    } finally {
+      _p3InFlight = false;
+    }
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
@@ -284,8 +365,17 @@
         new Promise(r => setTimeout(r, 10000)),
       ]);
     }
-    if (!window.AuthModule?.getUser?.()) return;
-    await _loadWorkspaces();
-    await Promise.allSettled([_loadConnectors(), _loadMetrics()]);
+    _p3BootDone = true;
+    await refreshPhase3();
+  });
+
+  window.addEventListener('autolysis:auth-changed', () => {
+    if (_p3BootDone) refreshPhase3();
+  });
+  window.addEventListener('autolysis:workspaces-changed', () => {
+    if (_p3BootDone) refreshPhase3();
+  });
+  window.addEventListener('autolysis:active-workspace-changed', () => {
+    if (_p3BootDone) refreshPhase3();
   });
 })();

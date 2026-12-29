@@ -21,6 +21,7 @@ import structlog
 from models import db
 from models.repositories import (
     workspaces_repo,
+    invites_repo,
     api_keys_repo,
     audit_repo,
     usage_repo,
@@ -34,7 +35,11 @@ from services.auth import require_auth
 from services.billing.base import BILLING_SKUS, billing_enabled
 from services.billing.razorpay_provider import RazorpayProvider, verify_razorpay_webhook
 from services.connectors import connectors_enabled
-from services.email_service import send_transactional_email, render_digest_email_html
+from services.email_service import (
+    send_transactional_email,
+    render_digest_email_html,
+    render_invite_email_html,
+)
 
 logger = structlog.get_logger()
 
@@ -43,12 +48,70 @@ api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
 _WEBHOOK_REPLAY_WINDOW_S = 300
 _IDEMPOTENCY_LOCK = threading.Lock()
 _SEEN_IDEMPOTENCY_KEYS: dict[str, float] = {}
+_INVITE_RL_LOCK = threading.Lock()
+_INVITE_RL_ACTOR: dict[str, list[float]] = {}
+_INVITE_RL_WS: dict[str, list[float]] = {}
 
 
 def reset_schedule_idempotency() -> None:
     """Clear in-memory schedule webhook idempotency cache (used by tests)."""
     with _IDEMPOTENCY_LOCK:
         _SEEN_IDEMPOTENCY_KEYS.clear()
+
+
+def reset_invite_rate_limits() -> None:
+    """Clear in-memory invite rate limit buckets (used by tests)."""
+    with _INVITE_RL_LOCK:
+        _INVITE_RL_ACTOR.clear()
+        _INVITE_RL_WS.clear()
+
+
+def _check_invite_rate_limit(actor_id: str, workspace_id: str) -> tuple[bool, int]:
+    """Enforce 10 invites/hour per actor and 30 invites/day per workspace."""
+    now_ts = time.time()
+    redis_client = db._get_transient_redis()
+    if redis_client:
+        try:
+            a_key = f"autolysis:rl:invite:actor:{actor_id}:{int(now_ts // 3600)}"
+            w_key = f"autolysis:rl:invite:ws:{workspace_id}:{int(now_ts // 86400)}"
+            a_cnt = int(redis_client.incr(a_key))
+            if a_cnt == 1:
+                redis_client.expire(a_key, 3600)
+            w_cnt = int(redis_client.incr(w_key))
+            if w_cnt == 1:
+                redis_client.expire(w_key, 86400)
+            if a_cnt > 10:
+                return False, 3600 - int(now_ts % 3600)
+            if w_cnt > 30:
+                return False, 86400 - int(now_ts % 86400)
+            return True, 0
+        except Exception:
+            pass
+
+    with _INVITE_RL_LOCK:
+        a_hist = [ts for ts in _INVITE_RL_ACTOR.get(actor_id, []) if now_ts - ts < 3600]
+        w_hist = [ts for ts in _INVITE_RL_WS.get(workspace_id, []) if now_ts - ts < 86400]
+        if len(a_hist) >= 10:
+            retry = max(1, int(3600 - (now_ts - a_hist[0])))
+            return False, retry
+        if len(w_hist) >= 30:
+            retry = max(1, int(86400 - (now_ts - w_hist[0])))
+            return False, retry
+        a_hist.append(now_ts)
+        w_hist.append(now_ts)
+        _INVITE_RL_ACTOR[actor_id] = a_hist
+        _INVITE_RL_WS[workspace_id] = w_hist
+    return True, 0
+
+
+def _require_verified_user_session() -> tuple[dict | None, tuple | None]:
+    user = getattr(g, "current_user", {}) or {}
+    if user.get("auth_type") in {"api_key", "guest_demo"}:
+        return None, (jsonify({"error": "Team invitations require an authenticated user session."}), 403)
+    email = str(user.get("email") or "").strip().lower()
+    if not email or user.get("email_verified") is not True:
+        return None, (jsonify({"error": "A verified email address is required for workspace invitations."}), 403)
+    return {"uid": user["uid"], "email": email}, None
 
 
 def _verify_schedule_hmac(raw_body: bytes, timestamp_str: str, signature_header: str) -> tuple[bool, str]:
@@ -131,7 +194,28 @@ def openapi_spec():
                 "post": {"summary": "Create a workspace"},
             },
             "/api/v1/workspaces/{workspace_id}/members": {
-                "post": {"summary": "Invite or update workspace member role"},
+                "get": {"summary": "List workspace members"},
+                "post": {"summary": "Invite or update workspace member role (UID fallback)"},
+            },
+            "/api/v1/workspaces/{workspace_id}/members/{user_id}": {
+                "patch": {"summary": "Update workspace member role"},
+                "delete": {"summary": "Remove workspace member or leave workspace"},
+            },
+            "/api/v1/workspaces/{workspace_id}/invites": {
+                "get": {"summary": "List pending workspace invitations"},
+                "post": {"summary": "Create email workspace invitation (zero enumeration)"},
+            },
+            "/api/v1/workspaces/{workspace_id}/invites/{invite_id}": {
+                "delete": {"summary": "Revoke pending invitation"},
+            },
+            "/api/v1/invites/mine": {
+                "get": {"summary": "List pending invitations for the signed-in verified email"},
+            },
+            "/api/v1/invites/accept": {
+                "post": {"summary": "Explicitly accept a workspace invitation"},
+            },
+            "/api/v1/invites/{invite_id}/decline": {
+                "post": {"summary": "Decline a pending workspace invitation"},
             },
             "/api/v1/workspaces/{workspace_id}/transfer": {
                 "post": {"summary": "Transfer workspace ownership"},
@@ -202,6 +286,169 @@ def create_workspace():
         return jsonify({"workspace": ws}), 201
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/members", methods=["GET"])
+@require_auth
+def list_workspace_members(ws_id: str):
+    if not _has_scope("read:reports") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    try:
+        items = workspaces_repo.list_members(ws_id, g.current_user["uid"])
+        return jsonify({"members": items})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/members/<target_uid>", methods=["PATCH"])
+@require_auth
+def update_workspace_member(ws_id: str, target_uid: str):
+    if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    body = _json_dict()
+    role = str(body.get("role") or "").strip().lower()
+    try:
+        res = workspaces_repo.update_member_role(ws_id, g.current_user["uid"], target_uid, role)
+        return jsonify({"member": res})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/members/<target_uid>", methods=["DELETE"])
+@require_auth
+def remove_workspace_member(ws_id: str, target_uid: str):
+    if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    try:
+        ok = workspaces_repo.remove_member(ws_id, g.current_user["uid"], target_uid)
+        if not ok:
+            return jsonify({"error": "Member not found."}), 404
+        return jsonify({"status": "removed", "workspace_id": ws_id, "user_id": target_uid})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 409
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/invites", methods=["POST"])
+@require_auth
+def create_workspace_invite(ws_id: str):
+    if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    if g.current_user.get("auth_type") in {"api_key", "guest_demo"}:
+        return jsonify({"error": "Team invitations require a signed-in user session."}), 403
+    allowed, retry_after = _check_invite_rate_limit(g.current_user["uid"], ws_id)
+    if not allowed:
+        resp = jsonify({"error": "Invite rate limit exceeded. Please wait before sending more invitations."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+    body = _json_dict()
+    email = str(body.get("email") or "").strip()
+    role = str(body.get("role") or "viewer").strip().lower()
+    try:
+        # Zero email enumeration: never look up whether email already exists in Firebase.
+        invite, raw_token = invites_repo.create_invite(ws_id, g.current_user["uid"], email, role)
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    site_url = os.getenv("SITE_URL", request.host_url.rstrip("/")).rstrip("/")
+    share_url = f"{site_url}/workspace?tab=team&invite_token={raw_token}"
+    provider = os.getenv("EMAIL_PROVIDER", "web3forms").strip().lower() or "web3forms"
+    delivery = "manual_link"
+    if provider in {"resend", "brevo"}:
+        html_body = render_invite_email_html(invite.get("workspace_name", "Workspace"), invite["role"], share_url)
+        sent, _msg = send_transactional_email(
+            invite["email_normalized"],
+            f"You are invited to {invite.get('workspace_name', 'a workspace')} on Autolysis",
+            html_body,
+            text_body=f"Join {invite.get('workspace_name', 'Workspace')} as {invite['role']}: {share_url}",
+        )
+        if sent:
+            delivery = "email_sent"
+
+    resp_payload: dict = {"status": "pending", "invite": invite, "delivery": delivery}
+    if delivery == "manual_link":
+        resp_payload["share_url"] = share_url
+    return jsonify(resp_payload), 202
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/invites", methods=["GET"])
+@require_auth
+def list_workspace_invites(ws_id: str):
+    if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    try:
+        items = invites_repo.list_invites(ws_id, g.current_user["uid"])
+        return jsonify({"invites": items})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+
+
+@api_v1_bp.route("/workspaces/<ws_id>/invites/<invite_id>", methods=["DELETE"])
+@require_auth
+def revoke_workspace_invite(ws_id: str, invite_id: str):
+    if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
+        return jsonify({"error": "Insufficient API key scope."}), 403
+    try:
+        ok = invites_repo.revoke_invite(ws_id, g.current_user["uid"], invite_id)
+        if not ok:
+            return jsonify({"error": "Invitation not found."}), 404
+        return jsonify({"status": "revoked", "id": invite_id})
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+
+
+@api_v1_bp.route("/invites/mine", methods=["GET"])
+@require_auth
+def list_my_invites():
+    session_user, err_resp = _require_verified_user_session()
+    if err_resp:
+        return err_resp
+    items = invites_repo.list_pending_for_email(session_user["email"])
+    return jsonify({"invites": items})
+
+
+@api_v1_bp.route("/invites/accept", methods=["POST"])
+@require_auth
+def accept_workspace_invite():
+    session_user, err_resp = _require_verified_user_session()
+    if err_resp:
+        return err_resp
+    body = _json_dict()
+    raw_token = str(body.get("token") or "").strip() or None
+    invite_id = str(body.get("invite_id") or "").strip() or None
+    try:
+        res = invites_repo.accept_invite(
+            user_id=session_user["uid"],
+            user_email=session_user["email"],
+            raw_token=raw_token,
+            invite_id=invite_id,
+        )
+        return jsonify(res), 200
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except PermissionError as exc:
+        return jsonify({"error": str(exc)}), 403
+
+
+@api_v1_bp.route("/invites/<invite_id>/decline", methods=["POST"])
+@require_auth
+def decline_workspace_invite(invite_id: str):
+    session_user, err_resp = _require_verified_user_session()
+    if err_resp:
+        return err_resp
+    ok = invites_repo.decline_invite(invite_id, session_user["uid"], session_user["email"])
+    if not ok:
+        return jsonify({"error": "Invitation not found."}), 404
+    return jsonify({"status": "declined", "id": invite_id})
 
 
 @api_v1_bp.route("/workspaces/<ws_id>/members", methods=["POST"])
@@ -316,7 +563,13 @@ def revoke_api_key(key_id: str):
 def revoke_report_endpoint(job_id: str):
     if not _has_scope("write:jobs"):
         return jsonify({"error": "Insufficient API key scope."}), 403
-    ok = revoke_report(job_id, g.current_user["uid"])
+    user = g.current_user
+    bound_ws = user.get("workspace_id") if user.get("auth_type") == "api_key" else None
+    if bound_ws:
+        existing = db.get_report_by_job(job_id, user["uid"])
+        if not existing or existing.get("workspace_id") != bound_ws:
+            return jsonify({"error": "API key is bound to a different workspace and cannot revoke this report."}), 403
+    ok = revoke_report(job_id, user["uid"])
     if not ok:
         return jsonify({"error": "Report not found."}), 404
     return jsonify({"status": "revoked", "job_id": job_id})
@@ -462,10 +715,25 @@ def razorpay_webhook():
 @api_v1_bp.route("/audit-logs", methods=["GET"])
 @require_auth
 def list_audit_logs():
+    view = (request.args.get("view") or "personal").strip().lower()
+    if view not in {"personal", "workspace"}:
+        return jsonify({"error": "view must be 'personal' or 'workspace'."}), 400
+    limit = request.args.get("limit", 50, type=int) or 50
+    if view == "workspace":
+        ws_id = (request.args.get("workspace_id") or "").strip()
+        if not ws_id:
+            return jsonify({"error": "workspace_id is required when view=workspace."}), 400
+        if not _has_scope("admin:workspaces") or not _enforce_key_workspace(ws_id):
+            return jsonify({"error": "Insufficient API key scope for workspace audit logs."}), 403
+        role = workspaces_repo.get_member_role(ws_id, g.current_user["uid"])
+        if role not in {"owner", "admin"}:
+            return jsonify({"error": "Only workspace owners and admins can view workspace audit logs."}), 403
+        events = audit_repo.list_events(g.current_user["uid"], limit=limit, view="workspace", workspace_id=ws_id)
+        return jsonify({"view": "workspace", "workspace_id": ws_id, "events": events})
     if not _has_scope("read:reports"):
         return jsonify({"error": "Insufficient API key scope."}), 403
-    limit = request.args.get("limit", 50, type=int)
-    return jsonify({"events": audit_repo.list_events(g.current_user["uid"], limit=limit)})
+    events = audit_repo.list_events(g.current_user["uid"], limit=limit, view="personal")
+    return jsonify({"view": "personal", "events": events})
 
 
 @api_v1_bp.route("/account/data", methods=["DELETE"])
@@ -736,11 +1004,22 @@ def trigger_scheduled_digest(schedule_id: str):
     html_body = render_digest_email_html(title, summary)
     sent, msg = send_transactional_email(recipient, title, html_body, text_body=summary)
     _finalize_schedule_delivery(schedule_id, idem_key, delivered=sent)
+    sched_ws_id = None
+    pool = db._get_postgres_pool()
+    if pool:
+        try:
+            with pool.connection() as conn:
+                row = conn.execute("SELECT workspace_id FROM autolysis_schedules WHERE id = %s", (schedule_id,)).fetchone()
+                if row:
+                    sched_ws_id = row[0]
+        except Exception:
+            sched_ws_id = None
     audit_repo.log_event(
         actor_id=f"schedule:{schedule_id}",
         action="schedule.triggered",
         resource_type="schedule",
         resource_id=schedule_id,
+        workspace_id=sched_ws_id,
         metadata={"delivered": sent, "idempotency_key": idem_key[:32]},
     )
     return jsonify({

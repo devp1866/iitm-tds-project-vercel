@@ -14,7 +14,7 @@ import re
 from typing import Any
 
 # Safe non-backtracking regexes (bounded character classes, no nested quantifiers)
-_INLINE_CITATION_RE = re.compile(r"\[([^\[\]:]{1,80}):\s*([^\[\]]{1,240})\]")
+_INLINE_CITATION_RE = re.compile(r"\[([^\[\]:]{1,80}):\s*([^\[\]]{1,512})\]")
 _KV_PAIR_RE = re.compile(
     r"\b(mean|median|min|max|std|sum|n|count|nulls|null_count)\s*=\s*([+\-]?[\d.,]+)",
     re.IGNORECASE,
@@ -130,30 +130,70 @@ def verify_story_claims(
         })
 
     # 1. Inline bracket citations: [col: mean=12.3, n=100, nulls=0]
+    #    Support semicolon-separated multi-column brackets: [sales: median=150; units: median=7]
     for m in _INLINE_CITATION_RE.finditer(text):
-        col_name, stats = _lookup_col(numeric_agg, cat_agg, m.group(1))
-        if not col_name or not isinstance(stats, dict):
-            continue
-        for kvm in _KV_PAIR_RE.finditer(m.group(2)):
-            metric_key = _METRIC_ALIASES.get(kvm.group(1).lower())
-            if not metric_key or metric_key not in stats or stats[metric_key] is None:
+        full_bracket = m.group(0)
+        inner = full_bracket[1:-1]
+        segments = [seg.strip() for seg in inner.split(";") if seg.strip()]
+        current_col, current_stats = None, None
+        for seg in segments:
+            if ":" in seg:
+                head, rest = seg.split(":", 1)
+                resolved_col, resolved_stats = _lookup_col(numeric_agg, cat_agg, head)
+                if resolved_col and isinstance(resolved_stats, dict):
+                    current_col, current_stats = resolved_col, resolved_stats
+                    body = rest
+                else:
+                    # Ignore non-column metadata labels like "note: ..." without breaking prior column stats.
+                    continue
+            else:
+                body = seg
+            if not current_col or not isinstance(current_stats, dict):
                 continue
-            stated, dec = parse_flexible_number(kvm.group(2))
-            if stated is None:
-                continue
-            _record(m.group(0), col_name, metric_key, stated, float(stats[metric_key]), dec)
+            for kvm in _KV_PAIR_RE.finditer(body):
+                metric_key = _METRIC_ALIASES.get(kvm.group(1).lower())
+                if not metric_key or metric_key not in current_stats or current_stats[metric_key] is None:
+                    continue
+                stated, dec = parse_flexible_number(kvm.group(2))
+                if stated is None:
+                    continue
+                _record(full_bracket, current_col, metric_key, stated, float(current_stats[metric_key]), dec)
 
-    # 2. Row count claims (only verify if shape.rows is available)
+    # 2. Row count claims (clause-local word-boundary filters so real total-row hallucinations are caught)
+    _SUBSET_PREFIX_RE = re.compile(
+        r"\b(top|first|last|sample|anomal(?:y|ies|ous)|duplicates?|missing|clusters?|groups?|segments?|"
+        r"outliers?|flagged|remaining|other|next|removed|dropped|affected|blank)\b",
+        re.IGNORECASE,
+    )
+    _SUBSET_SUFFIX_RE = re.compile(
+        r"^\s+(?:flagged|outliers?|anomal(?:y|ies|ous)|missing|duplicates?|nulls?|empty|blank|"
+        r"removed|dropped|omitted|affected|matched|in\s+(?:cluster|group|segment)|have\s+(?:missing|null|blank|outlier|duplicate))",
+        re.IGNORECASE,
+    )
+    _ZERO_EVENT_PREFIX_RE = re.compile(
+        r"\b(returned|matched|missing|duplicate|null|flagged|removed|dropped|omitted|outlier|anomal)\w*\b",
+        re.IGNORECASE,
+    )
     if isinstance(shape.get("rows"), (int, float)) and not isinstance(shape.get("rows"), bool):
         expected_rows = float(shape["rows"])
         for m in _ROWS_CLAIM_RE.finditer(text):
             stated, dec = parse_flexible_number(m.group(1))
             if stated is None:
                 continue
-            # Ignore subset phrases immediately preceding the row count (e.g. "top 5 rows")
-            prefix = text[max(0, m.start() - 18):m.start()].lower()
-            if any(k in prefix for k in ("top ", "first ", "last ", "sample ", "anomal", "duplicate ", "missing ")):
+            raw_prefix = text[max(0, m.start() - 32):m.start()]
+            # Cut lookback at sentence/clause boundary so "0 nulls. Dataset has 999 rows." is still checked.
+            clause_prefix = re.split(r"[.!?\n;]", raw_prefix)[-1].lower()
+            suffix = text[m.end():min(len(text), m.end() + 36)].lower()
+            full_claim = (clause_prefix + " " + m.group(0)).lower()
+            if _SUBSET_PREFIX_RE.search(clause_prefix):
                 continue
+            if _SUBSET_SUFFIX_RE.search(suffix):
+                continue
+            if stated == 0.0 and expected_rows > 0:
+                if _ZERO_EVENT_PREFIX_RE.search(clause_prefix) or "have " in suffix or "missing" in suffix or "null" in suffix:
+                    continue
+                if "total" not in full_claim and "dataset" not in full_claim and "csv" not in full_claim and "loaded" not in full_claim:
+                    continue
             _record(m.group(0), None, "rows", stated, expected_rows, dec)
 
     # 3. Anomaly count claims

@@ -77,3 +77,42 @@ def test_adversarial_queries_are_rejected(sql):
 def test_non_string_sql_rejected():
     with pytest.raises(ValueError):
         validate_readonly_sql(None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT set_config('search_path', 'evil', false)",
+        "SELECT database_to_xml(true, true, '')",
+        "SELECT schema_to_xml('public', true, true, '')",
+        "SELECT table_to_xml('users', true, true, '')",
+        "SELECT cursor_to_xml('c'::refcursor, 10, true, true, '')",
+        "SELECT txid_current()",
+    ],
+)
+def test_postgres_dangerous_functions_blocked(sql):
+    with pytest.raises(ValueError):
+        validate_readonly_sql(sql)
+
+
+def test_validate_metric_expression_and_identifiers():
+    from services.sql_validator import extract_metric_identifiers, validate_metric_expression
+
+    expr = validate_metric_expression("SUM(mrr - refunds) / NULLIF(COUNT(DISTINCT customer_id), 0)")
+    assert expr == "SUM(mrr - refunds) / NULLIF(COUNT(DISTINCT customer_id), 0)"
+    assert extract_metric_identifiers(expr) == {"mrr", "refunds", "customer_id"}
+
+    for bad in (
+        "",
+        "SUM(mrr); DROP TABLE users",
+        "SELECT SUM(mrr) FROM orders",
+        "SUM(mrr) -- comment",
+        "SUM(mrr /* x */)",
+        "SUM($$abc$$)",
+        "SUM(E'abc')",
+        "set_config('a', 'b', false)",
+        "SUM((mrr)",
+        "SUM(mrr))",
+    ):
+        with pytest.raises(ValueError):
+            validate_metric_expression(bad)

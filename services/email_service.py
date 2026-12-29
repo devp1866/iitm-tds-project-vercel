@@ -51,6 +51,29 @@ def render_digest_email_html(title: str, summary: str) -> str:
     )
 
 
+def render_invite_email_html(workspace_name: str, role: str, accept_url: str) -> str:
+    """Render an escaped HTML invitation email for a team workspace."""
+    safe_ws = html.escape(str(workspace_name or "Workspace"))
+    safe_role = html.escape(str(role or "viewer"))
+    safe_url = html.escape(str(accept_url or ""), quote=True)
+    return (
+        "<!doctype html><html><body style='font-family:Inter,Arial,sans-serif;"
+        "background:#081119;color:#eaf3fa;padding:24px;'>"
+        "<div style='max-width:600px;margin:0 auto;background:#0e1a26;"
+        "border:1px solid #1f3347;border-radius:10px;padding:24px;'>"
+        f"<h2 style='margin:0 0 12px;color:#8ecaff;'>You are invited to {safe_ws}</h2>"
+        f"<p style='margin:0 0 16px;line-height:1.6;color:#cbd5e1;'>"
+        f"You have been invited to join <strong>{safe_ws}</strong> on Autolysis with the "
+        f"<strong>{safe_role}</strong> role. Sign in with this verified email address to review and accept.</p>"
+        f"<p style='margin:0 0 20px;'><a href='{safe_url}' style='display:inline-block;"
+        "background:#8ecaff;color:#081119;font-weight:700;padding:10px 18px;"
+        "border-radius:8px;text-decoration:none;'>Review Invitation</a></p>"
+        "<p style='margin:0;font-size:12px;color:#94a3b8;'>"
+        "This link expires in 7 days. If you did not expect this invitation, you can safely ignore it.</p>"
+        "</div></body></html>"
+    )
+
+
 def send_contact_email(name: str, email: str, message: str) -> tuple[bool, str]:
     """Send a contact form submission via Web3Forms."""
     key = os.getenv("WEB3FORMS_KEY")

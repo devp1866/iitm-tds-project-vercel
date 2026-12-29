@@ -77,7 +77,7 @@
           </div>
           <div class="form-group">
             <label class="form-label" for="contact-email">Email</label>
-            <input type="email" id="contact-email" name="email" class="form-input" placeholder="you@example.com" required autocomplete="email">
+            <input type="email" id="contact-email" name="email" class="form-input" dir="ltr" inputmode="email" placeholder="you@example.com" required autocomplete="email">
           </div>
           <div class="form-group">
             <label class="form-label" for="contact-message">Message</label>
@@ -121,9 +121,9 @@
         <div class="ws-kpi"><div class="ws-kpi-val"><bdi dir="ltr">{% if eval_summary.live_hallucination_rate is number %}{{ (eval_summary.live_hallucination_rate * 100)|round(2) }}%{% else %}—{% endif %}</bdi></div><div class="ws-kpi-label">Hallucination rate</div><div class="text-xs text-muted bench-kpi-note">{% if eval_summary.live_claims_checked is number %}{{ eval_summary.live_claims_checked }} claims checked{% else %}—{% endif %}</div></div>
         <div class="ws-kpi bench-kpi-latency"><div class="ws-kpi-val"><bdi dir="ltr">{% if eval_summary.latency_median_ms is number %}{{ (eval_summary.latency_median_ms / 1000)|round(2) }}s{% else %}—{% endif %}</bdi></div><div class="ws-kpi-label">Latency median</div></div>
       </div>
-      <p class="text-xs text-muted bench-foot mt-sm">Sanitized summary from <code>evals/results/latest_public_summary.json</code> (synthetic fixtures only; zero PII or user data).</p>
+      <p class="text-xs text-muted bench-foot mt-sm">Sanitized summary from <code class="inline-code-token" dir="ltr">evals/results/latest_public_summary.json</code> (synthetic fixtures only; zero PII or user data).</p>
       {% else %}
-      <p class="text-sm text-muted bench-foot mt-sm">Offline CI dry-run verifies all 18 synthetic datasets (<code>evals/run_eval.py --dry-run</code>). Run <code>python evals/run_eval.py --live</code> to publish measured live model hallucination metrics here — Autolysis never displays unverified or estimated benchmark numbers.</p>
+      <p class="text-sm text-muted bench-foot mt-sm">Offline CI dry-run verifies all 18 synthetic datasets (<code class="inline-code-token" dir="ltr">evals/run_eval.py --dry-run</code>). Run <code class="inline-code-token" dir="ltr">python evals/run_eval.py --live</code> to publish measured live model hallucination metrics here — Autolysis never displays unverified or estimated benchmark numbers.</p>
       {% endif %}
     </section>
 
@@ -171,6 +171,13 @@
 
 {% block scripts %}
 <script>
+window.addEventListener('pageshow', function () {
+  var btn = document.getElementById('contact-submit');
+  if (btn && btn.disabled) {
+    btn.disabled = false;
+    btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg> Send Message';
+  }
+});
 document.getElementById('contact-form')?.addEventListener('submit', function () {
   const btn = document.getElementById('contact-submit');
   if (btn) {

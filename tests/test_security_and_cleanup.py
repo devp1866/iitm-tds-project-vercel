@@ -128,7 +128,7 @@ def test_auth_ui_profile_menu_and_signout_button_present():
     assert res.status_code == 200
     html = res.get_data(as_text=True)
     assert 'id="auth-user-btn"' in html
-    assert 'aria-haspopup="true"' in html
+    assert 'aria-haspopup="menu"' in html
     assert 'id="auth-signout-btn"' in html
     assert 'id="auth-user-menu"' in html
     assert 'id="auth-signout-menu-btn"' in html

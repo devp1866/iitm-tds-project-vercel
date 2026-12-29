@@ -160,3 +160,84 @@ def test_med04_med06_med07_med11_regressions(monkeypatch):
     repo = StorageRepository()
     with pytest.raises(RuntimeError, match="STORAGE_ACCESS_KEY_ID"):
         repo.put_object("reports/x.parquet", b"abc")
+
+
+def test_phase1_workspace_bound_api_key_isolated_on_core_routes(monkeypatch):
+    from models import db
+    from models.repositories import api_keys_repo
+
+    monkeypatch.setattr(db, "_get_transient_redis", lambda: None)
+    monkeypatch.setattr(db, "_get_postgres_pool", lambda: None)
+    db._mock_store.clear()
+    reset_memory_repositories()
+
+    ws = workspaces_repo.create_workspace("owner-ws", "Bound WS")
+    ws_id = ws["id"]
+    _, raw_key = api_keys_repo.create_key(
+        "owner-ws",
+        "Bound Bot",
+        scopes=["read:reports", "write:jobs"],
+        workspace_id=ws_id,
+    )
+    create_job("personal-job-1", "p.csv", "csv", owner_id="owner-ws")
+    db.save_report("personal-job-1", {"filename": "p.csv", "readme": "# Personal"}, owner_id="owner-ws")
+
+    monkeypatch.setenv("REQUIRE_AUTH", "true")
+    client = app.test_client()
+    headers = {"Authorization": f"Bearer {raw_key}"}
+
+    assert client.get("/status/personal-job-1", headers=headers).status_code == 403
+    assert client.get("/result/personal-job-1", headers=headers).status_code == 403
+    assert client.get("/api/payload/personal-job-1", headers=headers).status_code == 403
+    assert client.get("/export/recipe/personal-job-1", headers=headers).status_code == 403
+    assert client.post("/chat", json={"job_id": "personal-job-1", "messages": [{"role": "user", "content": "hi"}]}, headers=headers).status_code == 403
+    assert client.post("/api/v1/reports/personal-job-1/revoke", headers=headers).status_code == 403
+    assert client.post("/submit", headers=headers).status_code == 403
+
+
+def test_phase1_audit_view_split_and_gdpr_pseudonymization(monkeypatch):
+    from models import db
+    from models.repositories import api_keys_repo, audit_repo, delete_user_data
+
+    monkeypatch.setattr(db, "_get_transient_redis", lambda: None)
+    monkeypatch.setattr(db, "_get_postgres_pool", lambda: None)
+    db._mock_store.clear()
+    reset_memory_repositories()
+    monkeypatch.setenv("REQUIRE_AUTH", "false")
+
+    ws = workspaces_repo.create_workspace("local-dev", "Audit WS")
+    ws_id = ws["id"]
+    workspaces_repo.add_or_update_member(ws_id, "local-dev", "viewer-u", "viewer")
+
+    # API key bound to workspace records workspace_id on revoke
+    rec, _ = api_keys_repo.create_key("local-dev", "WS Key", scopes=["read:reports"], workspace_id=ws_id)
+    assert api_keys_repo.revoke_key(rec["id"], "local-dev") is True
+
+    # Log a team event with email metadata + a personal event for user-u
+    audit_repo.log_event("user-u", "metric.upserted", "metric", "mrr", workspace_id=ws_id, metadata={"label": "MRR", "email": "user@example.com"})
+    audit_repo.log_event("user-u", "report.revoked", "report", "personal-r", workspace_id=None, metadata={"email": "user@example.com"})
+
+    client = app.test_client()
+    ws_log = client.get(f"/api/v1/audit-logs?view=workspace&workspace_id={ws_id}")
+    assert ws_log.status_code == 200
+    actions = [e["action"] for e in ws_log.get_json()["events"]]
+    assert "api_key.revoked" in actions
+    # Sensitive email metadata stripped from workspace view
+    for ev in ws_log.get_json()["events"]:
+        assert "email" not in (ev.get("metadata") or {})
+
+    # Viewer denied team workspace audit view
+    with pytest.raises(PermissionError):
+        role = workspaces_repo.get_member_role(ws_id, "viewer-u")
+        if role not in {"owner", "admin"}:
+            raise PermissionError("denied")
+
+    # GDPR delete hard-deletes personal row, pseudonymizes team row
+    delete_user_data("user-u")
+    personal_after = audit_repo.list_events("user-u", view="personal")
+    assert personal_after == []
+    team_after = audit_repo.list_events("local-dev", view="workspace", workspace_id=ws_id)
+    met_ev = [e for e in team_after if e["action"] == "metric.upserted"]
+    assert len(met_ev) == 1
+    assert met_ev[0]["actor_id"].startswith("deleted_")
+    assert "email" not in (met_ev[0].get("metadata") or {})

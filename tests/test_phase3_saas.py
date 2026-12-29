@@ -153,3 +153,9 @@ def test_phase3_api_keys_scopes_revocation_usage_and_deletion(monkeypatch):
     del_res = client.delete("/api/v1/account/data")
     assert del_res.status_code == 200
     assert del_res.get_json()["summary"]["api_keys"] >= 1
+    # Verify workspace console UI has no deceptive tier dropdown and includes 6-tab IA
+    ws_page = client.get("/workspace").get_data(as_text=True)
+    assert 'id="ws-usage-tier-select"' not in ws_page
+    assert 'id="ws-active-ws-select"' in ws_page
+    assert 'data-ws-tab="developers"' in ws_page
+    assert 'id="ws-audit-view-workspace"' in ws_page

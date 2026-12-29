@@ -27,6 +27,7 @@
 
     <!-- Loading Skeleton (shown immediately while Firebase Auth & /api/v1 resolve) -->
     <section id="ws-loading-state" class="ws-console" aria-busy="true" aria-label="Loading workspace">
+      <p class="sr-only" role="status">Loading workspace data…</p>
       <div class="card card-pad">
         <div class="skel-line skel-title"></div>
         <div class="skel-line skel-sub"></div>
@@ -42,6 +43,11 @@
       </div>
     </section>
 
+    <!-- Offline Notice -->
+    <div id="ws-offline-banner" class="wasm-notice wasm-notice-warn mb-md hidden" role="status">
+      <div class="wasm-notice-text" data-i18n="ws_offline_notice">You appear to be offline. Showing cached data until your connection returns.</div>
+    </div>
+
     <!-- Top-Level Error / Retry Banner -->
     <div id="ws-error-banner" class="ws-error-banner hidden" role="alert">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent-danger)" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
@@ -51,6 +57,9 @@
       </div>
       <button type="button" id="ws-error-retry-btn" class="btn btn-secondary btn-sm" data-i18n="ws_retry_btn">Retry</button>
     </div>
+
+    <!-- Pending Team Invites Banner (populated by Phase 2) -->
+    <div id="ws-pending-invites-banner" class="ws-invite-banner hidden" role="region" aria-label="Pending workspace invitations"></div>
 
     <!-- Guest Sign-In Gate -->
     <section id="ws-guest-state" class="card card-pad ws-guest-card hidden" aria-label="Sign in required">
@@ -67,350 +76,475 @@
       </div>
     </section>
 
-    <!-- Signed-In Console -->
+    <!-- Signed-In Console (6-Tab IA + Promoted Workspace Switcher) -->
     <div id="ws-app-state" class="ws-console hidden">
 
-      <!-- 1. Monthly Usage & Anti-Credit-Burn Quota -->
-      <section id="ws-usage-section" class="card card-pad" aria-labelledby="ws-usage-heading">
-        <div class="ws-section-head">
-          <div>
-            <h2 id="ws-usage-heading" class="ws-section-title" data-i18n="ws_usage_title">Usage &amp; Quotas</h2>
-            <p class="ws-section-sub" id="ws-usage-period">Loading current billing period…</p>
-          </div>
-          <div class="ws-section-actions">
-            <span class="badge badge-zero-rows" id="ws-zero-burn-pill">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-              <span data-i18n="ws_zero_error_burn">Zero credit burn on errored AI queries</span>
-            </span>
-            <select id="ws-usage-tier-select" class="lang-select" aria-label="Compare plan tier">
-              <option value="free">Free</option>
-              <option value="pro">Pro</option>
-              <option value="team">Team</option>
-              <option value="enterprise">Enterprise</option>
-            </select>
-          </div>
-        </div>
-        <div id="ws-usage-status" class="ws-status-line" role="status"></div>
-        <div id="ws-usage-kpis" class="ws-kpi-grid"></div>
-        <div class="ws-quota-bar-wrap" aria-hidden="true">
-          <div id="ws-quota-bar-fill" class="ws-quota-bar-fill" style="width:0%"></div>
+      <div id="ws-tab-shell" class="ws-tab-shell">
+        <div class="tab-bar ws-nav-tabs" role="tablist" aria-label="Workspace console sections">
+          <button type="button" id="ws-tab-btn-overview" class="tab-btn ws-nav-tab active" role="tab" aria-selected="true" aria-controls="ws-panel-overview" data-ws-tab="overview" tabindex="0" data-i18n="ws_tab_overview">Overview</button>
+          <button type="button" id="ws-tab-btn-reports" class="tab-btn ws-nav-tab" role="tab" aria-selected="false" aria-controls="ws-panel-reports" data-ws-tab="reports" tabindex="-1" data-i18n="ws_tab_reports">Reports</button>
+          <button type="button" id="ws-tab-btn-team" class="tab-btn ws-nav-tab" role="tab" aria-selected="false" aria-controls="ws-panel-team" data-ws-tab="team" tabindex="-1">
+            <span data-i18n="ws_tab_team">Team</span>
+            <span id="ws-team-invite-badge" class="badge badge-peach ws-tab-count hidden" aria-hidden="true">0</span>
+          </button>
+          <button type="button" id="ws-tab-btn-data" class="tab-btn ws-nav-tab" role="tab" aria-selected="false" aria-controls="ws-panel-data" data-ws-tab="data" tabindex="-1" data-i18n="ws_tab_data">Data &amp; KPIs</button>
+          <button type="button" id="ws-tab-btn-developers" class="tab-btn ws-nav-tab" role="tab" aria-selected="false" aria-controls="ws-panel-developers" data-ws-tab="developers" tabindex="-1" data-i18n="ws_tab_developers">Developers</button>
+          <button type="button" id="ws-tab-btn-audit" class="tab-btn ws-nav-tab" role="tab" aria-selected="false" aria-controls="ws-panel-audit" data-ws-tab="audit" tabindex="-1" data-i18n="ws_tab_audit">Audit &amp; Privacy</button>
         </div>
 
-        <!-- Report Credits Balance & Collapsible Ledger Strip (Phase 4) -->
-        <div id="ws-credit-strip" class="ws-credit-strip" aria-labelledby="ws-credit-label">
-          <div class="ws-credit-top">
-            <div class="ws-credit-summary">
-              <span id="ws-credit-plan-badge" class="badge badge-slate">PLAN: —</span>
+        <div id="ws-active-ws-bar" class="ws-active-ws-bar">
+          <label class="ws-active-ws-label" for="ws-active-ws-select" data-i18n="ws_active_workspace">Workspace</label>
+          <select id="ws-active-ws-select" class="form-input ws-active-ws-select">
+            <option value="">No workspace yet</option>
+          </select>
+          <span id="ws-active-ws-role-badge" class="badge badge-slate hidden">—</span>
+        </div>
+      </div>
 
-              <div class="ws-credit-balance-group">
-                <span id="ws-credit-label" class="ws-credit-label" data-i18n="ws_credits_label">Report credits</span>
-                <span id="ws-credit-balance" class="ws-credit-val" aria-live="polite">
-                  <bdi dir="ltr">—</bdi>
+      <!-- TAB 1: OVERVIEW -->
+      <div id="ws-panel-overview" class="tab-panel ws-tab-panel active" role="tabpanel" aria-labelledby="ws-tab-btn-overview">
+        <section id="ws-usage-section" class="card card-pad" aria-labelledby="ws-usage-heading">
+          <div class="ws-section-head">
+            <div>
+              <h2 id="ws-usage-heading" class="ws-section-title" data-i18n="ws_usage_title">Usage &amp; Quotas</h2>
+              <p class="ws-section-sub" id="ws-usage-period">Loading current billing period…</p>
+            </div>
+            <div class="ws-section-actions">
+              <span class="badge badge-zero-rows" id="ws-zero-burn-pill">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                <span data-i18n="ws_zero_error_burn">Zero credit burn on errored AI queries</span>
+              </span>
+              <span id="ws-plan-pill" class="badge badge-slate" aria-live="polite">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                <span id="ws-plan-pill-text">Current plan: —</span>
+              </span>
+              <a href="/pricing" class="btn btn-ghost btn-sm ws-compare-plans-link">
+                <span data-i18n="ws_compare_plans">Compare plans</span>
+                <svg class="icon-dir" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </a>
+            </div>
+          </div>
+          <div id="ws-usage-status" class="ws-status-line" role="status"></div>
+          <div id="ws-usage-kpis" class="ws-kpi-grid"></div>
+          <div id="ws-quota-bar" class="ws-quota-bar-wrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Monthly analysis quota used">
+            <div id="ws-quota-bar-fill" class="ws-quota-bar-fill" style="width:0%"></div>
+          </div>
+          <p id="ws-quota-hint" class="text-xs text-muted mt-sm hidden"></p>
+
+          <!-- Report Credits Balance & Collapsible Ledger Strip -->
+          <div id="ws-credit-strip" class="ws-credit-strip" aria-labelledby="ws-credit-label">
+            <div class="ws-credit-top">
+              <div class="ws-credit-summary">
+                <span id="ws-credit-plan-badge" class="badge badge-slate">Billing: Free tier</span>
+
+                <div class="ws-credit-balance-group">
+                  <span id="ws-credit-label" class="ws-credit-label" data-i18n="ws_credits_label">Report credits</span>
+                  <span id="ws-credit-balance" class="ws-credit-val" aria-live="polite">
+                    <bdi dir="ltr">—</bdi>
+                  </span>
+                </div>
+
+                <span id="ws-credit-unbranded-pill" class="badge badge-slate">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                  <span data-i18n="ws_unbranded_checking">Unbranded exports: Checking…</span>
                 </span>
               </div>
 
-              <span id="ws-credit-unbranded-pill" class="badge badge-slate">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span data-i18n="ws_unbranded_checking">Unbranded exports: Checking…</span>
-              </span>
-            </div>
-
-            <div id="ws-credit-zero-banner" class="ws-credit-zero hidden" role="status">
-              <span class="ws-credit-zero-text" data-i18n="ws_credits_zero">No report credits left. Your monthly quota still applies.</span>
-              <a href="/pricing#report-pack-pass" class="ws-credit-link" data-i18n="ws_get_pack">Get 5-report pack</a>
-            </div>
-          </div>
-
-          <p id="ws-credit-status" class="ws-status-line hidden" role="status" aria-live="polite"></p>
-
-          <details id="ws-ledger-details" class="ws-ledger-details">
-            <summary class="ws-ledger-summary">
-              <span class="ws-ledger-chevron" aria-hidden="true">▸</span>
-              <span data-i18n="ws_ledger_title">Credit ledger</span>
-              <span id="ws-ledger-count" class="badge badge-slate ws-ledger-count"><bdi dir="ltr">0</bdi></span>
-            </summary>
-            <div class="ws-ledger-body">
-              <div class="stats-table-wrap">
-                <table class="stats-table ws-ledger-table">
-                  <caption class="sr-only">Report credit balance transactions showing date, reason, credit change, and job reference.</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col" data-i18n="ws_ledger_date">Date</th>
-                      <th scope="col" data-i18n="ws_ledger_reason">Reason</th>
-                      <th scope="col" class="ws-ledger-num-col" data-i18n="ws_ledger_delta">Delta</th>
-                      <th scope="col" data-i18n="ws_ledger_ref">Job Ref</th>
-                    </tr>
-                  </thead>
-                  <tbody id="ws-ledger-tbody">
-                    <tr>
-                      <td colspan="4" class="ws-empty-cell" data-i18n="ws_ledger_empty">No credit activity yet. Failed AI queries never deduct credits.</td>
-                    </tr>
-                  </tbody>
-                </table>
+              <div id="ws-credit-zero-banner" class="ws-credit-zero hidden" role="status">
+                <span class="ws-credit-zero-text" data-i18n="ws_credits_zero">No report credits left. Your monthly quota still applies.</span>
+                <a href="/pricing#report-pack-pass" class="ws-credit-link" data-i18n="ws_get_pack">Get 5-report pack</a>
               </div>
             </div>
+
+            <p id="ws-credit-status" class="ws-status-line hidden" role="status" aria-live="polite"></p>
+
+            <details id="ws-ledger-details" class="ws-ledger-details">
+              <summary class="ws-ledger-summary">
+                <span class="ws-ledger-chevron" aria-hidden="true">▸</span>
+                <span data-i18n="ws_ledger_title">Credit ledger</span>
+                <span id="ws-ledger-count" class="badge badge-slate ws-ledger-count"><bdi dir="ltr">0</bdi></span>
+              </summary>
+              <div class="ws-ledger-body">
+                <div class="stats-table-wrap">
+                  <table class="stats-table ws-ledger-table">
+                    <caption class="sr-only">Report credit balance transactions showing date, reason, credit change, and job reference.</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col" data-i18n="ws_ledger_date">Date</th>
+                        <th scope="col" data-i18n="ws_ledger_reason">Reason</th>
+                        <th scope="col" class="ws-ledger-num-col" data-i18n="ws_ledger_delta">Delta</th>
+                        <th scope="col" data-i18n="ws_ledger_ref">Job Ref</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ws-ledger-tbody">
+                      <tr>
+                        <td colspan="4" class="ws-empty-cell" data-i18n="ws_ledger_empty">No credit activity yet. Failed AI queries never deduct credits.</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <!-- Compact Quick Summary Links -->
+        <section class="ws-quick-row mt-md" aria-label="Workspace shortcuts">
+          <a href="/workspace?tab=team" class="ws-quick-link" data-ws-jump="team">
+            <span class="ws-quick-label" data-i18n="ws_tab_team">Team</span>
+            <span class="ws-quick-val" id="ws-summary-ws-count"><bdi dir="ltr">0</bdi> workspaces</span>
+          </a>
+          <a href="/workspace?tab=data" class="ws-quick-link" data-ws-jump="data">
+            <span class="ws-quick-label" data-i18n="ws_tab_data">Data &amp; KPIs</span>
+            <span class="ws-quick-val" data-i18n="ws_quick_data_sub">KPI dictionary &amp; connectors</span>
+          </a>
+          <a href="/workspace?tab=developers" class="ws-quick-link" data-ws-jump="developers">
+            <span class="ws-quick-label" data-i18n="ws_tab_developers">Developers</span>
+            <span class="ws-quick-val" id="ws-summary-key-count"><bdi dir="ltr">0</bdi> active keys</span>
+          </a>
+        </section>
+      </div>
+
+      <!-- TAB 2: REPORTS -->
+      <div id="ws-panel-reports" class="tab-panel ws-tab-panel" role="tabpanel" aria-labelledby="ws-tab-btn-reports">
+        <section class="card card-pad" aria-labelledby="ws-reports-heading">
+          <div class="ws-section-head">
+            <div>
+              <h2 id="ws-reports-heading" class="ws-section-title" data-i18n="ws_reports_title">Workspace Reports</h2>
+              <p class="ws-section-sub" data-i18n="ws_reports_sub">Opt-in saved team analyses live here. Home analyses remain 2-hour ephemeral unless you save them to a workspace.</p>
+            </div>
+            <a href="/" class="btn btn-primary btn-sm" data-i18n="ws_back_analyze">Back to Analyzer</a>
+          </div>
+          <div class="ws-empty-state" id="ws-reports-empty">
+            <p class="text-muted" data-i18n="ws_reports_coming">No saved workspace reports yet. Run an analysis on Home to create ephemeral reports, or revoke any shared link by Job ID below.</p>
+          </div>
+        </section>
+
+        <section id="ws-revoke-report-section" class="card card-pad mt-md" aria-labelledby="ws-revoke-heading">
+          <details class="ws-ledger-details" open>
+            <summary class="ws-ledger-summary">
+              <span class="ws-ledger-chevron" aria-hidden="true">▸</span>
+              <span id="ws-revoke-heading" data-i18n="ws_revoke_title">Revoke Shared Report Link</span>
+            </summary>
+            <div class="ws-details-pad">
+              <p class="ws-section-sub mb-md" data-i18n="ws_revoke_sub">Immediately invalidate a public share token and purge its transient report payload.</p>
+              <form id="ws-revoke-report-form" class="ws-inline-form">
+                <div class="form-group ws-grow">
+                  <label class="form-label" for="ws-revoke-job-id" data-i18n="ws_job_id_label">Job ID</label>
+                  <input id="ws-revoke-job-id" class="form-input font-mono" dir="ltr" type="text" required placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000">
+                </div>
+                <button type="submit" id="ws-revoke-report-btn" class="btn btn-danger" data-i18n="ws_revoke_btn">Revoke &amp; purge</button>
+              </form>
+              <div id="ws-revoke-status" class="ws-status-line" role="status"></div>
+            </div>
           </details>
-        </div>
-      </section>
+        </section>
+      </div>
 
-      <!-- 2. Workspaces, RBAC & Retention -->
-      <section id="ws-workspaces-section" class="card card-pad" aria-labelledby="ws-list-heading">
-        <div class="ws-section-head">
-          <div>
-            <h2 id="ws-list-heading" class="ws-section-title" data-i18n="ws_workspaces_title">Team Workspaces &amp; Retention</h2>
-            <p class="ws-section-sub" data-i18n="ws_workspaces_sub">Set data residency region, retention days, and member RBAC roles (admin, editor, viewer).</p>
-          </div>
-          <button type="button" id="ws-refresh-all-btn" class="btn btn-ghost btn-sm" data-i18n="ws_refresh">Refresh</button>
-        </div>
-
-        <form id="ws-create-form" class="ws-inline-form">
-          <div class="form-group ws-grow">
-            <label class="form-label" for="ws-new-name" data-i18n="ws_name_label">Workspace name</label>
-            <input id="ws-new-name" class="form-input" type="text" maxlength="100" required placeholder="e.g. Growth Analytics">
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="ws-new-region" data-i18n="ws_region_label">Region</label>
-            <select id="ws-new-region" class="form-input">
-              <option value="ap-southeast-1">ap-southeast-1 (Singapore)</option>
-              <option value="us-east-1">us-east-1 (US East)</option>
-              <option value="eu-central-1">eu-central-1 (Frankfurt)</option>
-            </select>
-          </div>
-          <div class="form-group ws-num-field">
-            <label class="form-label" for="ws-new-retention" data-i18n="ws_retention_label">Retention (days)</label>
-            <input id="ws-new-retention" class="form-input" type="number" min="1" max="3650" value="30" required>
-          </div>
-          <button type="submit" id="ws-create-btn" class="btn btn-primary" data-i18n="ws_create_btn">Create workspace</button>
-        </form>
-
-        <div id="ws-list-status" class="ws-status-line" role="status"></div>
-        <div id="ws-list-container" class="ws-cards-list"></div>
-      </section>
-
-      <!-- 2b. Read-Only Connectors (Phase 3, gated by ENABLE_CONNECTORS=false) -->
-      <section id="ws-connectors-section" class="card card-pad" aria-labelledby="ws-conn-heading">
-        <div class="ws-section-head">
-          <div>
-            <h2 id="ws-conn-heading" class="ws-section-title" data-i18n="ws_conn_title">Read-Only Connectors</h2>
-            <p class="ws-section-sub" data-i18n="ws_conn_sub">Pull read-only snapshots from live sources into this workspace without exposing credentials.</p>
-          </div>
-          <div class="ws-section-actions">
-            <label class="sr-only" for="ws-conn-workspace">Workspace</label>
-            <select id="ws-conn-workspace" class="form-input ws-mini-sel"></select>
-            <span id="ws-conn-viewer-badge" class="badge badge-slate hidden">Viewer · Read-only</span>
-          </div>
-        </div>
-        <div id="ws-conn-disabled-banner" class="wasm-notice wasm-notice-warn mb-md hidden" role="status">
-          <div class="wasm-notice-text">
-            <span class="badge badge-warn-rows">Beta · Disabled</span>
-            Connectors are disabled on this server (<bdi dir="ltr">ENABLE_CONNECTORS=false</bdi>). Upload CSV, Excel, JSON, or Parquet on Home instead.
-          </div>
-          <div class="wasm-notice-actions"><a href="/" class="btn btn-secondary btn-sm">Back to Analyzer</a></div>
-        </div>
-        <p id="ws-conn-viewer-note" class="ws-status-line hidden" role="note">Read-only access: ask a workspace admin or editor to add or delete connectors.</p>
-        <div class="ws-card-badges mb-md" aria-label="Connector safety guarantees">
-          <span class="badge badge-zero-rows">Read-only SELECT / GET</span>
-          <span class="badge badge-mint">SSRF-guarded egress</span>
-          <span class="badge badge-sky">Secrets write-only</span>
-          <span class="badge badge-slate">10s timeout</span>
-        </div>
-        <div class="preview-mode-tabs conn-tabs" role="tablist" aria-label="Connector provider priority">
-          <button type="button" id="conn-tab-sheets" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="conn-panel-sheets" tabindex="0"><span class="conn-rank" aria-hidden="true">1</span><span>Google Sheets</span></button>
-          <button type="button" id="conn-tab-postgres" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="conn-panel-postgres" tabindex="-1"><span class="conn-rank" aria-hidden="true">2</span><span>Read-Only Postgres</span></button>
-          <button type="button" id="conn-tab-stripe" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="conn-panel-stripe" tabindex="-1"><span class="conn-rank" aria-hidden="true">3</span><span>Stripe (<bdi dir="ltr">rk_</bdi>)</span></button>
-        </div>
-        <form id="ws-conn-form" class="conn-form" novalidate>
-          <div id="conn-panel-sheets" role="tabpanel" aria-labelledby="conn-tab-sheets">
-            <div class="ws-inline-form">
-              <div class="form-group ws-grow"><label class="form-label" for="conn-sheets-label">Connection label</label><input id="conn-sheets-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Weekly Sales Sheet"></div>
-              <div class="form-group ws-grow"><label class="form-label" for="conn-sheets-url">Sheet URL or ID</label><input id="conn-sheets-url" class="form-input font-mono" dir="ltr" type="url" autocomplete="off" spellcheck="false" placeholder="https://docs.google.com/spreadsheets/d/..."></div>
-              <div class="form-group ws-num-field"><label class="form-label" for="conn-sheets-range">Range</label><input id="conn-sheets-range" class="form-input font-mono" dir="ltr" type="text" placeholder="Sheet1!A1:Z"></div>
+      <!-- TAB 3: TEAM -->
+      <div id="ws-panel-team" class="tab-panel ws-tab-panel" role="tabpanel" aria-labelledby="ws-tab-btn-team">
+        <section id="ws-workspaces-section" class="card card-pad" aria-labelledby="ws-list-heading">
+          <div class="ws-section-head">
+            <div>
+              <h2 id="ws-list-heading" class="ws-section-title" data-i18n="ws_workspaces_title">Team Workspaces &amp; Retention</h2>
+              <p class="ws-section-sub" data-i18n="ws_workspaces_sub">Set data residency region, retention days, and member RBAC roles (admin, editor, viewer).</p>
             </div>
+            <button type="button" id="ws-refresh-all-btn" class="btn btn-ghost btn-sm" data-i18n="ws_refresh">Refresh</button>
           </div>
-          <div id="conn-panel-postgres" role="tabpanel" aria-labelledby="conn-tab-postgres" hidden>
-            <div class="ws-inline-form mb-sm">
-              <div class="form-group ws-grow"><label class="form-label" for="conn-pg-label">Connection label</label><input id="conn-pg-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Analytics Replica"></div>
-              <div class="form-group ws-grow"><label class="form-label" for="conn-pg-uri">Read-only Postgres URI (write-only)</label><input id="conn-pg-uri" class="form-input font-mono" dir="ltr" type="password" autocomplete="new-password" spellcheck="false" placeholder="postgresql://ro@host:5432/db?sslmode=require"></div>
-            </div>
-            <div class="form-group"><label class="form-label" for="conn-pg-sql">Read-only SELECT query</label><textarea id="conn-pg-sql" class="form-textarea font-mono" dir="ltr" rows="2" spellcheck="false" placeholder="SELECT id, created_at, amount FROM orders LIMIT 5000"></textarea></div>
-          </div>
-          <div id="conn-panel-stripe" role="tabpanel" aria-labelledby="conn-tab-stripe" hidden>
-            <div class="ws-inline-form">
-              <div class="form-group ws-grow"><label class="form-label" for="conn-stripe-label">Connection label</label><input id="conn-stripe-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Production Charges (RO)"></div>
-              <div class="form-group ws-grow"><label class="form-label" for="conn-stripe-key">Restricted key (<bdi dir="ltr">rk_</bdi> only · never echoed)</label><input id="conn-stripe-key" class="form-input font-mono" dir="ltr" type="password" autocomplete="new-password" spellcheck="false" placeholder="rk_test_..."><span class="text-xs text-muted"><span class="badge badge-warn-rows">sk_ blocked</span> Cleared after save.</span></div>
-              <div class="form-group"><label class="form-label" for="conn-stripe-resource">Resource</label><select id="conn-stripe-resource" class="form-input"><option value="charges">Charges</option><option value="invoices">Invoices</option><option value="subscriptions">Subscriptions</option><option value="customers">Customers</option></select></div>
-            </div>
-          </div>
-          <div class="conn-actions mt-md">
-            <button type="submit" id="ws-conn-save-btn" class="btn btn-primary" disabled aria-describedby="ws-conn-disabled-banner">Save Connector</button>
-          </div>
-          <div id="ws-conn-status" class="ws-status-line" role="status" aria-live="polite"></div>
-        </form>
-        <div id="ws-conn-list" class="ws-cards-list"></div>
-      </section>
 
-      <!-- 2c. Workspace Semantic Metric Dictionary (Phase 3) -->
-      <section id="ws-metrics-section" class="card card-pad" aria-labelledby="ws-metrics-heading">
-        <div class="ws-section-head">
-          <div>
-            <h2 id="ws-metrics-heading" class="ws-section-title" data-i18n="ws_metrics_title">Semantic Metric Dictionary</h2>
-            <p class="ws-section-sub" data-i18n="ws_metrics_sub">Pin shared KPI formulas (max 25 per workspace) to prevent silent AI assumptions.</p>
-          </div>
-          <div class="ws-section-actions">
-            <span id="ws-metrics-count" class="badge badge-slate metric-count-pill">0 / 25 metrics</span>
-            <span id="ws-metrics-viewer-badge" class="badge badge-slate hidden">Viewer · Read-only</span>
-          </div>
-        </div>
-        <div class="payload-note mb-md" role="note">
-          <span class="badge badge-sky">Reference metadata only</span>
-          Metric labels and SQL expressions are framed strictly as untrusted reference metadata in AI prompts and cannot execute DDL/DML.
-        </div>
-        <p id="ws-metrics-viewer-note" class="ws-status-line hidden" role="note">Read-only access: only admins and editors can add or delete metrics.</p>
-        <form id="ws-metric-form" class="metric-form mb-md" novalidate>
-          <div class="ws-inline-form">
-            <div class="form-group ws-grow"><label class="form-label" for="ws-metric-label">Label</label><input id="ws-metric-label" class="form-input" type="text" maxlength="80" required placeholder="e.g. Net Revenue"></div>
-            <div class="form-group ws-grow"><label class="form-label" for="ws-metric-slug">Slug</label><input id="ws-metric-slug" class="form-input font-mono" dir="ltr" type="text" maxlength="48" pattern="[a-z][a-z0-9_]*" required placeholder="net_revenue"></div>
-            <div class="form-group ws-num-field"><label class="form-label" for="ws-metric-unit">Unit</label><input id="ws-metric-unit" class="form-input" type="text" maxlength="24" placeholder="USD / %"></div>
-          </div>
-          <div class="ws-inline-form mt-sm">
-            <div class="form-group ws-grow"><label class="form-label" for="ws-metric-formula">Formula SQL (expression only)</label><input id="ws-metric-formula" class="form-input font-mono" dir="ltr" type="text" maxlength="240" spellcheck="false" required placeholder="SUM(mrr - refunds)"></div>
-            <div class="form-group ws-grow"><label class="form-label" for="ws-metric-desc">Description</label><input id="ws-metric-desc" class="form-input" type="text" maxlength="200" placeholder="Revenue after refunds"></div>
-            <button type="submit" id="ws-metric-add-btn" class="btn btn-primary" aria-describedby="ws-metric-limit-hint">Add metric</button>
-          </div>
-          <span id="ws-metric-limit-hint" class="text-xs text-muted mt-sm hidden">Limit reached (25/25). Delete an unused metric to add another.</span>
-        </form>
-        <div id="ws-metrics-status" class="ws-status-line" role="status" aria-live="polite"></div>
-        <div class="stats-table-wrap">
-          <table class="stats-table">
-            <thead><tr><th>Metric</th><th>Formula (SQL)</th><th>Unit</th><th>Description</th><th style="text-align:end;">Action</th></tr></thead>
-            <tbody id="ws-metrics-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- 3. Scoped API Keys -->
-      <section id="ws-apikeys-section" class="card card-pad" aria-labelledby="ws-keys-heading">
-        <div class="ws-section-head">
-          <div>
-            <h2 id="ws-keys-heading" class="ws-section-title" data-i18n="ws_keys_title">Scoped API Keys</h2>
-            <p class="ws-section-sub" data-i18n="ws_keys_sub">Use least-privilege keys (<code dir="ltr">auto_...</code>) for CI or backend automation. Secrets are shown once.</p>
-          </div>
-        </div>
-
-        <!-- One-time secret reveal panel -->
-        <div id="ws-secret-banner" class="ws-secret-banner hidden" role="alert">
-          <div>
-            <strong data-i18n="ws_secret_once_title">Copy your API key now — it will not be shown again</strong>
-            <p class="text-sm text-muted" data-i18n="ws_secret_once_desc">Store this secret in an environment variable or secret manager.</p>
-          </div>
-          <div class="ws-secret-row">
-            <code id="ws-secret-value" dir="ltr"></code>
-            <button type="button" id="ws-secret-copy-btn" class="btn btn-secondary btn-sm" data-i18n="btn_copy">Copy</button>
-            <button type="button" id="ws-secret-dismiss-btn" class="btn btn-ghost btn-sm" data-i18n="ws_dismiss">Dismiss</button>
-          </div>
-        </div>
-
-        <form id="ws-key-form" class="ws-key-form">
-          <div class="ws-inline-form">
+          <form id="ws-create-form" class="ws-inline-form">
             <div class="form-group ws-grow">
-              <label class="form-label" for="ws-key-name" data-i18n="ws_key_name_label">Key label</label>
-              <input id="ws-key-name" class="form-input" type="text" maxlength="80" required placeholder="e.g. Nightly ETL Bot">
+              <label class="form-label" for="ws-new-name" data-i18n="ws_name_label">Workspace name</label>
+              <input id="ws-new-name" class="form-input" type="text" maxlength="100" required placeholder="e.g. Growth Analytics">
             </div>
             <div class="form-group">
-              <label class="form-label" for="ws-key-workspace" data-i18n="ws_key_ws_label">Workspace (optional)</label>
-              <select id="ws-key-workspace" class="form-input">
-                <option value="">All accessible workspaces</option>
+              <label class="form-label" for="ws-new-region" data-i18n="ws_region_label">Region</label>
+              <select id="ws-new-region" class="form-input">
+                <option value="ap-southeast-1">ap-southeast-1 (Singapore)</option>
+                <option value="us-east-1">us-east-1 (US East)</option>
+                <option value="eu-central-1">eu-central-1 (Frankfurt)</option>
               </select>
             </div>
-            <button type="submit" id="ws-key-create-btn" class="btn btn-primary" data-i18n="ws_key_create_btn">Generate key</button>
-          </div>
-          <fieldset class="ws-scopes-fieldset">
-            <legend class="form-label" data-i18n="ws_scopes_label">Scopes</legend>
-            <label class="ws-scope-chip"><input type="checkbox" name="ws-scope" value="read:reports" checked> <bdi dir="ltr">read:reports</bdi></label>
-            <label class="ws-scope-chip"><input type="checkbox" name="ws-scope" value="write:jobs"> <bdi dir="ltr">write:jobs</bdi></label>
-            <label class="ws-scope-chip"><input type="checkbox" name="ws-scope" value="admin:workspaces"> <bdi dir="ltr">admin:workspaces</bdi></label>
-          </fieldset>
-        </form>
+            <div class="form-group ws-num-field">
+              <label class="form-label" for="ws-new-retention" data-i18n="ws_retention_label">Retention (days)</label>
+              <input id="ws-new-retention" class="form-input" type="number" inputmode="numeric" min="1" max="3650" value="30" required>
+            </div>
+            <button type="submit" id="ws-create-btn" class="btn btn-primary" data-i18n="ws_create_btn">Create workspace</button>
+          </form>
 
-        <div id="ws-keys-status" class="ws-status-line" role="status"></div>
-        <div class="stats-table-wrap">
-          <table class="stats-table">
-            <thead>
-              <tr>
-                <th>Label</th>
-                <th>Prefix</th>
-                <th>Scopes</th>
-                <th>Created</th>
-                <th>Status</th>
-                <th style="text-align:end;">Action</th>
-              </tr>
-            </thead>
-            <tbody id="ws-keys-tbody"></tbody>
-          </table>
-        </div>
-      </section>
+          <div id="ws-list-status" class="ws-status-line" role="status"></div>
+          <div id="ws-list-container" class="ws-cards-list"></div>
+        </section>
+      </div>
 
-      <!-- 4. Revoke Shared Report Link -->
-      <section id="ws-revoke-report-section" class="card card-pad" aria-labelledby="ws-revoke-heading">
-        <h2 id="ws-revoke-heading" class="ws-section-title" data-i18n="ws_revoke_title">Revoke Shared Report Link</h2>
-        <p class="ws-section-sub mb-md" data-i18n="ws_revoke_sub">Immediately invalidate a public share token and purge its transient report payload.</p>
-        <form id="ws-revoke-report-form" class="ws-inline-form">
-          <div class="form-group ws-grow">
-            <label class="form-label" for="ws-revoke-job-id" data-i18n="ws_job_id_label">Job ID</label>
-            <input id="ws-revoke-job-id" class="form-input font-mono" dir="ltr" type="text" required placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000">
+      <!-- TAB 4: DATA & KPIs -->
+      <div id="ws-panel-data" class="tab-panel ws-tab-panel" role="tabpanel" aria-labelledby="ws-tab-btn-data">
+        <section id="ws-connectors-section" class="card card-pad" aria-labelledby="ws-conn-heading">
+          <div class="ws-section-head">
+            <div>
+              <h2 id="ws-conn-heading" class="ws-section-title" data-i18n="ws_conn_title">Read-Only Connectors</h2>
+              <p class="ws-section-sub" data-i18n="ws_conn_sub">Pull read-only snapshots from live sources into this workspace without exposing credentials.</p>
+            </div>
+            <div class="ws-section-actions">
+              <span id="ws-conn-viewer-badge" class="badge badge-slate hidden">Viewer · Read-only</span>
+            </div>
           </div>
-          <button type="submit" id="ws-revoke-report-btn" class="btn btn-danger" data-i18n="ws_revoke_btn">Revoke &amp; purge</button>
-        </form>
-        <div id="ws-revoke-status" class="ws-status-line" role="status"></div>
-      </section>
+          <div id="ws-conn-disabled-banner" class="wasm-notice wasm-notice-warn mb-md hidden" role="status">
+            <div class="wasm-notice-text">
+              <span class="badge badge-warn-rows" data-i18n="ws_conn_off_badge">Beta · Off on this server</span>
+              <span data-i18n="ws_conn_disabled_why">Live connectors are turned off by the server admin (ENABLE_CONNECTORS=false). CSV, Excel, JSON, and Parquet uploads on Home work normally.</span>
+            </div>
+            <div class="wasm-notice-actions"><a href="/" class="btn btn-secondary btn-sm" data-i18n="ws_back_analyze">Back to Analyzer</a></div>
+          </div>
+          <p id="ws-conn-viewer-note" class="ws-status-line hidden" role="note">Read-only access: ask a workspace admin or editor to add or delete connectors.</p>
+          <div class="ws-card-badges mb-md" aria-label="Connector safety guarantees">
+            <span class="badge badge-zero-rows">Read-only SELECT / GET</span>
+            <span class="badge badge-mint">SSRF-guarded egress</span>
+            <span class="badge badge-sky">Secrets write-only</span>
+            <span class="badge badge-slate">10s timeout</span>
+          </div>
+          <details id="ws-conn-form-details" class="ws-ledger-details" open>
+            <summary class="ws-ledger-summary">
+              <span class="ws-ledger-chevron" aria-hidden="true">▸</span>
+              <span data-i18n="ws_conn_config_preview">Add connector configuration</span>
+            </summary>
+            <div class="ws-details-pad">
+              <div class="preview-mode-tabs conn-tabs" role="tablist" aria-label="Connector provider priority">
+                <button type="button" id="conn-tab-sheets" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="conn-panel-sheets" tabindex="0"><span class="conn-rank" aria-hidden="true">1</span><span>Google Sheets</span></button>
+                <button type="button" id="conn-tab-postgres" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="conn-panel-postgres" tabindex="-1"><span class="conn-rank" aria-hidden="true">2</span><span>Read-Only Postgres</span></button>
+                <button type="button" id="conn-tab-stripe" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="conn-panel-stripe" tabindex="-1"><span class="conn-rank" aria-hidden="true">3</span><span>Stripe (<bdi dir="ltr">rk_</bdi>)</span></button>
+              </div>
+              <form id="ws-conn-form" class="conn-form" novalidate>
+                <div id="conn-panel-sheets" role="tabpanel" aria-labelledby="conn-tab-sheets">
+                  <div class="ws-inline-form">
+                    <div class="form-group ws-grow"><label class="form-label" for="conn-sheets-label">Connection label</label><input id="conn-sheets-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Weekly Sales Sheet"></div>
+                    <div class="form-group ws-grow"><label class="form-label" for="conn-sheets-url">Sheet URL or ID</label><input id="conn-sheets-url" class="form-input font-mono" dir="ltr" type="url" autocomplete="off" spellcheck="false" placeholder="https://docs.google.com/spreadsheets/d/..."></div>
+                    <div class="form-group ws-num-field"><label class="form-label" for="conn-sheets-range">Range</label><input id="conn-sheets-range" class="form-input font-mono" dir="ltr" type="text" placeholder="Sheet1!A1:Z"></div>
+                  </div>
+                </div>
+                <div id="conn-panel-postgres" role="tabpanel" aria-labelledby="conn-tab-postgres" hidden>
+                  <div class="ws-inline-form mb-sm">
+                    <div class="form-group ws-grow"><label class="form-label" for="conn-pg-label">Connection label</label><input id="conn-pg-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Analytics Replica"></div>
+                    <div class="form-group ws-grow"><label class="form-label" for="conn-pg-uri">Read-only Postgres URI (write-only)</label><input id="conn-pg-uri" class="form-input font-mono" dir="ltr" type="password" autocomplete="new-password" spellcheck="false" placeholder="postgresql://ro@host:5432/db?sslmode=verify-full"></div>
+                  </div>
+                  <div class="form-group"><label class="form-label" for="conn-pg-sql">Read-only SELECT query</label><textarea id="conn-pg-sql" class="form-textarea font-mono" dir="ltr" rows="2" spellcheck="false" placeholder="SELECT id, created_at, amount FROM orders LIMIT 5000"></textarea></div>
+                </div>
+                <div id="conn-panel-stripe" role="tabpanel" aria-labelledby="conn-tab-stripe" hidden>
+                  <div class="ws-inline-form">
+                    <div class="form-group ws-grow"><label class="form-label" for="conn-stripe-label">Connection label</label><input id="conn-stripe-label" class="form-input" type="text" maxlength="80" placeholder="e.g. Production Charges (RO)"></div>
+                    <div class="form-group ws-grow"><label class="form-label" for="conn-stripe-key">Restricted key (<bdi dir="ltr">rk_</bdi> only · never echoed)</label><input id="conn-stripe-key" class="form-input font-mono" dir="ltr" type="password" autocomplete="new-password" spellcheck="false" placeholder="rk_test_..."><span class="text-xs text-muted"><span class="badge badge-warn-rows"><bdi dir="ltr">sk_</bdi> blocked</span> Cleared after save.</span></div>
+                    <div class="form-group"><label class="form-label" for="conn-stripe-resource">Resource</label><select id="conn-stripe-resource" class="form-input"><option value="charges">Charges</option><option value="invoices">Invoices</option><option value="subscriptions">Subscriptions</option><option value="customers">Customers</option></select></div>
+                  </div>
+                </div>
+                <div class="conn-actions mt-md">
+                  <button type="submit" id="ws-conn-save-btn" class="btn btn-primary" disabled aria-describedby="ws-conn-disabled-banner">Save Connector</button>
+                </div>
+                <div id="ws-conn-status" class="ws-status-line" role="status" aria-live="polite"></div>
+              </form>
+            </div>
+          </details>
+          <div id="ws-conn-list" class="ws-cards-list mt-md"></div>
+        </section>
 
-      <!-- 5. Audit Trail Viewer -->
-      <section id="ws-audit-section" class="card card-pad" aria-labelledby="ws-audit-heading">
-        <div class="ws-section-head">
-          <div>
-            <h2 id="ws-audit-heading" class="ws-section-title" data-i18n="ws_audit_title">Audit Trail</h2>
-            <p class="ws-section-sub" data-i18n="ws_audit_sub">Chronological record of workspace, key, and report lifecycle actions.</p>
+        <section id="ws-metrics-section" class="card card-pad mt-md" aria-labelledby="ws-metrics-heading">
+          <div class="ws-section-head">
+            <div>
+              <h2 id="ws-metrics-heading" class="ws-section-title" data-i18n="ws_metrics_title">Semantic Metric Dictionary</h2>
+              <p class="ws-section-sub" data-i18n="ws_metrics_sub">Pin shared KPI formulas (max 25 per workspace) to prevent silent AI assumptions.</p>
+            </div>
+            <div class="ws-section-actions">
+              <span id="ws-metrics-count" class="badge badge-slate metric-count-pill">0 / 25 metrics</span>
+              <span id="ws-metrics-viewer-badge" class="badge badge-slate hidden">Viewer · Read-only</span>
+            </div>
           </div>
-          <div class="ws-section-actions">
-            <select id="ws-audit-limit" class="lang-select" aria-label="Audit log limit">
-              <option value="25">25</option>
-              <option value="50" selected>50</option>
-              <option value="100">100</option>
-            </select>
-            <button type="button" id="ws-audit-refresh-btn" class="btn btn-ghost btn-sm" data-i18n="ws_refresh">Refresh</button>
+          <div class="payload-note mb-md" role="note">
+            <span class="badge badge-sky">Reference metadata only</span>
+            Metric labels and SQL expressions are validated as pure read-only expressions and framed strictly as untrusted reference metadata.
           </div>
-        </div>
-        <div id="ws-audit-status" class="ws-status-line" role="status"></div>
-        <div class="stats-table-wrap">
-          <table class="stats-table">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Action</th>
-                <th>Resource</th>
-                <th>Details</th>
-              </tr>
-            </thead>
-            <tbody id="ws-audit-tbody"></tbody>
-          </table>
-        </div>
-      </section>
+          <p id="ws-metrics-viewer-note" class="ws-status-line hidden" role="note">Read-only access: only admins and editors can add or delete metrics.</p>
+          <form id="ws-metric-form" class="metric-form mb-md" novalidate>
+            <div class="ws-inline-form">
+              <div class="form-group ws-grow"><label class="form-label" for="ws-metric-label">Label</label><input id="ws-metric-label" class="form-input" type="text" maxlength="80" required placeholder="e.g. Net Revenue"></div>
+              <div class="form-group ws-grow"><label class="form-label" for="ws-metric-slug">Slug</label><input id="ws-metric-slug" class="form-input font-mono" dir="ltr" type="text" maxlength="48" autocomplete="off" spellcheck="false" pattern="[a-z][a-z0-9_]*" required placeholder="net_revenue"></div>
+              <div class="form-group ws-num-field"><label class="form-label" for="ws-metric-unit">Unit</label><input id="ws-metric-unit" class="form-input" type="text" maxlength="24" placeholder="USD / %"></div>
+            </div>
+            <div class="ws-inline-form mt-sm">
+              <div class="form-group ws-grow"><label class="form-label" for="ws-metric-formula">Formula SQL (expression only)</label><input id="ws-metric-formula" class="form-input font-mono" dir="ltr" type="text" maxlength="240" spellcheck="false" required placeholder="SUM(mrr - refunds)"></div>
+              <div class="form-group ws-grow"><label class="form-label" for="ws-metric-desc">Description</label><input id="ws-metric-desc" class="form-input" type="text" maxlength="200" placeholder="Revenue after refunds"></div>
+              <button type="submit" id="ws-metric-add-btn" class="btn btn-primary">Add metric</button>
+            </div>
+            <span id="ws-metric-limit-hint" class="text-xs text-muted mt-sm hidden">Limit reached (25/25). Delete an unused metric to add another.</span>
+          </form>
+          <div id="ws-metrics-status" class="ws-status-line" role="status" aria-live="polite"></div>
+          <div class="stats-table-wrap">
+            <table class="stats-table">
+              <caption class="sr-only">Workspace semantic KPI metric definitions.</caption>
+              <thead><tr><th scope="col" data-i18n="ws_col_metric">Metric</th><th scope="col" data-i18n="ws_col_formula">Formula (SQL)</th><th scope="col" data-i18n="ws_col_unit">Unit</th><th scope="col" data-i18n="ws_col_desc">Description</th><th scope="col" class="ws-col-action" data-i18n="ws_col_action">Action</th></tr></thead>
+              <tbody id="ws-metrics-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
 
-      <!-- 6. Danger Zone — GDPR Account Data Deletion -->
-      <section id="ws-danger-section" class="card card-pad ws-danger-card" aria-labelledby="ws-danger-heading">
-        <h2 id="ws-danger-heading" class="ws-section-title ws-danger-title" data-i18n="ws_danger_title">Danger Zone — Delete All Account Data</h2>
-        <p class="ws-section-sub mb-md" data-i18n="ws_danger_sub">
-          Permanently deletes all your workspaces, API keys, jobs, reports, and transient files. This cannot be undone.
-        </p>
-        <form id="ws-delete-account-form" class="ws-inline-form">
-          <div class="form-group ws-grow">
-            <label class="form-label" for="ws-delete-confirm-input" data-i18n="ws_delete_type_label">Type DELETE to confirm</label>
-            <input id="ws-delete-confirm-input" class="form-input font-mono" dir="ltr" type="text" autocomplete="off" spellcheck="false" placeholder="DELETE">
+      <!-- TAB 5: DEVELOPERS -->
+      <div id="ws-panel-developers" class="tab-panel ws-tab-panel" role="tabpanel" aria-labelledby="ws-tab-btn-developers">
+        <section id="ws-apikeys-section" class="card card-pad" aria-labelledby="ws-keys-heading">
+          <div class="ws-section-head">
+            <div>
+              <h2 id="ws-keys-heading" class="ws-section-title" data-i18n="ws_keys_title">Scoped API Keys</h2>
+              <p class="ws-section-sub"><span data-i18n="ws_keys_sub_plain">Use least-privilege keys for CI or backend automation. Secrets are shown once.</span> (<code dir="ltr">auto_...</code>)</p>
+            </div>
+            <a href="/api/v1/openapi.json" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm ws-compare-plans-link">
+              <span data-i18n="ws_openapi_link">OpenAPI 3.1 spec</span>
+              <svg class="icon-dir" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>
+            </a>
           </div>
-          <button type="submit" id="ws-delete-account-btn" class="btn btn-danger" disabled data-i18n="ws_delete_btn">Delete all my data</button>
-        </form>
-        <div id="ws-delete-status" class="ws-status-line" role="status"></div>
-      </section>
+
+          <!-- One-time secret reveal panel -->
+          <div id="ws-secret-banner" class="ws-secret-banner hidden" role="alert">
+            <div>
+              <strong data-i18n="ws_secret_once_title">Copy your API key now — it will not be shown again</strong>
+              <p class="text-sm text-muted" data-i18n="ws_secret_once_desc">Store this secret in an environment variable or secret manager.</p>
+            </div>
+            <div class="ws-secret-row">
+              <code id="ws-secret-value" dir="ltr"></code>
+              <button type="button" id="ws-secret-copy-btn" class="btn btn-secondary btn-sm" data-i18n="btn_copy">Copy</button>
+              <button type="button" id="ws-secret-dismiss-btn" class="btn btn-ghost btn-sm" data-i18n="ws_dismiss">Dismiss</button>
+            </div>
+          </div>
+
+          <!-- Collapsible Quick Start (never uses real keys) -->
+          <details class="ws-ledger-details mb-md">
+            <summary class="ws-ledger-summary">
+              <span class="ws-ledger-chevron" aria-hidden="true">▸</span>
+              <span data-i18n="ws_keys_quickstart">Quick Start (curl &amp; Python)</span>
+              <span class="badge badge-slate ws-ledger-count">No real keys</span>
+            </summary>
+            <div class="ws-details-pad">
+              <div class="ws-quickstart-bar">
+                <div class="preview-mode-tabs" role="tablist" aria-label="Quick Start language">
+                  <button type="button" id="ws-qs-tab-curl" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="ws-qs-panel-curl" tabindex="0">curl</button>
+                  <button type="button" id="ws-qs-tab-python" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="ws-qs-panel-python" tabindex="-1">Python</button>
+                </div>
+                <button type="button" id="ws-qs-copy-btn" class="btn btn-secondary btn-sm" data-i18n="btn_copy">Copy</button>
+              </div>
+              <pre id="ws-qs-panel-curl" class="payload-json-pre mt-sm" dir="ltr" tabindex="0" role="tabpanel" aria-labelledby="ws-qs-tab-curl"><code>export AUTOLYSIS_API_KEY="auto_your_key_here"
+curl -sS https://autolysis.onrender.com/api/v1/usage \
+  -H "Authorization: Bearer $AUTOLYSIS_API_KEY"</code></pre>
+              <pre id="ws-qs-panel-python" class="payload-json-pre mt-sm" dir="ltr" tabindex="0" role="tabpanel" aria-labelledby="ws-qs-tab-python" hidden><code>import os, requests
+
+api_key = os.environ["AUTOLYSIS_API_KEY"]
+resp = requests.get(
+    "https://autolysis.onrender.com/api/v1/usage",
+    headers={"Authorization": f"Bearer {api_key}"},
+    timeout=15,
+)
+print(resp.json())</code></pre>
+              <p class="text-xs text-muted mt-sm" id="ws-qs-status" role="status" aria-live="polite"></p>
+            </div>
+          </details>
+
+          <form id="ws-key-form" class="ws-key-form">
+            <div class="ws-inline-form">
+              <div class="form-group ws-grow">
+                <label class="form-label" for="ws-key-name" data-i18n="ws_key_name_label">Key label</label>
+                <input id="ws-key-name" class="form-input" type="text" maxlength="80" required placeholder="e.g. Nightly ETL Bot">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="ws-key-workspace" data-i18n="ws_key_ws_label">Workspace (optional)</label>
+                <select id="ws-key-workspace" class="form-input">
+                  <option value="">All accessible workspaces</option>
+                </select>
+              </div>
+              <button type="submit" id="ws-key-create-btn" class="btn btn-primary" data-i18n="ws_key_create_btn">Generate key</button>
+            </div>
+            <fieldset class="ws-scopes-fieldset">
+              <legend class="form-label" data-i18n="ws_scopes_label">Scopes</legend>
+              <div class="ws-scopes-grid">
+                <label class="ws-scope-card"><input type="checkbox" name="ws-scope" value="read:reports" checked><span><strong dir="ltr">read:reports</strong><small data-i18n="ws_scope_read_desc">View workspaces, reports, usage, and audit logs</small></span></label>
+                <label class="ws-scope-card"><input type="checkbox" name="ws-scope" value="write:jobs"><span><strong dir="ltr">write:jobs</strong><small data-i18n="ws_scope_write_desc">Run/cancel analyses, manage connectors, KPIs, and revoke reports</small></span></label>
+                <label class="ws-scope-card"><input type="checkbox" name="ws-scope" value="admin:workspaces"><span><strong dir="ltr">admin:workspaces</strong><small data-i18n="ws_scope_admin_desc">Create workspaces, edit retention, and manage team members</small></span></label>
+              </div>
+            </fieldset>
+          </form>
+
+          <div id="ws-keys-status" class="ws-status-line" role="status"></div>
+          <div class="stats-table-wrap">
+            <table class="stats-table">
+              <caption class="sr-only">Scoped API keys for automated workspace access.</caption>
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="ws_col_label">Label</th>
+                  <th scope="col" data-i18n="ws_col_prefix">Prefix</th>
+                  <th scope="col" data-i18n="ws_col_scopes">Scopes</th>
+                  <th scope="col" data-i18n="ws_col_created">Created</th>
+                  <th scope="col" data-i18n="ws_keys_last_used">Last used</th>
+                  <th scope="col" data-i18n="ws_col_status">Status</th>
+                  <th scope="col" class="ws-col-action" data-i18n="ws_col_action">Action</th>
+                </tr>
+              </thead>
+              <tbody id="ws-keys-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- TAB 6: AUDIT & PRIVACY -->
+      <div id="ws-panel-audit" class="tab-panel ws-tab-panel" role="tabpanel" aria-labelledby="ws-tab-btn-audit">
+        <section id="ws-audit-section" class="card card-pad" aria-labelledby="ws-audit-heading">
+          <div class="ws-section-head">
+            <div>
+              <h2 id="ws-audit-heading" class="ws-section-title" data-i18n="ws_audit_title">Audit Trail</h2>
+              <p class="ws-section-sub" data-i18n="ws_audit_sub">Chronological record of workspace, key, and report lifecycle actions.</p>
+            </div>
+            <div class="ws-section-actions">
+              <div class="pricing-seg ws-audit-seg" role="group" aria-label="Audit log view">
+                <button type="button" id="ws-audit-view-personal" class="pricing-seg-btn active" aria-pressed="true" data-i18n="ws_audit_my_activity">My Activity</button>
+                <button type="button" id="ws-audit-view-workspace" class="pricing-seg-btn" aria-pressed="false" data-i18n="ws_audit_team_log">Workspace Log</button>
+              </div>
+              <label class="sr-only" for="ws-audit-limit">Audit log limit</label>
+              <select id="ws-audit-limit" class="lang-select" aria-label="Audit log limit">
+                <option value="25">25</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+              </select>
+              <button type="button" id="ws-audit-refresh-btn" class="btn btn-ghost btn-sm" data-i18n="ws_refresh">Refresh</button>
+            </div>
+          </div>
+          <p id="ws-audit-ws-note" class="text-xs text-muted mb-sm hidden" data-i18n="ws_audit_admin_note">Team-wide workspace audit logs require Owner or Admin role on the selected workspace.</p>
+          <div id="ws-audit-status" class="ws-status-line" role="status" aria-live="polite"></div>
+          <div class="stats-table-wrap">
+            <table class="stats-table">
+              <caption class="sr-only">Workspace audit trail showing time, action, resource, and details.</caption>
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="ws_col_time">Time</th>
+                  <th scope="col" data-i18n="ws_col_action_evt">Action</th>
+                  <th scope="col" data-i18n="ws_col_resource">Resource</th>
+                  <th scope="col" data-i18n="ws_col_details">Details</th>
+                </tr>
+              </thead>
+              <tbody id="ws-audit-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="ws-danger-section" class="card card-pad ws-danger-card mt-md" aria-labelledby="ws-danger-heading">
+          <h2 id="ws-danger-heading" class="ws-section-title ws-danger-title" data-i18n="ws_danger_title">Danger Zone — Delete All Account Data</h2>
+          <p class="ws-section-sub mb-md" data-i18n="ws_danger_sub">
+            Permanently deletes all your workspaces, API keys, jobs, reports, and transient files. This cannot be undone.
+          </p>
+          <form id="ws-delete-account-form" class="ws-inline-form">
+            <div class="form-group ws-grow">
+              <label class="form-label" for="ws-delete-confirm-input" data-i18n="ws_delete_type_label">Type DELETE to confirm</label>
+              <input id="ws-delete-confirm-input" class="form-input font-mono" dir="ltr" type="text" autocomplete="off" spellcheck="false" placeholder="DELETE">
+            </div>
+            <button type="submit" id="ws-delete-account-btn" class="btn btn-danger" disabled aria-describedby="ws-delete-hint" data-i18n="ws_delete_btn">Delete all my data</button>
+          </form>
+          <p id="ws-delete-hint" class="text-xs text-muted mt-sm">Disabled until you type <code dir="ltr">DELETE</code> exactly above.</p>
+          <div id="ws-delete-status" class="ws-status-line" role="status"></div>
+        </section>
+      </div>
 
     </div>
   </div>

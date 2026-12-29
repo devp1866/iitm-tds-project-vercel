@@ -106,22 +106,6 @@
             <div class="upload-title" id="upload-title" data-i18n="upload_title">Drop your dataset here</div>
             <div class="upload-sub" id="upload-sub" data-i18n="upload_sub">or click to browse your files</div>
 
-            <!-- File preview chip -->
-            <div id="file-preview" class="file-preview hidden">
-              <div class="file-preview-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
-                </svg>
-              </div>
-              <div class="file-preview-info">
-                <span id="preview-name" class="file-preview-name"></span>
-                <span id="preview-size" class="file-preview-size"></span>
-              </div>
-              <button id="remove-file-btn" type="button" class="remove-file-btn" title="Remove file" aria-label="Remove file">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-              </button>
-            </div>
-
             <div class="file-badges">
               <span class="badge badge-sky">CSV</span>
               <span class="badge badge-mint">TSV</span>
@@ -129,6 +113,22 @@
               <span class="badge badge-sky">Parquet</span>
               <span class="badge badge-mint">XLSX</span>
             </div>
+          </div>
+
+          <!-- File preview chip (sibling outside role="button" upload zone for valid ARIA/keyboard) -->
+          <div id="file-preview" class="file-preview hidden">
+            <div class="file-preview-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
+              </svg>
+            </div>
+            <div class="file-preview-info">
+              <span id="preview-name" class="file-preview-name"></span>
+              <span id="preview-size" class="file-preview-size"></span>
+            </div>
+            <button id="remove-file-btn" type="button" class="remove-file-btn" title="Remove file" aria-label="Remove file">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
           </div>
 
           <!-- Auto-clean toggle -->
@@ -243,7 +243,7 @@
   </section>
 
   <!-- ═══════════════════════════════════════ PROGRESS ════════════════════════ -->
-  <section id="progress-section" class="hidden section-padded" aria-live="polite" aria-label="Analysis progress">
+  <section id="progress-section" class="hidden section-padded" aria-label="Analysis progress">
     <div class="container-sm">
       <div class="progress-card progress-container">
         <div class="section-kicker mb-sm">PIPELINE ACTIVE</div>
@@ -289,7 +289,7 @@
           </div>
         </div>
 
-        <div class="progress-bar-wrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-wrap">
+        <div class="progress-bar-wrap" role="progressbar" aria-labelledby="progress-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-wrap">
           <div class="progress-bar" id="progress-bar" style="width:0%"></div>
         </div>
         <div class="progress-label" id="progress-label" aria-live="polite">Starting analysis...</div>
@@ -459,7 +459,7 @@
             </div>
             <span id="stats-currency-live" class="sr-only" role="status" aria-live="polite"></span>
           </div>
-          <div class="stats-table-wrap">
+          <div class="stats-table-wrap" tabindex="0" role="region" aria-label="Column statistics table">
             <table class="stats-table">
               <thead>
                 <tr>
@@ -686,7 +686,7 @@
             <span id="payload-copy-label" data-i18n="payload_copy_btn">Copy JSON</span>
           </button>
         </div>
-        <pre class="payload-json-pre" dir="ltr"><code id="payload-json-code"></code></pre>
+        <pre class="payload-json-pre" dir="ltr" tabindex="0" aria-label="Exact aggregate-only JSON payload sent to AI"><code id="payload-json-code"></code></pre>
       </div>
     </div>
     <div class="modal-footer">
@@ -710,7 +710,7 @@
     </div>
     <div class="modal-body">
       <div class="receipt-badge-box">
-        <img id="badge-preview-img" src="" alt="Autolysis verified analysis badge" class="receipt-badge-img">
+        <img id="badge-preview-img" alt="Autolysis verified analysis badge" class="receipt-badge-img">
         <a id="badge-receipt-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" data-i18n="badge_open_receipt">Open Receipt</a>
       </div>
       <div class="receipt-snippet">
@@ -718,14 +718,14 @@
           <span class="form-label">Markdown</span>
           <button type="button" class="btn btn-ghost btn-sm" onclick="copyBadgeSnippet('md')" data-i18n="btn_copy">Copy</button>
         </div>
-        <pre class="payload-json-pre receipt-pre" dir="ltr"><code id="badge-embed-md"></code></pre>
+        <pre class="payload-json-pre receipt-pre" dir="ltr" tabindex="0" aria-label="Markdown badge embed snippet"><code id="badge-embed-md"></code></pre>
       </div>
       <div class="receipt-snippet">
         <div class="receipt-snippet-head">
           <span class="form-label">HTML</span>
           <button type="button" class="btn btn-ghost btn-sm" onclick="copyBadgeSnippet('html')" data-i18n="btn_copy">Copy</button>
         </div>
-        <pre class="payload-json-pre receipt-pre" dir="ltr"><code id="badge-embed-html"></code></pre>
+        <pre class="payload-json-pre receipt-pre" dir="ltr" tabindex="0" aria-label="HTML badge embed snippet"><code id="badge-embed-html"></code></pre>
       </div>
     </div>
     <div class="modal-footer">
@@ -748,10 +748,10 @@
       </div>
     </div>
     <div class="chat-header-actions">
-      <div class="chat-model-badge" id="chat-model-badge" onclick="ChatModule.toggleAgentMode()" title="Click to switch between Fast &amp; Agent modes">
-        <span class="chat-model-dot" id="chat-model-dot"></span>
+      <button type="button" class="chat-model-badge" id="chat-model-badge" onclick="ChatModule.toggleAgentMode()" title="Click to switch between Fast &amp; Agent modes">
+        <span class="chat-model-dot" id="chat-model-dot" aria-hidden="true"></span>
         <span id="chat-mode-label">Fast</span>
-      </div>
+      </button>
       <button type="button" class="chat-icon-btn" id="chat-inspect-payload-btn" onclick="openPayloadModal(this)" title="What gets sent to AI?" aria-label="Inspect AI payload">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       </button>
@@ -769,7 +769,7 @@
   <div id="chat-mode-guide" class="chat-mode-guide" aria-label="AI chat mode comparison">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
       <strong style="color:var(--accent-sky);font-size:0.75rem;" data-i18n="chat_choose_style">Choose your reply style</strong>
-      <button type="button" onclick="ChatModule.toggleModeGuide()" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:0.72rem;" aria-label="Hide mode guide">Hide</button>
+      <button type="button" class="mode-guide-hide-btn" onclick="ChatModule.toggleModeGuide()" aria-label="Hide mode guide">Hide</button>
     </div>
     <div class="mode-guide-grid">
       <div class="mode-guide-card active" id="guide-card-fast">
@@ -825,7 +825,7 @@
     </div>
     <div class="chat-input-footer">
       <div class="chat-mode-toggle">
-        <label class="toggle-switch" style="transform:scale(0.75); transform-origin: center;">
+        <label class="toggle-switch">
           <input type="checkbox" id="agent-mode-toggle" aria-label="Toggle Local SQL Agent mode" onchange="ChatModule.setAgentMode(this.checked)">
           <span class="toggle-slider"></span>
         </label>
@@ -851,7 +851,7 @@
 </button>
 
 <!-- ═══════════════════════ COLUMN MODAL ══════════════════════════════════ -->
-<div id="column-modal-overlay" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="column-modal-title">
+<div id="column-modal-overlay" class="modal-overlay" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="column-modal-title">
   <div class="modal">
     <div class="modal-header">
       <h2 class="modal-title" id="column-modal-title">Column Analysis</h2>

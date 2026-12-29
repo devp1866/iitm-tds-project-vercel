@@ -230,6 +230,7 @@
     const avatar = document.getElementById('auth-avatar');
     const menuEmail = document.getElementById('auth-menu-email');
     const menuStatus = document.getElementById('auth-menu-status');
+    const menuUid = document.getElementById('auth-menu-uid');
     if (!openBtn || !signedInWrap) return;
 
     if (initialized) {
@@ -237,18 +238,24 @@
     }
     if (user) {
       const email = user.email || 'Account';
+      const uid = user.uid || '';
       openBtn.classList.add('hidden');
       signedInWrap.classList.remove('hidden');
       if (emailPill) emailPill.textContent = email;
       if (avatar) avatar.textContent = (email.trim()[0] || 'U').toUpperCase();
       if (menuEmail) menuEmail.textContent = email;
       if (menuStatus) menuStatus.textContent = user.emailVerified ? 'Verified account' : 'Signed in';
+      if (menuUid) {
+        menuUid.textContent = uid.length > 14 ? `${uid.slice(0, 6)}…${uid.slice(-4)}` : (uid || '—');
+        menuUid.title = uid;
+      }
     } else {
       openBtn.classList.remove('hidden');
       signedInWrap.classList.add('hidden');
       setMenuOpen(false);
       if (emailPill) emailPill.textContent = '';
       if (menuEmail) menuEmail.textContent = '';
+      if (menuUid) { menuUid.textContent = '—'; menuUid.title = ''; }
     }
     if (config.requireAuth && !user) {
       document.body.classList.add('auth-required');
@@ -429,6 +436,57 @@
     });
     document.getElementById('auth-signout-btn')?.addEventListener('click', performSignOut);
     document.getElementById('auth-signout-menu-btn')?.addEventListener('click', performSignOut);
+    document.getElementById('auth-copy-uid-btn')?.addEventListener('click', async () => {
+      const uid = user?.uid || '';
+      if (!uid) return;
+      const btn = document.getElementById('auth-copy-uid-btn');
+      const live = document.getElementById('auth-copy-uid-status');
+      let ok = false;
+      if (navigator.clipboard?.writeText) {
+        try { await navigator.clipboard.writeText(uid); ok = true; } catch {}
+      }
+      if (!ok) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = uid;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          ta.setSelectionRange(0, uid.length);
+          ok = Boolean(document.execCommand('copy'));
+          ta.remove();
+        } catch {}
+      }
+      if (btn) {
+        const label = window.I18N?.t ? I18N.t('auth_copy_uid') : 'Copy ID';
+        const copied = window.I18N?.t ? I18N.t('auth_uid_copied') : 'Copied';
+        btn.textContent = ok ? (copied && copied !== 'auth_uid_copied' ? copied : 'Copied') : 'Copy failed';
+        clearTimeout(btn._uidTimer);
+        btn._uidTimer = setTimeout(() => {
+          btn.textContent = label && label !== 'auth_copy_uid' ? label : 'Copy ID';
+        }, 1500);
+      }
+      if (live) {
+        live.textContent = '';
+        setTimeout(() => { live.textContent = ok ? 'User ID copied to clipboard.' : 'Could not copy User ID.'; }, 20);
+      }
+    });
+    document.getElementById('auth-user-menu')?.addEventListener('keydown', event => {
+      const items = Array.from(document.querySelectorAll('#auth-user-menu [role="menuitem"]'));
+      const idx = items.indexOf(document.activeElement);
+      if (!items.length) return;
+      if (event.key === 'ArrowDown') { event.preventDefault(); items[(idx + 1) % items.length].focus(); }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); items[(idx - 1 + items.length) % items.length].focus(); }
+      else if (event.key === 'Home') { event.preventDefault(); items[0].focus(); }
+      else if (event.key === 'End') { event.preventDefault(); items[items.length - 1].focus(); }
+      else if (event.key === 'Escape') {
+        event.preventDefault();
+        setMenuOpen(false);
+        document.getElementById('auth-user-btn')?.focus();
+      }
+    });
     document.getElementById('auth-pw-toggle')?.addEventListener('click', () => {
       const pw = document.getElementById('auth-password');
       const toggle = document.getElementById('auth-pw-toggle');

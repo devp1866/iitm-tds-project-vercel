@@ -9,16 +9,19 @@ in-memory fallback for zero-config local development and automated tests.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import uuid
 import structlog
 
 from models import db
+from services.sql_validator import validate_metric_expression
 from services.storage import storage_repo
 
 logger = structlog.get_logger()
@@ -105,6 +108,7 @@ _MEM_LOCK = threading.RLock()
 _MEM_STATE = {
     "workspaces": {},      # ws_id -> dict
     "members": {},         # (ws_id, user_id) -> dict
+    "invites": {},         # inv_id -> dict
     "api_keys": {},        # key_id -> dict
     "audit_events": [],    # list[dict]
     "usage": {},           # (owner_id, period_ym) -> dict
@@ -122,6 +126,7 @@ def reset_memory_repositories() -> None:
     with _MEM_LOCK:
         _MEM_STATE["workspaces"].clear()
         _MEM_STATE["members"].clear()
+        _MEM_STATE["invites"].clear()
         _MEM_STATE["api_keys"].clear()
         _MEM_STATE["audit_events"].clear()
         _MEM_STATE["usage"].clear()
@@ -360,6 +365,468 @@ class WorkspaceRepository:
         )
         return {"workspace_id": workspace_id, "retention_days": days, "region": region}
 
+    def list_members(self, workspace_id: str, actor_id: str) -> list[dict]:
+        if self.get_member_role(workspace_id, actor_id) is None:
+            raise PermissionError("Not a member of this workspace.")
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT user_id, role, invited_by, joined_at
+                    FROM autolysis_workspace_members
+                    WHERE workspace_id = %s
+                    ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'editor' THEN 2 ELSE 3 END, joined_at ASC
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            return [
+                {
+                    "workspace_id": workspace_id,
+                    "user_id": r[0],
+                    "role": r[1],
+                    "invited_by": r[2],
+                    "joined_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3]),
+                }
+                for r in rows
+            ]
+        rank = {"owner": 0, "admin": 1, "editor": 2, "viewer": 3}
+        with _MEM_LOCK:
+            items = [
+                dict(v) for (wid, _), v in _MEM_STATE["members"].items() if wid == workspace_id
+            ]
+        items.sort(key=lambda x: (rank.get(x.get("role", "viewer"), 9), x.get("joined_at", "")))
+        return items
+
+    def update_member_role(self, workspace_id: str, actor_id: str, target_user_id: str, role: str) -> dict:
+        if role not in VALID_ROLES or role == "owner":
+            raise ValueError("Member role must be 'admin', 'editor', or 'viewer'.")
+        actor_role = self.get_member_role(workspace_id, actor_id)
+        if actor_role not in {"owner", "admin"}:
+            raise PermissionError("Only workspace owners or admins can update member roles.")
+        target_role = self.get_member_role(workspace_id, target_user_id)
+        if target_role is None:
+            raise LookupError("Member not found in this workspace.")
+        if target_role == "owner":
+            raise PermissionError("Cannot change workspace owner's role; transfer ownership instead.")
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    "UPDATE autolysis_workspace_members SET role = %s WHERE workspace_id = %s AND user_id = %s",
+                    (role, workspace_id, target_user_id),
+                )
+        else:
+            with _MEM_LOCK:
+                _MEM_STATE["members"][(workspace_id, target_user_id)]["role"] = role
+        AuditRepository().log_event(
+            actor_id, "member.updated", "workspace", workspace_id,
+            workspace_id=workspace_id, metadata={"role": role},
+        )
+        return {"workspace_id": workspace_id, "user_id": target_user_id, "role": role}
+
+    def remove_member(self, workspace_id: str, actor_id: str, target_user_id: str) -> bool:
+        actor_role = self.get_member_role(workspace_id, actor_id)
+        if actor_role is None:
+            raise PermissionError("Not a member of this workspace.")
+        if actor_id != target_user_id and actor_role not in {"owner", "admin"}:
+            raise PermissionError("Only workspace owners or admins can remove other members.")
+        target_role = self.get_member_role(workspace_id, target_user_id)
+        if target_role is None:
+            return False
+        if target_role == "owner":
+            raise RuntimeError("Transfer ownership before leaving or removing the workspace owner.")
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                conn.execute(
+                    "DELETE FROM autolysis_workspace_members WHERE workspace_id = %s AND user_id = %s",
+                    (workspace_id, target_user_id),
+                )
+        else:
+            with _MEM_LOCK:
+                _MEM_STATE["members"].pop((workspace_id, target_user_id), None)
+        AuditRepository().log_event(
+            actor_id, "member.removed", "workspace", workspace_id,
+            workspace_id=workspace_id, metadata={"role": target_role},
+        )
+        return True
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WORKSPACE EMAIL INVITATIONS (Zero Enumeration, Hashed One-Time Tokens)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_INVITE_EMAIL_RE = re.compile(r"^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$")
+_INVITE_TTL_DAYS = 7
+_BETA_FREE_MAX_SEATS = 25
+
+
+def _normalize_invite_email(raw_email: str) -> str:
+    clean = str(raw_email or "").strip().lower()
+    if not clean or len(clean) > 320 or not _INVITE_EMAIL_RE.match(clean):
+        raise ValueError("Enter a valid email address.")
+    return clean
+
+
+def _public_invite(inv: dict, workspace_name: str | None = None) -> dict:
+    out = {
+        "id": inv["id"],
+        "workspace_id": inv["workspace_id"],
+        "email_normalized": inv["email_normalized"],
+        "role": inv["role"],
+        "status": inv["status"],
+        "expires_at": inv["expires_at"],
+        "created_at": inv["created_at"],
+    }
+    if workspace_name is not None:
+        out["workspace_name"] = workspace_name
+    return out
+
+
+class InviteRepository:
+    def _enforce_seat_limit(self, workspace_id: str, existing_pending_for_email: bool, conn=None) -> None:
+        billing_on = os.getenv("BILLING_ENABLED", "false").strip().lower() == "true"
+        limit = _BETA_FREE_MAX_SEATS
+        if billing_on:
+            tier = "free"
+            if conn is not None:
+                row = conn.execute("SELECT plan_tier FROM autolysis_workspaces WHERE id = %s", (workspace_id,)).fetchone()
+                if row:
+                    tier = row[0] or "free"
+            else:
+                with _MEM_LOCK:
+                    ws = _MEM_STATE["workspaces"].get(workspace_id)
+                    if ws:
+                        tier = ws.get("plan_tier") or "free"
+            seats = PLAN_LIMITS.get(tier, PLAN_LIMITS["free"]).get("seats_included")
+            if seats is None:
+                return
+            limit = int(seats)
+
+        if existing_pending_for_email:
+            return
+        now = _now_utc()
+        if conn is not None:
+            m_cnt = conn.execute("SELECT COUNT(*) FROM autolysis_workspace_members WHERE workspace_id = %s", (workspace_id,)).fetchone()[0]
+            i_cnt = conn.execute(
+                "SELECT COUNT(*) FROM autolysis_workspace_invites WHERE workspace_id = %s AND status = 'pending' AND expires_at > %s",
+                (workspace_id, now),
+            ).fetchone()[0]
+            used = int(m_cnt) + int(i_cnt)
+        else:
+            with _MEM_LOCK:
+                m_cnt = sum(1 for (wid, _) in _MEM_STATE["members"] if wid == workspace_id)
+                i_cnt = sum(
+                    1 for iv in _MEM_STATE["invites"].values()
+                    if iv["workspace_id"] == workspace_id and iv["status"] == "pending"
+                    and datetime.fromisoformat(iv["expires_at"]) > now
+                )
+                used = m_cnt + i_cnt
+        if used >= limit:
+            raise ValueError(f"Workspace seat limit reached ({used}/{limit}). Remove a member or upgrade your plan.")
+
+    def create_invite(self, workspace_id: str, actor_id: str, email: str, role: str) -> tuple[dict, str]:
+        actor_role = workspaces_repo.get_member_role(workspace_id, actor_id)
+        if actor_role not in {"owner", "admin"}:
+            raise PermissionError("Only workspace owners or admins can invite members.")
+        clean_role = str(role or "viewer").strip().lower()
+        if clean_role not in {"admin", "editor", "viewer"}:
+            raise ValueError("Invite role must be 'admin', 'editor', or 'viewer'.")
+        norm_email = _normalize_invite_email(email)
+        email_hash = _hash_secret(norm_email)
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = _hash_secret(raw_token)
+        now = _now_utc()
+        expires = now + timedelta(days=_INVITE_TTL_DAYS)
+        inv_id = f"inv_{uuid.uuid4().hex[:16]}"
+
+        pool = db._get_postgres_pool()
+        ws_name = "Workspace"
+        if pool:
+            with pool.connection() as conn:
+                ws_row = conn.execute("SELECT name FROM autolysis_workspaces WHERE id = %s", (workspace_id,)).fetchone()
+                if not ws_row:
+                    raise LookupError("Workspace not found.")
+                ws_name = ws_row[0]
+                existing = conn.execute(
+                    "SELECT id FROM autolysis_workspace_invites WHERE workspace_id = %s AND email_normalized = %s AND status = 'pending'",
+                    (workspace_id, norm_email),
+                ).fetchone()
+                self._enforce_seat_limit(workspace_id, existing_pending_for_email=existing is not None, conn=conn)
+                if existing:
+                    inv_id = existing[0]
+                    conn.execute(
+                        """
+                        UPDATE autolysis_workspace_invites
+                        SET role = %s, token_hash = %s, invited_by = %s, expires_at = %s, created_at = %s
+                        WHERE id = %s
+                        """,
+                        (clean_role, token_hash, actor_id, expires, now, inv_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO autolysis_workspace_invites
+                            (id, workspace_id, email_normalized, email_hash, role, token_hash, invited_by, status, expires_at, created_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, 'pending', %s, %s)
+                        """,
+                        (inv_id, workspace_id, norm_email, email_hash, clean_role, token_hash, actor_id, expires, now),
+                    )
+        else:
+            with _MEM_LOCK:
+                ws = _MEM_STATE["workspaces"].get(workspace_id)
+                if not ws:
+                    raise LookupError("Workspace not found.")
+                ws_name = ws["name"]
+                existing = next(
+                    (
+                        iv for iv in _MEM_STATE["invites"].values()
+                        if iv["workspace_id"] == workspace_id and iv["email_normalized"] == norm_email and iv["status"] == "pending"
+                    ),
+                    None,
+                )
+                self._enforce_seat_limit(workspace_id, existing_pending_for_email=existing is not None, conn=None)
+                if existing:
+                    inv_id = existing["id"]
+                _MEM_STATE["invites"][inv_id] = {
+                    "id": inv_id,
+                    "workspace_id": workspace_id,
+                    "email_normalized": norm_email,
+                    "email_hash": email_hash,
+                    "role": clean_role,
+                    "token_hash": token_hash,
+                    "invited_by": actor_id,
+                    "status": "pending",
+                    "expires_at": expires.isoformat(),
+                    "created_at": now.isoformat(),
+                    "accepted_by": None,
+                    "accepted_at": None,
+                }
+
+        public = {
+            "id": inv_id,
+            "workspace_id": workspace_id,
+            "workspace_name": ws_name,
+            "email_normalized": norm_email,
+            "role": clean_role,
+            "status": "pending",
+            "expires_at": expires.isoformat(),
+            "created_at": now.isoformat(),
+        }
+        AuditRepository().log_event(
+            actor_id, "invite.created", "invite", inv_id,
+            workspace_id=workspace_id, metadata={"role": clean_role},
+        )
+        return public, raw_token
+
+    def list_invites(self, workspace_id: str, actor_id: str) -> list[dict]:
+        if workspaces_repo.get_member_role(workspace_id, actor_id) not in {"owner", "admin"}:
+            raise PermissionError("Only workspace owners or admins can view workspace invitations.")
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, workspace_id, email_normalized, role, status, expires_at, created_at
+                    FROM autolysis_workspace_invites
+                    WHERE workspace_id = %s AND status = 'pending' AND expires_at > %s
+                    ORDER BY created_at DESC
+                    """,
+                    (workspace_id, now),
+                ).fetchall()
+            return [
+                {
+                    "id": r[0], "workspace_id": r[1], "email_normalized": r[2], "role": r[3],
+                    "status": r[4],
+                    "expires_at": r[5].isoformat() if hasattr(r[5], "isoformat") else str(r[5]),
+                    "created_at": r[6].isoformat() if hasattr(r[6], "isoformat") else str(r[6]),
+                }
+                for r in rows
+            ]
+        with _MEM_LOCK:
+            return [
+                _public_invite(iv)
+                for iv in sorted(_MEM_STATE["invites"].values(), key=lambda x: x["created_at"], reverse=True)
+                if iv["workspace_id"] == workspace_id
+                and iv["status"] == "pending"
+                and datetime.fromisoformat(iv["expires_at"]) > now
+            ]
+
+    def revoke_invite(self, workspace_id: str, actor_id: str, invite_id: str) -> bool:
+        if workspaces_repo.get_member_role(workspace_id, actor_id) not in {"owner", "admin"}:
+            raise PermissionError("Only workspace owners or admins can revoke invitations.")
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                cur = conn.execute(
+                    "UPDATE autolysis_workspace_invites SET status = 'revoked' WHERE id = %s AND workspace_id = %s AND status = 'pending'",
+                    (invite_id, workspace_id),
+                )
+                updated = cur.rowcount > 0
+        else:
+            with _MEM_LOCK:
+                iv = _MEM_STATE["invites"].get(invite_id)
+                updated = bool(iv and iv["workspace_id"] == workspace_id and iv["status"] == "pending")
+                if updated:
+                    iv["status"] = "revoked"
+        if updated:
+            AuditRepository().log_event(actor_id, "invite.revoked", "invite", invite_id, workspace_id=workspace_id)
+        return updated
+
+    def list_pending_for_email(self, email: str) -> list[dict]:
+        norm_email = _normalize_invite_email(email)
+        email_hash = _hash_secret(norm_email)
+        now = _now_utc()
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT i.id, i.workspace_id, w.name, i.email_normalized, i.role, i.status, i.expires_at, i.created_at
+                    FROM autolysis_workspace_invites i
+                    JOIN autolysis_workspaces w ON w.id = i.workspace_id
+                    WHERE i.email_hash = %s AND i.email_normalized = %s AND i.status = 'pending' AND i.expires_at > %s
+                    ORDER BY i.created_at DESC
+                    """,
+                    (email_hash, norm_email, now),
+                ).fetchall()
+            return [
+                {
+                    "id": r[0], "workspace_id": r[1], "workspace_name": r[2], "email_normalized": r[3],
+                    "role": r[4], "status": r[5],
+                    "expires_at": r[6].isoformat() if hasattr(r[6], "isoformat") else str(r[6]),
+                    "created_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+                }
+                for r in rows
+            ]
+        with _MEM_LOCK:
+            out = []
+            for iv in _MEM_STATE["invites"].values():
+                if (
+                    iv["email_hash"] == email_hash
+                    and iv["email_normalized"] == norm_email
+                    and iv["status"] == "pending"
+                    and datetime.fromisoformat(iv["expires_at"]) > now
+                ):
+                    ws = _MEM_STATE["workspaces"].get(iv["workspace_id"])
+                    if ws:
+                        out.append(_public_invite(iv, workspace_name=ws["name"]))
+            out.sort(key=lambda x: x["created_at"], reverse=True)
+            return out
+
+    def accept_invite(
+        self,
+        user_id: str,
+        user_email: str,
+        raw_token: str | None = None,
+        invite_id: str | None = None,
+    ) -> dict:
+        norm_email = _normalize_invite_email(user_email)
+        if not raw_token and not invite_id:
+            raise ValueError("Provide either an invitation token or invite_id.")
+        now = _now_utc()
+        token_hash = _hash_secret(raw_token.strip()) if raw_token else None
+
+        pool = db._get_postgres_pool()
+        if pool:
+            with pool.connection() as conn:
+                if token_hash:
+                    row = conn.execute(
+                        """
+                        UPDATE autolysis_workspace_invites
+                        SET status = 'accepted', accepted_by = %s, accepted_at = %s
+                        WHERE token_hash = %s AND status = 'pending' AND expires_at > %s AND email_normalized = %s
+                        RETURNING id, workspace_id, role, invited_by
+                        """,
+                        (user_id, now, token_hash, now, norm_email),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        """
+                        UPDATE autolysis_workspace_invites
+                        SET status = 'accepted', accepted_by = %s, accepted_at = %s
+                        WHERE id = %s AND status = 'pending' AND expires_at > %s AND email_normalized = %s
+                        RETURNING id, workspace_id, role, invited_by
+                        """,
+                        (user_id, now, invite_id, now, norm_email),
+                    ).fetchone()
+                if not row:
+                    raise PermissionError("Invitation is invalid, expired, revoked, or belongs to a different email address.")
+                inv_id, ws_id, role, inv_by = row
+                conn.execute(
+                    """
+                    INSERT INTO autolysis_workspace_members (workspace_id, user_id, role, invited_by, joined_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (workspace_id, user_id) DO NOTHING
+                    """,
+                    (ws_id, user_id, role, inv_by, now),
+                )
+        else:
+            with _MEM_LOCK:
+                target = None
+                if token_hash:
+                    for iv in _MEM_STATE["invites"].values():
+                        if secrets.compare_digest(iv["token_hash"], token_hash):
+                            target = iv
+                            break
+                else:
+                    target = _MEM_STATE["invites"].get(invite_id)
+                if (
+                    not target
+                    or target["status"] != "pending"
+                    or datetime.fromisoformat(target["expires_at"]) <= now
+                    or target["email_normalized"] != norm_email
+                ):
+                    raise PermissionError("Invitation is invalid, expired, revoked, or belongs to a different email address.")
+                target["status"] = "accepted"
+                target["accepted_by"] = user_id
+                target["accepted_at"] = now.isoformat()
+                inv_id, ws_id, role, inv_by = target["id"], target["workspace_id"], target["role"], target["invited_by"]
+                if (ws_id, user_id) not in _MEM_STATE["members"]:
+                    _MEM_STATE["members"][(ws_id, user_id)] = {
+                        "workspace_id": ws_id,
+                        "user_id": user_id,
+                        "role": role,
+                        "invited_by": inv_by,
+                        "joined_at": now.isoformat(),
+                    }
+
+        AuditRepository().log_event(
+            user_id, "invite.accepted", "invite", inv_id,
+            workspace_id=ws_id, metadata={"role": role},
+        )
+        return {"invite_id": inv_id, "workspace_id": ws_id, "role": role, "status": "accepted"}
+
+    def decline_invite(self, invite_id: str, user_id: str, user_email: str) -> bool:
+        norm_email = _normalize_invite_email(user_email)
+        pool = db._get_postgres_pool()
+        ws_id = None
+        if pool:
+            with pool.connection() as conn:
+                row = conn.execute(
+                    """
+                    UPDATE autolysis_workspace_invites
+                    SET status = 'revoked'
+                    WHERE id = %s AND email_normalized = %s AND status = 'pending'
+                    RETURNING workspace_id
+                    """,
+                    (invite_id, norm_email),
+                ).fetchone()
+                updated = row is not None
+                ws_id = row[0] if row else None
+        else:
+            with _MEM_LOCK:
+                iv = _MEM_STATE["invites"].get(invite_id)
+                updated = bool(iv and iv["status"] == "pending" and iv["email_normalized"] == norm_email)
+                if updated:
+                    iv["status"] = "revoked"
+                    ws_id = iv["workspace_id"]
+        if updated:
+            AuditRepository().log_event(user_id, "invite.declined", "invite", invite_id, workspace_id=ws_id)
+        return updated
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # SCOPED API KEY REPOSITORY
@@ -478,28 +945,82 @@ class ApiKeyRepository:
 
     def revoke_key(self, key_id: str, owner_id: str) -> bool:
         now = _now_utc()
+        ws_id = None
         pool = db._get_postgres_pool()
         if pool:
             with pool.connection() as conn:
-                res = conn.execute(
-                    "UPDATE autolysis_api_keys SET revoked_at = %s WHERE id = %s AND owner_id = %s AND revoked_at IS NULL",
+                row = conn.execute(
+                    "UPDATE autolysis_api_keys SET revoked_at = %s WHERE id = %s AND owner_id = %s AND revoked_at IS NULL RETURNING workspace_id",
                     (now, key_id, owner_id),
-                )
-                updated = res.rowcount > 0
+                ).fetchone()
+                updated = row is not None
+                ws_id = row[0] if row else None
         else:
             with _MEM_LOCK:
                 item = _MEM_STATE["api_keys"].get(key_id)
                 updated = bool(item and item.get("owner_id") == owner_id and item.get("revoked_at") is None)
                 if updated:
                     item["revoked_at"] = now.isoformat()
+                    ws_id = item.get("workspace_id")
         if updated:
-            AuditRepository().log_event(owner_id, "api_key.revoked", "api_key", key_id)
+            AuditRepository().log_event(owner_id, "api_key.revoked", "api_key", key_id, workspace_id=ws_id)
         return updated
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # AUDIT & USAGE REPOSITORIES
 # ─────────────────────────────────────────────────────────────────────────────
+
+_WORKSPACE_AUDIT_ACTION_ALLOWLIST = frozenset({
+    "workspace.created",
+    "workspace.retention_updated",
+    "workspace.ownership_transferred",
+    "member.updated",
+    "member.removed",
+    "invite.created",
+    "invite.accepted",
+    "invite.revoked",
+    "invite.declined",
+    "api_key.created",
+    "api_key.revoked",
+    "metric.upserted",
+    "metric.deleted",
+    "connector.created",
+    "connector.deleted",
+    "connector.tested",
+    "report.revoked",
+    "schedule.triggered",
+})
+
+_AUDIT_SAFE_META_KEYS = frozenset({
+    "name", "role", "retention_days", "region", "kind", "label",
+    "scopes", "delivered", "affected_reports_count", "status",
+})
+
+
+def _sanitize_workspace_audit_metadata(metadata: dict | None) -> dict:
+    if not isinstance(metadata, dict):
+        return {}
+    clean: dict = {}
+    for k, v in metadata.items():
+        if k in _AUDIT_SAFE_META_KEYS:
+            if isinstance(v, (bool, int, float)) or v is None:
+                clean[k] = v
+            elif isinstance(v, list):
+                clean[k] = [str(item)[:48] for item in v[:10]]
+            else:
+                clean[k] = str(v)[:120]
+    return clean
+
+
+def _pseudonymize_actor(owner_id: str) -> str:
+    pepper = (
+        os.getenv("AUDIT_PSEUDONYM_PEPPER", "").strip()
+        or os.getenv("SECRET_KEY", "").strip()
+        or "autolysis-ephemeral-audit-pepper"
+    )
+    digest = hmac.new(pepper.encode("utf-8"), str(owner_id).encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    return f"deleted_{digest}"
 
 class AuditRepository:
     def log_event(
@@ -543,8 +1064,48 @@ class AuditRepository:
                     del _MEM_STATE["audit_events"][:200]
         return event
 
-    def list_events(self, actor_id: str, limit: int = 50) -> list[dict]:
+    def list_events(
+        self,
+        actor_id: str,
+        limit: int = 50,
+        view: str = "personal",
+        workspace_id: str | None = None,
+    ) -> list[dict]:
         lim = max(1, min(200, int(limit)))
+        if view == "workspace":
+            if not workspace_id:
+                raise ValueError("workspace_id is required when view=workspace.")
+            allowed_actions = sorted(_WORKSPACE_AUDIT_ACTION_ALLOWLIST)
+            pool = db._get_postgres_pool()
+            if pool:
+                with pool.connection() as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT id, actor_id, workspace_id, action, resource_type, resource_id, metadata, created_at
+                        FROM autolysis_audit_events
+                        WHERE workspace_id = %s AND action = ANY(%s)
+                        ORDER BY created_at DESC
+                        LIMIT %s
+                        """,
+                        (workspace_id, allowed_actions, lim),
+                    ).fetchall()
+                return [
+                    {
+                        "id": r[0], "actor_id": r[1], "workspace_id": r[2], "action": r[3],
+                        "resource_type": r[4], "resource_id": r[5],
+                        "metadata": _sanitize_workspace_audit_metadata(r[6]),
+                        "created_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+                    }
+                    for r in rows
+                ]
+            with _MEM_LOCK:
+                matching = [
+                    {**e, "metadata": _sanitize_workspace_audit_metadata(e.get("metadata"))}
+                    for e in reversed(_MEM_STATE["audit_events"])
+                    if e.get("workspace_id") == workspace_id and e.get("action") in _WORKSPACE_AUDIT_ACTION_ALLOWLIST
+                ]
+                return matching[:lim]
+
         pool = db._get_postgres_pool()
         if pool:
             with pool.connection() as conn:
@@ -725,8 +1286,10 @@ def revoke_report(job_id: str, owner_id: str) -> bool:
 
 
 def delete_user_data(owner_id: str) -> dict:
-    """Delete all persistent and transient resources owned by `owner_id`."""
-    deleted = {"workspaces": 0, "api_keys": 0, "jobs": 0, "reports": 0}
+    """Delete all persistent and transient resources owned by `owner_id` (Postgres, Redis, memory, S3)."""
+    deleted = {"workspaces": 0, "api_keys": 0, "jobs": 0, "reports": 0, "connectors": 0, "metrics": 0}
+    pseudo_id = _pseudonymize_actor(owner_id)
+    pg_job_ids: set[str] = set()
     pool = db._get_postgres_pool()
     if pool:
         with pool.connection() as conn:
@@ -737,6 +1300,7 @@ def delete_user_data(owner_id: str) -> dict:
             job_rows = conn.execute(
                 "SELECT id FROM autolysis_jobs WHERE owner_id = %s", (owner_id,)
             ).fetchall()
+            pg_job_ids = {str(jid) for (jid,) in job_rows}
             r1 = conn.execute("DELETE FROM autolysis_reports WHERE owner_id = %s", (owner_id,))
             r2 = conn.execute("DELETE FROM autolysis_jobs WHERE owner_id = %s", (owner_id,))
             r3 = conn.execute("DELETE FROM autolysis_api_keys WHERE owner_id = %s", (owner_id,))
@@ -747,6 +1311,18 @@ def delete_user_data(owner_id: str) -> dict:
             conn.execute("DELETE FROM autolysis_subscriptions WHERE owner_id = %s", (owner_id,))
             r_conn = conn.execute("DELETE FROM autolysis_connectors WHERE owner_id = %s", (owner_id,))
             r_met = conn.execute("DELETE FROM autolysis_metric_definitions WHERE created_by = %s", (owner_id,))
+            conn.execute("UPDATE autolysis_workspace_invites SET invited_by = %s WHERE invited_by = %s", (pseudo_id, owner_id))
+            conn.execute("UPDATE autolysis_workspace_invites SET accepted_by = %s WHERE accepted_by = %s", (pseudo_id, owner_id))
+            conn.execute("DELETE FROM autolysis_audit_events WHERE actor_id = %s AND workspace_id IS NULL", (owner_id,))
+            conn.execute(
+                """
+                UPDATE autolysis_audit_events
+                SET actor_id = %s,
+                    metadata = COALESCE(metadata, '{}'::jsonb) - 'email' - 'recipient_email' - 'target_email' - 'email_normalized'
+                WHERE actor_id = %s AND workspace_id IS NOT NULL
+                """,
+                (pseudo_id, owner_id),
+            )
             deleted["reports"] = r1.rowcount
             deleted["jobs"] = r2.rowcount
             deleted["api_keys"] = r3.rowcount
@@ -755,7 +1331,7 @@ def delete_user_data(owner_id: str) -> dict:
             deleted["metrics"] = r_met.rowcount
         keys_to_delete = {
             (row[1] or f"reports/{row[0]}.parquet") for row in report_keys
-        } | {f"reports/{jid}.parquet" for (jid,) in job_rows}
+        } | {f"reports/{jid}.parquet" for jid in pg_job_ids}
         for obj_key in keys_to_delete:
             try:
                 storage_repo.delete_object(obj_key)
@@ -791,6 +1367,13 @@ def delete_user_data(owner_id: str) -> dict:
                 deleted["workspaces"] += 1
             for mkey in [k for k in _MEM_STATE["members"] if k[0] in owned_ws or k[1] == owner_id]:
                 _MEM_STATE["members"].pop(mkey, None)
+            for iid in [k for k, v in _MEM_STATE["invites"].items() if v.get("workspace_id") in owned_ws]:
+                _MEM_STATE["invites"].pop(iid, None)
+            for iv in _MEM_STATE["invites"].values():
+                if iv.get("invited_by") == owner_id:
+                    iv["invited_by"] = pseudo_id
+                if iv.get("accepted_by") == owner_id:
+                    iv["accepted_by"] = pseudo_id
             for ukey in [k for k in _MEM_STATE["usage"] if k[0] == owner_id]:
                 _MEM_STATE["usage"].pop(ukey, None)
             _MEM_STATE["subscriptions"].pop(owner_id, None)
@@ -809,21 +1392,83 @@ def delete_user_data(owner_id: str) -> dict:
             ]
             for mk in met_keys:
                 _MEM_STATE["metrics"].pop(mk, None)
-            _MEM_STATE["audit_events"] = [
-                ev for ev in _MEM_STATE["audit_events"] if ev.get("actor_id") != owner_id
-            ]
+            kept_events = []
+            for ev in _MEM_STATE["audit_events"]:
+                if ev.get("actor_id") != owner_id:
+                    kept_events.append(ev)
+                elif ev.get("workspace_id") is not None:
+                    meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+                    clean_meta = {
+                        k: v for k, v in meta.items()
+                        if k not in {"email", "recipient_email", "target_email", "email_normalized"}
+                    }
+                    kept_events.append({**ev, "actor_id": pseudo_id, "metadata": clean_meta})
+            _MEM_STATE["audit_events"] = kept_events
             deleted["connectors"] = len(conn_ids)
             deleted["metrics"] = len(met_keys)
-        client = db._get_transient_redis()
-        deleted["redis_erased"] = False
-        if client is None:
-            deleted["redis_erased"] = True
 
-    AuditRepository().log_event(owner_id, "account.data_deleted", "user", owner_id, metadata=deleted)
+    # Always erase transient Redis records & queued upload blobs (even when Postgres is active).
+    client = db._get_transient_redis()
+    if client is None:
+        deleted["redis_erased"] = True
+    else:
+        try:
+            owned_job_ids: set[str] = set(pg_job_ids)
+            for pattern, prefix, kind in (
+                ("autolysis:phase1:reports:*", "autolysis:phase1:reports:", "reports"),
+                ("autolysis:phase1:jobs:*", "autolysis:phase1:jobs:", "jobs"),
+            ):
+                batch: list[str] = []
+
+                def _flush(keys: list[str], pfx: str = prefix, knd: str = kind) -> None:
+                    if not keys:
+                        return
+                    values = client.mget(keys)
+                    for rkey, raw in zip(keys, values):
+                        if not raw:
+                            continue
+                        try:
+                            rec = json.loads(raw)
+                        except (TypeError, ValueError):
+                            continue
+                        if not isinstance(rec, dict) or rec.get("owner_id") != owner_id:
+                            continue
+                        jid = rkey.removeprefix(pfx)
+                        owned_job_ids.add(jid)
+                        client.delete(rkey)
+                        if knd == "reports":
+                            tok = rec.get("share_token")
+                            if tok:
+                                client.delete(db._key("tokens", tok))
+                            obj_key = rec.get("parquet_object_key") or f"reports/{jid}.parquet"
+                            try:
+                                storage_repo.delete_object(obj_key)
+                            except Exception as exc:
+                                logger.warning("storage_delete_failed", key=obj_key, error=str(exc)[:120])
+                            deleted["reports"] += 1
+                        else:
+                            deleted["jobs"] += 1
+
+                for rkey in client.scan_iter(match=pattern, count=200):
+                    batch.append(rkey)
+                    if len(batch) >= 100:
+                        _flush(batch)
+                        batch.clear()
+                _flush(batch)
+
+            for jid in owned_job_ids:
+                client.delete(f"autolysis:phase1:upload:{jid}")
+            deleted["redis_erased"] = True
+        except Exception as exc:
+            logger.warning("redis_erasure_failed", error=str(exc)[:120])
+            deleted["redis_erased"] = False
+
+    AuditRepository().log_event(pseudo_id, "account.data_deleted", "user", pseudo_id, metadata=deleted)
     return deleted
 
 
 workspaces_repo = WorkspaceRepository()
+invites_repo = InviteRepository()
 api_keys_repo = ApiKeyRepository()
 audit_repo = AuditRepository()
 usage_repo = UsageRepository()
@@ -836,10 +1481,6 @@ usage_repo = UsageRepository()
 MAX_METRICS_PER_WORKSPACE = 25
 VALID_CONNECTOR_KINDS = {"google_sheets", "postgres_ro", "stripe_ro"}
 _METRIC_SLUG_RE = __import__("re").compile(r"^[a-z][a-z0-9_]{0,47}$")
-_FORBIDDEN_FORMULA_RE = __import__("re").compile(
-    r";|\b(drop|delete|insert|update|alter|create|copy|attach|load|install|pragma|grant|revoke)\b|--|/\*",
-    __import__("re").IGNORECASE,
-)
 
 
 def _strip_ctrl(val: str, max_len: int) -> str:
@@ -899,8 +1540,7 @@ class MetricDictionaryRepository:
         clean_unit = _strip_ctrl(unit, 24)
         if not clean_label or not clean_formula:
             raise ValueError("label and formula_sql are required.")
-        if _FORBIDDEN_FORMULA_RE.search(clean_formula):
-            raise ValueError("formula_sql must be a pure expression (no DDL/DML/comments/semicolons).")
+        clean_formula = validate_metric_expression(clean_formula, max_length=240)
 
         existing = self.list_metrics(workspace_id, actor_id)
         if len(existing) >= MAX_METRICS_PER_WORKSPACE and not any(m["slug"] == clean_slug for m in existing):

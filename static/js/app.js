@@ -335,13 +335,17 @@ window.addEventListener('autolysis:auth-changed', event => {
     currentResults = null;
     _lastSubmittedPreview = null;
     _lastSubmittedFile = null;
+    if (window.AUTOLYSIS_CONFIG) window.AUTOLYSIS_CONFIG.unbrandedExports = false;
+    if (window.CurrencyPreset?.set) window.CurrencyPreset.set('SOURCE');
     if (window.ChatModule?.reset) window.ChatModule.reset();
     document.getElementById('chat-fab')?.classList.add('hidden');
     document.getElementById('open-badge-btn')?.classList.add('hidden');
     const newSessBtn = document.getElementById('new-session-btn');
     if (newSessBtn) newSessBtn.style.display = 'none';
-    if (window.history?.replaceState) window.history.replaceState(null, '', '/');
-    setSection('hero');
+    if (window.history?.replaceState && (window.location.pathname === '/' || new URLSearchParams(window.location.search).has('job'))) {
+      window.history.replaceState(null, '', '/');
+    }
+    if (window.location.pathname === '/') setSection('hero');
   }
   if (event.detail?.interactive && nextUid && event.detail?.user?.email) {
     toast('success', 'Signed in', `Welcome, ${event.detail.user.email}`);
@@ -1583,7 +1587,7 @@ window.CurrencyPreset = {
     }
   },
   isMonetaryColumn(name) {
-    return /(price|cost|rev|revenue|amount|mrr|arr|sales|total|fee|spend|budget|salary|income|profit|pay|usd|inr|eur|aed|sar|brl|₹|\$|€|المبيعات|مبيعات|बिक्री|लागत|मूल्य)/i.test(String(name || ''));
+    return /(?:^|_)(price|cost|rev|revenue|amount|mrr|arr|sales|fee|spend|budget|salary|income|profit|usd|inr|eur|aed|sar|brl)(?:_|$)|[₹$€]|(المبيعات|مبيعات|बिक्री|लागत|मूल्य)/i.test(String(name || ''));
   },
   format(val) {
     if (typeof val !== 'number' || !Number.isFinite(val)) return '—';
@@ -1841,8 +1845,10 @@ async function fetchAndShowResult(jobId) {
     toast('success', 'Analysis complete!', `${data.filename} has been analyzed.`);
   } catch (err) {
     toast('error', 'Failed to load results', err.message);
-    if (window.history?.replaceState) window.history.replaceState(null, '', '/');
-    setSection('hero');
+    if (window.history?.replaceState && (window.location.pathname === '/' || new URLSearchParams(window.location.search).has('job'))) {
+      window.history.replaceState(null, '', '/');
+    }
+    if (window.location.pathname === '/') setSection('hero');
   }
 }
 
@@ -2088,6 +2094,8 @@ function startNewSession() {
   currentResults = null;
   _lastSubmittedPreview = null;
   _lastSubmittedFile = null;
+  if (window.AUTOLYSIS_CONFIG) window.AUTOLYSIS_CONFIG.unbrandedExports = false;
+  if (window.CurrencyPreset?.set) window.CurrencyPreset.set('SOURCE');
   _setExportMenuOpen(false);
   clearInterval(pollInterval);
   document.getElementById('chat-fab')?.classList.add('hidden');
