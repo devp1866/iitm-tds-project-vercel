@@ -65,13 +65,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
 
   <!-- Styles -->
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
 
-  <!-- External Libraries (deferred so they don't block paint) -->
-  <script src="https://cdn.plot.ly/plotly-2.32.0.min.js" defer></script>
+  <!-- External Libraries (Plotly is lazy-loaded when charts render to keep landing LCP fast) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.2/marked.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/4.2.1/jspdf.umd.min.js" integrity="sha512-plOdviVmws4Y3JAvbnpfKb2hVxKM1lCwsi3vmElYRj+tiDLffZ4FVUj5a8vyKJ9pIgl8JCAHEJ4D1iUKBecswg==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
@@ -117,7 +116,7 @@
       <span class="nav-logo-text">Autolysis</span>
     </a>
 
-    <div class="nav-tabs" role="list">
+    <div class="nav-tabs">
       <a href="/" class="nav-link {% if request.path == '/' %}active{% endif %}" {% if request.path == '/' %}aria-current="page"{% endif %} data-i18n="nav_home">Home</a>
       <a href="/workspace" class="nav-link {% if request.path == '/workspace' %}active{% endif %}" {% if request.path == '/workspace' %}aria-current="page"{% endif %} data-i18n="nav_workspace">Workspace</a>
       <a href="/pricing" class="nav-link {% if request.path == '/pricing' %}active{% endif %}" {% if request.path == '/pricing' %}aria-current="page"{% endif %} data-i18n="nav_pricing">Pricing</a>

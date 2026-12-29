@@ -413,6 +413,30 @@
     return _applyHindiAxisTicks(withRtl, traces, chartType);
   }
 
+  // Lazy-load Plotly only when charts actually render (~1.1 MB saved on landing LCP)
+  const PLOTLY_CDN_URL = 'https://cdn.plot.ly/plotly-2.32.0.min.js';
+  let _plotlyPromise = null;
+  function ensurePlotly() {
+    if (window.Plotly) return Promise.resolve(window.Plotly);
+    if (_plotlyPromise) return _plotlyPromise;
+    _plotlyPromise = new Promise((resolve, reject) => {
+      const existing = document.querySelector('script[src="' + PLOTLY_CDN_URL + '"]');
+      if (existing) {
+        existing.addEventListener('load', () => resolve(window.Plotly), { once: true });
+        existing.addEventListener('error', () => { _plotlyPromise = null; reject(new Error('Plotly failed to load')); }, { once: true });
+        return;
+      }
+      const s = document.createElement('script');
+      s.src = PLOTLY_CDN_URL;
+      s.async = true;
+      s.onload = () => resolve(window.Plotly);
+      s.onerror = () => { _plotlyPromise = null; reject(new Error('Plotly failed to load')); };
+      document.head.appendChild(s);
+    });
+    return _plotlyPromise;
+  }
+  window.ensurePlotly = ensurePlotly;
+
   // ─── Render all charts ───────────────────────────────────────────────────────
   function renderAll(charts) {
     _charts = charts;
@@ -428,10 +452,20 @@
       return;
     }
 
-    charts.forEach((chart, idx) => {
-      const card = _createChartCard(chart, idx);
-      grid.appendChild(card);
-    });
+    const mountAll = () => {
+      charts.forEach((chart, idx) => {
+        const card = _createChartCard(chart, idx);
+        grid.appendChild(card);
+      });
+    };
+    if (window.Plotly) {
+      mountAll();
+    } else {
+      grid.innerHTML = '<p class="text-muted" style="grid-column:1/-1;padding:28px;text-align:center;">Loading interactive chart engine…</p>';
+      ensurePlotly()
+        .then(() => { grid.innerHTML = ''; mountAll(); })
+        .catch(() => { grid.innerHTML = '<p class="text-muted" style="grid-column:1/-1;padding:28px;text-align:center;">Could not load Plotly chart library.</p>'; });
+    }
   }
 
   function _createChartCard(chart, idx) {
@@ -596,7 +630,13 @@
 
   // ─── Inline SQL Result Mini-Chart (Phase 3 Local SQL Agent) ─────────────────
   function renderInlineSqlChart(mountEl, spec, columns, rows) {
-    if (!mountEl || !window.Plotly || !spec || spec.type === 'table') return false;
+    if (!mountEl || !spec || spec.type === 'table') return false;
+    if (!window.Plotly) {
+      if (typeof window.ensurePlotly === 'function') {
+        window.ensurePlotly().then(() => renderInlineSqlChart(mountEl, spec, columns, rows)).catch(() => {});
+      }
+      return false;
+    }
     if (!Array.isArray(columns) || !columns.length || !Array.isArray(rows) || !rows.length) return false;
 
     const findCol = target => {

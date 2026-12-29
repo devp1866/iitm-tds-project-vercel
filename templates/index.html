@@ -93,7 +93,7 @@
           </div>
 
           <!-- Upload Zone -->
-          <div id="upload-zone" class="upload-zone" role="button" aria-label="Upload or preview dataset file" tabindex="0">
+          <div id="upload-zone" class="upload-zone" role="button" aria-labelledby="upload-title" tabindex="0">
             <input type="file" id="file-input" class="hidden" accept=".csv,.tsv,.json,.parquet,.xlsx">
 
             <div class="upload-icon" id="upload-icon" aria-hidden="true">
@@ -667,7 +667,7 @@
     <div class="chat-input-footer">
       <div class="chat-mode-toggle">
         <label class="toggle-switch" style="transform:scale(0.75); transform-origin: center;">
-          <input type="checkbox" id="agent-mode-toggle" onchange="ChatModule.setAgentMode(this.checked)">
+          <input type="checkbox" id="agent-mode-toggle" aria-label="Toggle Local SQL Agent mode" onchange="ChatModule.setAgentMode(this.checked)">
           <span class="toggle-slider"></span>
         </label>
         <span id="agent-mode-label" style="white-space:nowrap;" data-i18n="chat_mode_fast_label">Fast mode</span>
@@ -695,7 +695,7 @@
 <div id="column-modal-overlay" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="column-modal-title">
   <div class="modal">
     <div class="modal-header">
-      <h3 class="modal-title" id="column-modal-title">Column Analysis</h3>
+      <h2 class="modal-title" id="column-modal-title">Column Analysis</h2>
       <button type="button" class="btn btn-ghost btn-sm" onclick="ChartsModule.closeColumnModal()" aria-label="Close modal">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>

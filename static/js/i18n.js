@@ -1536,6 +1536,19 @@
     return table[key] || TRANSLATIONS.en[key] || key;
   }
 
+  function _ensureScriptFont(lang) {
+    if (lang !== 'ar' && lang !== 'hi') return;
+    const id = lang === 'ar' ? 'font-noto-arabic' : 'font-noto-devanagari';
+    if (document.getElementById(id)) return;
+    const link = document.createElement('link');
+    link.id = id;
+    link.rel = 'stylesheet';
+    link.href = lang === 'ar'
+      ? 'https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;500;600;700&display=swap'
+      : 'https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap';
+    document.head.appendChild(link);
+  }
+
   function applyTranslations() {
     document.querySelectorAll('[data-i18n]').forEach(el => {
       const key = el.getAttribute('data-i18n');
@@ -1562,6 +1575,7 @@
     document.documentElement.dir = _lang === 'ar' ? 'rtl' : 'ltr';
     const sel = document.getElementById('lang-select');
     if (sel && sel.value !== _lang) sel.value = _lang;
+    _ensureScriptFont(_lang);
     applyTranslations();
     window.dispatchEvent(new CustomEvent('autolysis:lang-changed', { detail: { lang: _lang } }));
   }

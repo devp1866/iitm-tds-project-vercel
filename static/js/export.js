@@ -757,7 +757,11 @@
   }
 
   async function _renderChartLightPng(chart) {
-    if (!window.Plotly || !chart?.figure) throw new Error('Plotly unavailable');
+    if (!chart?.figure) throw new Error('Chart figure unavailable');
+    if (!window.Plotly && typeof window.ensurePlotly === 'function') {
+      await window.ensurePlotly();
+    }
+    if (!window.Plotly) throw new Error('Plotly unavailable');
     const div = document.createElement('div');
     div.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;height:420px;opacity:0;pointer-events:none;';
     document.body.appendChild(div);
